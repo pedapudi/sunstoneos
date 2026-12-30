@@ -1145,7 +1145,7 @@ def _literal_ports(graph, constants, values):
         if not n.input:
             continue
         # Gather accepts embedded indices. Byte lookups also embed their table.
-        if n.op_type in ('GatherND', 'GatherElements'):
+        if n.op_type in ('GatherND', 'GatherElements', 'ScatterND', 'ScatterElements'):
             for i, x in enumerate(n.input):
                 if x in constants:
                     n.input[i] = alias(x)
@@ -1199,6 +1199,22 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     if formats is None and calibration is None:
         from conv_onnx import lower_windows
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
+    if formats is None and calibration is None and any(n.op_type == 'TopK' for n in graph.node):
+        # Queue slots have one output. Select indices once and gather only
+        # when the values are observable. The index result may also be public.
+        used = {x for n in graph.node for x in n.input} | {v.name for v in graph.output}
+        nodes = []
+        for n in graph.node:
+            nodes.append(n)
+            if n.op_type == 'TopK':
+                y, index = n.output
+                axis = next((a.i for a in n.attribute if a.name == 'axis'), -1)
+                if y in used:
+                    nodes.append(helper.make_node('GatherElements', [n.input[0], index], [y], axis=axis))
+                n.op_type = 'TopKIndices'
+                del n.output[0]
+        del graph.node[:]
+        graph.node.extend(nodes)
     literals = _literal_ports(graph, constants, values) if formats is None and calibration is None else {}
     names = list(inputs) + [x for n in graph.node for x in n.output]
     if (not graph.node and not literals) or any(x not in values for x in names):

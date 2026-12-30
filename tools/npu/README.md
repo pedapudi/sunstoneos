@@ -285,9 +285,9 @@ are dictionaries of raw tensor bytes by name.
 | `deep R C` | Q13, Q12, Q13 | Q10 ReLU of w × (x × z + w) |
 | `expression INPUTS RANK DIMS... OP A [B] ...` | Equal-shaped finite binary16 tensors, operands numbered from zero | Last operation's binary16 result |
 | `expression-f32 INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Binary32 operands, then optional constant buffers on compiler stdin | Binary32, or BOOL with `expression-f32-bool` |
-| `expression-TYPE INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Signed and unsigned 8-, 16- or 32-bit integers, `i64` or `bool` | Same type, or BOOL for a comparison |
-| `cast FROM TO DIMS...` | Integer and boolean types above, plus `f16`, `f32` and `bf16` except with `i64` | Same shape with new element type |
-| `cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...` | `f32`, `i32`, `u32` or `i64`, zero-based axis, two 0/1 flags | Same shape and type |
+| `expression-TYPE INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Signed and unsigned 8-, 16-, 32- or 64-bit integers or `bool` | Same type, or BOOL for a comparison |
+| `cast FROM TO DIMS...` | Integer and boolean types above, plus `f16`, `f32` and `bf16` except with `i64` or `u64` | Same shape with new element type |
+| `cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...` | `f32`, `i32`, `u32`, `i64` or `u64`, zero-based axis, two 0/1 flags | Same shape and type |
 | `reduce-f32 OP DIMS... to OUT_DIMS...` | Contiguous rows, `sum`, `mean`, `max` or `min` | One binary32 value per row. Use `reduce` for binary16 |
 | `expand TYPE RANK DIMS... OUT_DIMS...` | Packed tensor | Broadcast to the target shape |
 | `slice TYPE AXIS START COUNT STEP DIMS...` | Packed tensor with a positive step | Selected elements of one axis |
@@ -305,6 +305,8 @@ are dictionaries of raw tensor bytes by name.
 | `gather-i32 TYPE AXIS RANK DIMS... [INDEX_DIMS...]` | Same data types with runtime INT32 indices, or `gather-i64` for INT64 | Same shape rule as `gather-axis` |
 | `gather-elements TYPE INDEX_TYPE AXIS RANK DIMS... INDEX_DIMS...` | Runtime index per result cell, matching dimensions outside the axis | Index shape |
 | `gather-nd TYPE INDEX_TYPE BATCH_DIMS RANK DIMS... INDEX_DIMS...` | Runtime tuples in the last index dimension, matching batch prefixes | Index shape without tuple length, followed by unindexed dimensions |
+| `scatter-elements TYPE INDEX_TYPE AXIS RANK DIMS... INDEX_DIMS... MODE` | Data, indices and updates. Updates match the index shape | Data shape |
+| `scatter-nd TYPE INDEX_TYPE 0 RANK DIMS... INDEX_DIMS... MODE` | Data, index tuples and one update slice per tuple | Data shape |
 | `resize W H C [OUT_W OUT_H]` | Binary16 NCHW image | Nearest neighbors, default 2× |
 | `pad W H C [F [TOP LEFT BOTTOM RIGHT [CODE]]]` | Signed QF NCHW image (default Q13) | Crop or fill a constant border |
 | `spatial-f32 MODE N C H W M OH OW KH KW SH SW DH DW TOP LEFT GROUP` | NCHW image. Use `conv` for live OIHW filters, `filter` or `filter-bias` for embedded FP32 data, or `max`, `avg`, `avg-pad` for pools | FP32 [N,M,OH,OW]. Only `avg-pad` counts padded samples |
@@ -378,9 +380,11 @@ runs a fixed number of steps per element and does not report arithmetic
 errors. LiteRT `FLOOR_DIV` rounds down on signed 8-, 16- and 32-bit
 integers. `FLOOR_MOD` also accepts signed 64-bit integers.
 
-`expression-i64` pairs two registers per value, allowing five live values.
-It supports comparisons, `where`, `min`, `max`, `add`, `sub`, `and`, `or`,
-`xor`, `not`, `div`, `mod` and `fmod`. Casts to INT64 require a single packed input image.
+`expression-i64` and `expression-u64` pair two registers per value,
+allowing five live values. Both support comparisons, `where`, `min`, `max`,
+`add`, `sub`, `and`, `or`, `xor`, `not`, `div`, `mod` and `fmod`.
+Casts between INT64 and UINT64 preserve both words. Widening to either
+type requires a single packed input image.
 Floating-point casts to integers truncate toward zero, map NaN to zero
 and saturate at INT32 limits (UINT32 for a UINT32 destination). Narrow
 stores then retain the low 8 or 16 bits. Conversion to bfloat16 rounds
@@ -444,6 +448,14 @@ GatherND checks each coordinate before forming the
 row address. A bad tuple clears its entire slice. GatherElements clears only
 the affected cell. Its INT64 indices need two image columns per data column.
 The ONNX importer crops smaller non-indexed extents before GatherElements.
+
+ScatterElements and ScatterND take `f32`, `i32` or `u32` data and updates
+with `i32` or `i64` indices. Each output word starts with its original
+value. The shader scans the selected axis or the list of tuples in order,
+skipping out-of-range indices. ONNX requires unique targets for `none`.
+For duplicates use `add`, `mul`, `min` or `max`. Integer arithmetic wraps.
+Floating reductions exclude NaNs. Addition and multiplication flush
+binary32 subnormals to zero.
 
 Resize maps each output coordinate x
 to floor(x × input extent / output extent). Width and height use 16 bits.
@@ -842,7 +854,10 @@ actual coefficients and descriptors, checks the order of reads and writes
 in the memory pool and circular SRAM, then evaluates the graph using the
 same workspace. It polls for cancellation between operations and output
 channels. The host build also emulates the pinned [LeNet classifier](../../docs/npu-conformance.md#lenet).
-The host also emulates the [two current SDK classifiers](../../docs/npu-conformance.md#mobilenet).
+The host CLI also emulates the [two SDK classifiers](../../docs/npu-conformance.md#mobilenet)
+and planar UINT8 filter chains that keep each complete intermediate in
+SRAM. These can include depthwise pooling and a dense projection encoded
+as a square filter. Each pass must consume the preceding tensor in full.
 For packed residuals, `inspect` and `emulate` share the device loader's
 checks on padded channels, live SRAM and row coverage. Other legacy binaries are
 rejected. For the container-free

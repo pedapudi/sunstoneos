@@ -1,7 +1,7 @@
 /* Resolve image addresses only within emulator scratch. Verify
  * command and cache controls by canonical reconstruction for native
  * programs and by digest for the published legacy models. The SDK
- * classifier path adds semantic checks after host assembly. */
+ * image paths add semantic checks after host assembly. */
 #include "legacy.h"
 #include "nbg_image.h"
 #include "softmax.h"
@@ -23,6 +23,9 @@ struct memory {
     uint8_t *region[9];
     unsigned size[9];
     int sdk, i8, resident;
+#ifdef NBG_MODEL_OFFLINE
+    struct { unsigned base, end, bytes, zero; } previous;
+#endif
 };
 
 /* Channel groups are adjacent in each pixel. Plane pitch is the
@@ -185,6 +188,51 @@ static int bind_residual(struct residual *r, const uint32_t *d, const struct mem
     return z->row == z->width && bind_image(z, mem, src, end, 1) &&
            (z->data != y->data || z->end <= y->end-y->ring || y->end <= z->end-z->ring);
 }
+
+/* The SDK can flatten a pointwise plane to one row or present an entire
+ * tensor as a square for a dense projection. The storage is contiguous
+ * either way. Every internal read consumes the previous write in full. */
+static int planar(struct memory *mem, const struct nbg_model *model, const uint32_t *d,
+                  const struct image *x, const struct image *y, size_t bank)
+{
+    struct nbg_tensor t;
+    unsigned iz = d[15] >> 2 & 255, oz = d[22] >> 8 & 255;
+    if (d[24] || d[25] || x->row != x->width || x->plane != x->width*x->height ||
+        y->row != y->width || y->plane != y->width*y->height ||
+        (d[8] & 4095) != 4u + !x->ring || (d[22] & (1u << 16)) ||
+        (uint64_t)d[11] + bank + 192 > d[12] || !!d[14] != !x->ring) return 0;
+    /* Live rings, resident coefficients (including three cache lines)
+     * and the external input refill window must be disjoint in SRAM. */
+    const struct { unsigned lo, hi; } live[] = {
+        {d[11], d[12]}, {d[13], d[14]}, {x->base, x->base+x->ring}, {y->base, y->base+y->ring}};
+    for (unsigned i = 0; i < sizeof live / sizeof *live; ++i) {
+        unsigned lo = live[i].lo, hi = live[i].hi;
+        if (!lo && !hi) continue;
+        if (lo < 96*1024 || lo >= hi || hi > mem->size[8] || ((lo | hi) & 255)) return 0;
+        for (unsigned j = 0; j < i; ++j)
+            if (lo < live[j].hi && live[j].lo < hi) return 0;
+    }
+    if (!x->ring) {
+        if (!nbg_model_tensor(model, NBG_INPUT, 0, &t) || t.dimensions != 4 || t.sizes[3] != 1 ||
+            t.zero_point != (int)iz || t.sizes[2] != x->channels ||
+            ((t.sizes[0] != x->width || t.sizes[1] != x->height) &&
+             ((d[0] >> 2 & 15) != 1 || x->height != 1))) return 0;
+    } else if (x->base != mem->previous.base || x->end != mem->previous.end ||
+               x->end - x->base != x->ring || mem->previous.bytes != (uint64_t)x->plane*x->channels ||
+               mem->previous.zero != iz) return 0;
+    if (!y->ring) {
+        if (!nbg_model_tensor(model, NBG_OUTPUT, 0, &t) || t.zero_point != (int)oz) return 0;
+        if (t.dimensions == 2) return y->plane == 1 && t.sizes[1] == 1;
+        return t.dimensions == 4 && t.sizes[3] == 1 && t.sizes[2] == y->channels &&
+               t.sizes[0] == y->width && t.sizes[1] == y->height;
+    }
+    if (y->end - y->base != y->ring) return 0;
+    mem->previous.base = y->base;
+    mem->previous.end = y->end;
+    mem->previous.bytes = y->plane*y->channels;
+    mem->previous.zero = oz;
+    return 1;
+}
 #endif
 
 /* Ordinary pool producers write their initial temporary at the low
@@ -285,7 +333,9 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     x.lanes = !transpose ? 1 + (d[24] & 63) : 1;
     y.lanes = !transpose ? 1 + (d[25] & 63) : 1;
 #ifdef NBG_MODEL_OFFLINE
-    if (mem->sdk) {
+    if (mem->sdk == NPU_SDK_PLANAR) {
+        if (transpose || pool || !nbg_image_filter_controls(d, 0, 1)) return 0;
+    } else if (mem->sdk) {
         if (transpose || pool || !nbg_image_filter(d, fused)) return 0;
         /* A contiguous projection either returns logits directly or
          * supplies the entire row consumed by the five Softmax passes. */
@@ -319,6 +369,9 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     if (!bind_image(&x, mem, &src, &src_end, cell) || !bind_image(&y, mem, &dst, &dst_end, cell))
         return 0;
 #ifdef NBG_MODEL_OFFLINE
+    if (check && mem->sdk == NPU_SDK_PLANAR &&
+        ((src.source == 8) != !!x.ring || (dst.source == 8) != !!y.ring ||
+         !planar(mem, model, d, &x, &y, coeff.bytes))) return 0;
     if (fused && (src.source != 8 || dst.source != 8 || !x.ring || !y.ring ||
                   (x.end > y.end-y.ring && y.end > x.end-x.ring) ||
                   !bind_residual(&add, d, mem, &y, &skip, &skip_end) ||
@@ -752,7 +805,8 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
         !nbg_model_section(model, NBG_NN, &desc) || desc.bytes / 192 != h->operation_count - 1)
         return 0;
     if (sdk) {
-        if (h->version != NBG_MODEL_DIRECTORY_VERSION || y.dimensions != 2 || y.sizes[1] != 1 ||
+        if (h->version != NBG_MODEL_DIRECTORY_VERSION ||
+            (sdk != NPU_SDK_PLANAR && (y.dimensions != 2 || y.sizes[1] != 1)) ||
             x.scale_bits < 0x00800000 || x.scale_bits >= 0x7f800000 ||
             y.scale_bits < 0x00800000 || y.scale_bits >= 0x7f800000) return 0;
         if (sdk == NPU_SDK_SOFTMAX && (h->operation_count < SOFTMAX_STEPS + 2 ||

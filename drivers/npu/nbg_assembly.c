@@ -107,7 +107,7 @@ static int tensor_format(const struct nbg_tensor *t, int shader_nt, int nt_only,
         return (t->format == 1 || (t->format == 0 && shader_nt) ||
                 (nt_only && nbg_format_bits(t->format) >= 8) ||
                 (shader_only && ((t->format >= 2 && t->format <= 5) ||
-                                 (t->format >= 7 && t->format <= 10) || t->format == 16))) &&
+                                 (t->format >= 7 && t->format <= 11) || t->format == 16))) &&
                !t->fixed_position && !t->zero_point && !t->scale_bits;
     return dynamic_fixed_point(t) || (t->quantization == 2 &&
            (t->format == 1 || t->format == 2 || t->format == 3 || t->format == 5));
@@ -464,7 +464,7 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
             if (reg < UNIFORM_FIRST || reg >= UNIFORM_END) return 0;
             if (p.transformed && !(p.transformed == 14 && p.source == 6)) return 0;
             uint64_t region = 0;
-            int word_image = 0, packed_bytes = 0, index_output = 0;
+            int word_image = 0, packed_bytes = 0, wide_output = 0;
             switch (p.source) {
             case 1: case 2: {
                 struct nbg_tensor t;
@@ -473,9 +473,8 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
                     !nbg_model_tensor(m, p.source == 1 ? NBG_INPUT : NBG_OUTPUT, (uint32_t)p.index, &t)) return 0;
                 const unsigned id = NBG_ALLOC_INPUT + (uint32_t)p.index + (p.source == 1 ? 0 : plan->inputs);
                 region = t.logical_bytes;
-                /* A signed 64-bit element occupies two 32-bit image words. */
-                index_output = t.format == 10 && p.source == 2;
-                word_image = t.format == 0 || t.format == 8 || t.format == 9 || t.format == 10;
+                wide_output = (t.format == 10 || t.format == 11) && p.source == 2;
+                word_image = t.format == 0 || (t.format >= 8 && t.format <= 11);
                 if (t.format == 16 || t.format == 7 || (!t.quantization && t.format >= 2 && t.format <= 5))
                     packed_bytes = nbg_format_bits(t.format) / 8;
                 r.source_device = buffers ? buffers[id].device : 0x1000; r.source_bytes = plan->buffers[id].minimum_bytes;
@@ -550,8 +549,8 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
                 if (height >= 65536 || width >= 65536) { refused(NBG_REFUSED_DIMENSION, number); return 0; }
                 const uint64_t extent = (uint64_t)plane * depth;
                 if ((uint64_t)p.source_offset + extent > region) return 0;
-                /* An INT64 result covers the entire port in adjacent pairs of raw words. */
-                if (index_output && ((width & 1) || stride != width * 4 || extent != region)) return 0;
+                /* A 64-bit integer result covers the entire port in adjacent pairs of raw words. */
+                if (wide_output && ((width & 1) || stride != width * 4 || extent != region)) return 0;
                 r.referenced_bytes = extent ? extent : 1;
             } else if (word_image || packed_bytes) return 0; /* A scalar uniform proves no image extent. */
             if (data_at < 0 && (p.source == 1 || p.source == 2)) data_at = (int)p.destination;

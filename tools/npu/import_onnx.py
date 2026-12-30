@@ -503,6 +503,102 @@ def bind_inputs(model, tensors, *, shapes=None):
     return result
 
 
+def _expand_qlinear(model):
+    """Expose the byte boundaries of the version 1 com.microsoft operators."""
+    from itertools import count
+    import onnx
+    from onnx import TensorProto as T, helper
+    from conv_onnx import scalar_affine
+
+    binary = {'QLinearAdd', 'QLinearMul'}
+    pools = {'QLinearGlobalAveragePool', 'QLinearAveragePool'}
+    supported = binary | pools | {'QLinearSigmoid', 'QLinearLeakyRelu'}
+    if ([o.version for o in model.opset_import if o.domain == 'com.microsoft'] != [1]
+            or any(n.domain and (n.domain != 'com.microsoft' or n.op_type not in supported or n.overload)
+                   for n in model.graph.node)):
+        raise ValueError('unsupported ONNX domain, operator or opset')
+    onnx.checker.check_model(model)
+    g = _canonical_graph(model.graph, keep_outputs=True)
+    constants = {t.name: t for t in g.initializer}
+    types = {v.name: v.type.tensor_type.elem_type for v in (*g.input, *g.value_info, *g.output)}
+    types.update({t.name: t.data_type for t in g.initializer})
+    names = set(types) | {x for n in g.node for x in n.output}
+    fresh = (f'_q{i}' for i in count() if f'_q{i}' not in names)
+    nodes, windows = [], []
+    for n in g.node:
+        if not n.domain:
+            nodes.append(n)
+            continue
+        arity = 8 if n.op_type in binary else 5
+        if len(n.input) not in (arity-1, arity) or len(n.output) != 1 or not n.output[0]:
+            raise ValueError(f'invalid {n.op_type} ports')
+        # Group each data tensor with its scale and zero point.
+        args = [*n.input, ''][:arity]
+        args.insert(-2, n.output[0])
+        kinds = {types[x] for x in args[::3] + args[2::3] if x in types}
+        if kinds not in ({T.INT8}, {T.UINT8}) or not all(args[::3]):
+            raise ValueError(f'{n.op_type} requires one common byte type')
+        dtype, = kinds
+        types[n.output[0]] = dtype
+        decoded = []
+        for i in range(0, len(args), 3):
+            x, scale, z = args[i:i+3]
+            # QuantizeLinear defaults to UINT8 even when X is signed.
+            if not z and n.op_type != 'QLinearGlobalAveragePool':
+                z = args[i+2] = next(fresh)
+                constants[z] = helper.make_tensor(z, dtype, [], [0])
+                g.initializer.append(constants[z])
+            if scale not in constants or z not in constants:
+                raise ValueError(f'{n.op_type} requires constant scalar quantization')
+            _, zero = scalar_affine(constants[scale], constants[z], dtype)
+            if i < len(args)-3:
+                value = next(fresh)
+                nodes.append(helper.make_node('DequantizeLinear', [x, scale, z], [value]))
+                decoded.append(value)
+        op = helper.make_node(n.op_type.removeprefix('QLinear'), decoded, [next(fresh)])
+        for a in n.attribute:
+            if n.op_type in pools and a.name == 'channels_last':
+                if a.type != onnx.AttributeProto.INT or a.i != 0:
+                    raise ValueError('expected channels-first quantized pooling')
+            elif a.name == 'dilations' or (a.name in ('ceil_mode', 'count_include_pad') and a.i not in (0, 1)):
+                raise ValueError(f'unsupported {n.op_type} attribute {a.name}')
+            else:
+                op.attribute.append(a)
+        q = helper.make_node('QuantizeLinear', [op.output[0], *args[-2:]], n.output)
+        # These kernels add the output zero before rounding. An odd
+        # offset changes which integer is even at an exact half.
+        if zero % 2 and n.op_type in binary | {'QLinearAveragePool'}:
+            q.metadata_props.add(key='sunstone.rounding', value='shifted')
+        if op.op_type == 'AveragePool':
+            windows.append(len(nodes))
+        nodes.extend((op, q))
+    del g.node[:]
+    g.node.extend(nodes)
+    if g is not model.graph:
+        model.graph.CopyFrom(g)
+
+    # An unpadded window spanning the input uses the global mean kernel,
+    # which rounds before adding the zero point. Validate before folding.
+    if windows:
+        onnx.checker.check_model(model)
+        inferred = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+        spatial = {v.name: [d.dim_value for d in v.type.tensor_type.shape.dim[2:]]
+                   for v in inferred.graph.value_info}
+        for i in windows:
+            op, q = model.graph.node[i:i+2]
+            attrs = {a.name: helper.get_attribute_value(a) for a in op.attribute}
+            auto = attrs.get('auto_pad', b'NOTSET')
+            if (auto not in (b'NOTSET', b'VALID', b'SAME_UPPER', b'SAME_LOWER')
+                    or (auto != b'NOTSET' and 'pads' in attrs)):
+                raise ValueError('invalid QLinearAveragePool padding')
+            kernel = attrs['kernel_shape']
+            if (not any(attrs.get('pads', ())) and spatial.get(op.input[0]) == kernel
+                    and spatial.get(op.output[0]) == [1] * len(kernel)):
+                op.op_type = 'GlobalAveragePool'
+                del op.attribute[:]
+                del q.metadata_props[:]
+
+
 def inline_functions(model):
     """Use ONNX to bind attributes and generate unique names before lowering."""
     if not model.functions and all(not op.domain for op in model.opset_import):
@@ -531,12 +627,14 @@ def inline_functions(model):
             model = inliner.inline_local_functions(model)
         except RuntimeError as exc:
             raise ValueError('cannot inline ONNX functions at the model opset') from exc
-    if any(n.domain for n in model.graph.node) or model.functions:
+    if model.functions:
         raise ValueError('expected ONNX functions reducible to the default domain')
     # An inlined graph can retain an unused import for the function domain.
     if any(op.domain for op in model.opset_import):
         result = onnx.ModelProto()
         result.CopyFrom(model)
+        if any(n.domain for n in result.graph.node):
+            _expand_qlinear(result)
         del result.opset_import[:]
         result.opset_import.extend(op for op in model.opset_import if not op.domain)
         model = result
@@ -790,7 +888,7 @@ def _unroll(model, i):
 
 
 def _shape_parameters(graph):
-    """Choose an equivalent vector when the declared extents fix the operation."""
+    """Choose an equivalent parameter when the declared extents fix the operation."""
     from collections import Counter
     import numpy as np
     from onnx import AttributeProto, TensorProto, helper
@@ -801,7 +899,7 @@ def _shape_parameters(graph):
         return {}
     uses = Counter(x for n in graph.node for x in n.input)
     uses.update(v.name for v in (*graph.output, *graph.initializer))
-    inputs = {v.name for v in graph.input if uses[v.name] == 1 and v.type.tensor_type.elem_type == TensorProto.INT64}
+    inputs = {v.name: v.type.tensor_type.elem_type for v in graph.input if uses[v.name] == 1}
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
 
     def removed(src, dst):
@@ -826,18 +924,49 @@ def _shape_parameters(graph):
             outputs = [shape(values[y]) for y in n.output]
         except (KeyError, ValueError):
             continue
-        if len(dims) != 1 or not outputs:
+        if not outputs:
             continue
         dst = outputs[0]
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if op == 'OneHot':
+            axis = attrs.get('axis', -1)
+            if dims not in ((), (1,)) or not -len(dst) <= axis < len(dst):
+                continue
+            axis %= len(dst)
+            if dst[:axis] + dst[axis+1:] != src:
+                continue
+            dtype = helper.tensor_dtype_to_np_dtype(inputs[name])
+            if dtype.kind in 'iuf':
+                with np.errstate(over='ignore'):
+                    depth = np.asarray(dst[axis]).astype(dtype)
+                if depth.item() == dst[axis]:
+                    fixed[name] = depth.reshape(dims)
+            continue
+        if inputs[name] != TensorProto.INT64 or len(dims) != 1:
+            continue
         if op in ('Reshape', 'Expand'):
             data = dst
+        elif op == 'Tile':
+            if len(src) != len(dst) or any(b % a for a, b in zip(src, dst)):
+                continue
+            data = [b // a for a, b in zip(src, dst)]
+        elif op == 'TopK':
+            axis = attrs.get('axis', -1)
+            if (outputs != [dst, dst] or len(src) != len(dst) or not -len(src) <= axis < len(src)
+                    or dst[axis] > src[axis] or any(a != b for i, (a, b) in enumerate(zip(src, dst))
+                                                 if i != axis % len(src))):
+                continue
+            data = [dst[axis]]
         elif op == 'Split':
             axis = attrs.get('axis', 0)
             if any(not -len(y) <= axis < len(y) for y in outputs):
                 continue
             data = [y[axis] for y in outputs]
-        elif op == 'Resize' and attrs.get('keep_aspect_ratio_policy', b'stretch') == b'stretch':
+        elif op == 'Col2Im':
+            # Only the image shape is fixed. Different block shapes
+            # with the same volume can produce the same output extents.
+            data = dst[2:]
+        elif op in ('Resize', 'CenterCropPad') and attrs.get('keep_aspect_ratio_policy', b'stretch') == b'stretch':
             # Sizes specify the exact result. A rounded extent cannot recover a scale.
             axes = attrs.get('axes', range(len(dst)))
             if any(not -len(dst) <= i < len(dst) for i in axes):
@@ -891,7 +1020,7 @@ def expand_standard(model, scale_casts):
     if fixed:
         onnx.checker.check_model(model)
         model = bind_inputs(model, fixed)
-    lower = _PROMOTE | _QUANT
+    lower = _PROMOTE | _QUANT | {'Slice'}
     preserve = lower | {'Range'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain
                  and s.name not in preserve and (s.has_function or s.has_context_dependent_function)}
@@ -998,6 +1127,7 @@ def quantized_binary(graph, shapes, dtype):
     if (len(graph.input) != 2 or len(graph.output) != 1 or shapes[0] != shapes[-1] or shapes[0][0] != 1
             or (not channel and shapes[1] != shapes[0])
             or any(n.attribute for n in graph.node)
+            or any(p.key == 'sunstone.rounding' and p.value == 'shifted' for p in out.metadata_props)
             or any(len(n.input) != 3 for n in (a, b, out))
             or [a.input[0], b.input[0]] != [t.name for t in graph.input]
             or set(binary.input) != {a.output[0], b.output[0]}

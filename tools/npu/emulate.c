@@ -604,8 +604,13 @@ static int integer_expression(const struct run *r, unsigned runtime, const struc
             case EX_SUB: z = x-y; break;
             case EX_MUL: z = x*y; break;
             case EX_DIV: case EX_MOD: case EX_FMOD: {
+                if (!y) return 0;
+                if (!sign) {
+                    z = n.op == EX_DIV ? x / y : x % y;
+                    break;
+                }
                 int64_t sy = (int64_t)(b - sign);
-                if (!sy || (n.op == EX_DIV && sign && x == sign && y == mask)) return 0;
+                if (n.op == EX_DIV && x == sign && y == mask) return 0;
                 if (n.op == EX_DIV) z = sx / sy;
                 else {
                     /* INT64_MIN % -1 would overflow the host quotient. */
@@ -732,6 +737,10 @@ static int expression(const struct run *r)
             case EX_LOG: if (x <= 0) return 0; z = __builtin_isinf(x) ? x : shader_expression_log(x); break;
             case EX_EXP: z = shader_expression_exp(x); break;
             case EX_ERF: z = shader_expression_erf(x); break;
+            case EX_SIN: case EX_COS: case EX_TAN:
+                if (!__builtin_isfinite(x)) return 0;
+                z = shader_expression_trig(n.op, value[n.a]);
+                break;
             case EX_MIN: z = value[x > y ? n.b : n.a]; break;
             case EX_MAX: z = value[x < y ? n.b : n.a]; break;
             case EX_NEG: z = -value[n.a]; break;
@@ -1183,6 +1192,80 @@ static int dot_i8(struct run *r)
     return 1;
 }
 
+/* Apply updates directly to a copy. This traverses the input once and
+ * avoids duplicating the device's output-to-update address calculation. */
+static int scatter(const struct run *r)
+{
+    const struct nbg_tensor *x = r->x, *idx = x+1;
+    struct nbg_span state;
+    if (r->model.header.input_count != 3 ||
+        !nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
+        state.bytes != SCATTER_STATE_WORDS*4) return 0;
+    uint32_t params[2];
+    memcpy(params, state.data + (6+8*6+1)*4, sizeof params);
+    struct npu_scatter s = {params[0],params[1],x->format,idx->format,x->dimensions,idx->dimensions,
+                            x->sizes,idx->sizes,0,0,0};
+    if (!matches(r, npu_scatter(r->canonical, s))) return 0;
+    const uint8_t *indices = r->input + x->logical_bytes, *updates = indices + idx->logical_bytes;
+    memcpy(r->output, r->input, x->logical_bytes);
+    int cells = s.axis < s.rank;
+    uint32_t depth = cells ? 1 : s.shape[0], width = expression_cell(s.index);
+    uint32_t span = 1;
+    if (!cells) for (uint32_t d = 0; d < s.rank-depth; ++d) span *= s.sizes[d];
+    for (uint32_t i = 0; i < idx->logical_bytes/width/depth; ++i) {
+        uint32_t pos = 0, stride = 1, rest = i;
+        int valid = 1;
+        for (uint32_t d = 0; d < s.rank; ++d) {
+            uint32_t at = 0;
+            if (cells) {
+                at = rest % s.shape[d];
+                rest /= s.shape[d];
+            }
+            if (cells ? d == s.axis : d >= s.rank-depth) {
+                uint32_t j = i*depth + (cells ? 0 : s.rank-1-d);
+                int64_t v;
+                if (width == 8) memcpy(&v, indices + 8*j, 8);
+                else {
+                    int32_t raw;
+                    memcpy(&raw, indices + 4*j, 4);
+                    v = raw;
+                }
+                if (v < 0) v += s.sizes[d];
+                if ((uint64_t)v >= s.sizes[d]) { valid = 0; break; }
+                at = v;
+            }
+            pos += stride*at;
+            stride *= s.sizes[d];
+        }
+        if (!valid) continue;
+        for (uint32_t j = 0; j < span; ++j) {
+            uint8_t *dst = r->output + 4*(pos+j);
+            const uint8_t *src = updates + 4*(i*span+j);
+            if (s.mode == SCATTER_NONE) memcpy(dst, src, 4);
+            else if (s.format == EX_F32) {
+                float a, b;
+                memcpy(&a, dst, 4);
+                memcpy(&b, src, 4);
+                if (s.mode == SCATTER_ADD) a = arithmetic_operand(arithmetic_operand(a) + arithmetic_operand(b));
+                if (s.mode == SCATTER_MUL) a = arithmetic_operand(arithmetic_operand(a) * arithmetic_operand(b));
+                if ((s.mode == SCATTER_MIN && b < a) || (s.mode == SCATTER_MAX && b > a)) a = b;
+                if (__builtin_isnan(a) || __builtin_isnan(b)) return 0;
+                memcpy(dst, &a, 4);
+            } else {
+                uint32_t a, b, sign = s.format == EX_I32 ? 0x80000000 : 0;
+                memcpy(&a, dst, 4);
+                memcpy(&b, src, 4);
+                if (s.mode == SCATTER_ADD) a += b;
+                if (s.mode == SCATTER_MUL) a *= b;
+                if ((s.mode == SCATTER_MIN && (b^sign) < (a^sign)) ||
+                    (s.mode == SCATTER_MAX && (b^sign) > (a^sign))) a = b;
+                memcpy(dst, &a, 4);
+            }
+        }
+    }
+    return 1;
+}
+
 static int indexed(struct run *r, int cells)
 {
     struct nbg_span state;
@@ -1219,7 +1302,8 @@ static int gather(struct run *r)
     unsigned cols = image & UINT16_MAX;
     if (!format && table.bytes != (uint64_t)4 * count) return 0;
     unsigned rank = y->dimensions + 1 - x->dimensions;
-    unsigned width = 1;
+    unsigned cell = nbg_format_bits(x->format) / 8;
+    unsigned width = cell == 8 ? 2 : 1;
     for (unsigned axis = 0; axis < x->dimensions; width *= x->sizes[axis++]) {
         if (width != cols || x->sizes[axis] != rows ||
             (format && memcmp(x[1].sizes, y->sizes + axis, rank * 4)) ||
@@ -1227,7 +1311,7 @@ static int gather(struct run *r)
             memcmp(x->sizes + axis + 1, y->sizes + axis + rank, (x->dimensions - axis - 1) * 4)) continue;
         if (!matches(r, npu_encode_gather(r->canonical, x->dimensions, x->sizes, axis,
                                           rank, y->sizes + axis, count, x->format, format, table.data))) return 0;
-        unsigned cell = nbg_format_bits(x->format) / 8;
+        if (cell == 8) cell = 4;
         return shader_gather_run(x->logical_bytes / cell / cols / rows, rows, cols, count, cell, format,
                                  format ? r->input + x->logical_bytes : table.data, r->input, r->output);
     }
@@ -1415,6 +1499,49 @@ static int softmax_f32(const struct run *r)
             memcpy(&v, r->output+j, 4);
             v = arithmetic_operand(v / sum);
             memcpy(r->output+j, &v, 4);
+        }
+    }
+    return 1;
+}
+
+static int topk(const struct run *r)
+{
+    const struct nbg_tensor *x = r->x;
+    struct nbg_span state;
+    if (!nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
+        state.bytes != TOPK_STATE_WORDS*4) return 0;
+    uint32_t params[3];
+    memcpy(params, state.data + (6 + 5*6 + 1)*4, sizeof params);
+    unsigned axis = params[0], largest = params[1], k = params[2];
+    if (!matches(r, npu_topk(r->canonical, x->format, x->dimensions, x->sizes, axis, k, largest))) return 0;
+    size_t cell = expression_cell(x->format), inner = 1, length = x->sizes[axis];
+    for (unsigned i = 0; i < axis; ++i) inner *= x->sizes[i];
+    uint64_t sign = UINT64_C(1) << (cell*8-1);
+    for (size_t row = 0; row < x->logical_bytes / cell / length; ++row) {
+        size_t base = row/inner*length*inner + row%inner;
+        uint8_t *out = r->output + (row/inner*k*inner + row%inner)*8;
+        uint64_t prior = 0;
+        size_t start = 0;
+        for (size_t i = 0; i < k; ++i) {
+            uint64_t best = UINT64_MAX, index = length;
+            for (size_t j = 0; j < length; ++j) {
+                uint64_t v = 0;
+                memcpy(&v, r->input + (base + j*inner)*cell, cell);
+                if (x->format == EX_F32) {
+                    if ((v & (sign-1)) > 0x7f800000) return 0;
+                    if (v & sign) v = (uint32_t)(sign-v);
+                }
+                if (expression_signed(x->format) || x->format == EX_F32) v ^= sign;
+                if (largest) v = ~v;
+                if (v < prior || (v == prior && j < start)) continue;
+                if (index == length || v < best) {
+                    best = v;
+                    index = j;
+                }
+            }
+            memcpy(out + i*inner*8, &index, 8);
+            prior = best;
+            start = index+1;
         }
     }
     return 1;
@@ -1723,9 +1850,11 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
             if (!memcmp(layer.data, "Spatial", sizeof "Spatial")) return spatial(&r);
             if (!memcmp(layer.data, "Product", sizeof "Product")) return product(&r, 0);
             if (!memcmp(layer.data, "ProductBias", sizeof "ProductBias")) return product(&r, 1);
+            if (!memcmp(layer.data, "TopK", sizeof "TopK")) return topk(&r);
             if (!memcmp(layer.data, "CumSum", sizeof "CumSum")) return cumsum(&r);
             if (!memcmp(layer.data, "SoftmaxF32", sizeof "SoftmaxF32")) return softmax_f32(&r);
             if (!memcmp(layer.data, "Expression", sizeof "Expression")) return expression(&r);
+            if (!memcmp(layer.data, "Scatter", sizeof "Scatter")) return scatter(&r);
             if (!memcmp(layer.data, "GatherCells", sizeof "GatherCells")) return indexed(&r, 1);
             if (!memcmp(layer.data, "GatherND", sizeof "GatherND")) return indexed(&r, 0);
             if (!memcmp(layer.data, "TensorGather", sizeof "TensorGather")) return gather(&r);

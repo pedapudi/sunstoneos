@@ -12,14 +12,14 @@ static inline int nbg_image_maximum(uint32_t mode, uint32_t data, uint32_t optio
 
 /* Ordinary and depthwise affine UINT8 filter controls shared by the
  * SDK image evaluator and the loader's fused projection profile. */
-static inline int nbg_image_filter(const uint32_t *d, int fused)
+static inline int nbg_image_filter_controls(const uint32_t *d, int fused, int planar)
 {
     unsigned k = d[0] >> 2 & 15;
     unsigned border = ((d[2] & 7) != 0) | (((d[2] & 56) != 0) << 1);
     /* This profile extends the seven low tile-width bits with w28[31]. */
     unsigned tx = (d[4] >> 18 & 127) | ((d[28] >> 31) << 7), ty = d[4] >> 25;
     if (!tx || tx > (d[3] >> 6 & 8191) || !ty || ty > d[3] >> 19 ||
-        !k || k > 7 || !(k & 1) || k != (d[8] >> 12 & 15) ||
+        !k || (!planar && (k > 7 || !(k & 1))) || k != (d[8] >> 12 & 15) ||
         (-d[2] & 7) > k/2 || (-(d[2] >> 3) & 7) > k/2 ||
         (d[4] >> 16 & 3) != border || (d[17] & 0x00ff0000) || d[18] >> 29 != border ||
         (d[18] >> 26 & 7) != 4 || d[19] >> 28 || (d[20] & 0xbc000000u) != (unsigned)fused << 27 ||
@@ -32,6 +32,11 @@ static inline int nbg_image_filter(const uint32_t *d, int fused)
     /* Packed RGB input and grouped channels in the external pool. */
     return (d[24] == 2 || d[24] == 8 || d[24] == 15 || !(d[24] & 255)) &&
            (!(d[25] & 255) || (d[25] & 255) == 8 || (d[25] & 255) == 15);
+}
+
+static inline int nbg_image_filter(const uint32_t *d, int fused)
+{
+    return nbg_image_filter_controls(d, fused, 0);
 }
 
 #endif

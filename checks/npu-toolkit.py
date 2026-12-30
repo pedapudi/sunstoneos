@@ -173,12 +173,33 @@ nb = run('compile', 'reduce-f32', 'argmax-last', *x.shape, 'to', 3)
 graph.write_bytes(nb)
 run('inspect', graph)
 assert run('emulate', graph, data=x.tobytes()) == struct.pack('<3q', 2, 1, 2)
-# The output descriptor must cover both words of every index.
-for at, value in ((8, 0x10001), (28, 2)):
-    graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
-        '<I', s[nbg_fixture.STATES], 40+76+at, value)))
-    run('inspect', graph, reject=True)
+# The output descriptor must cover both words of every 64-bit integer.
+wide = run('compile', 'cast', 'i64', 'u64', 3)
+graph.write_bytes(wide)
+assert b'output[0] format=11 bytes=24' in run('inspect', graph)
+for model in (nb, wide):
+    for at, value in ((8, 0x10001), (28, 2)):
+        graph.write_bytes(nbg_fixture.rewrite(model, lambda s: struct.pack_into(
+            '<I', s[nbg_fixture.STATES], 40+76+at, value)))
+        run('inspect', graph, reject=True)
 run('compile', 'reduce-f32', 'argmin', 2**29, 'to', 2**29, reject=True)
+
+# The scalar emulator can miss wrapped hardware coordinates.
+def dispatch(nb):
+    state = sections_of(nb)[nbg_fixture.STATES]
+    dims = struct.unpack_from('<6I', state, state.index(struct.pack('<I', 0x08060250))+4)
+    return tuple((g+1)*(l+1) for g, l in zip(dims[:3], dims[3:]))
+
+
+# A prime count requires padding while both descriptors span the entire port.
+x = np.arange(65537, dtype='<u8') * (2**32+1)
+for cmd, expected in [(('cast', 'u64', 'i64', len(x)), x),
+                      (('expression-u64', 1, 1, len(x), 'add', 0, 0), x+x)]:
+    nb = run('compile', *cmd)
+    width, height, depth = dispatch(nb)
+    assert max(width, height) <= 65536 and depth == 1 and width*height >= len(x)
+    graph.write_bytes(nb)
+    assert run('emulate', graph, data=x.tobytes()) == expected.tobytes()
 
 # The unsigned low sum carries into a signed high word. The mask selects
 # both words even when its register becomes the destination.
@@ -345,11 +366,8 @@ pixels = np.arange(240 * 320 * 3, dtype='<f4').reshape(240, 320, 3)
 grid = np.indices((320, 240), dtype='<i8')[::-1].transpose(1, 2, 0)
 grid[-1, -1] = [2**32, -1]
 graph.write_bytes(run('compile', 'gather-nd', 'f32', 'i64', 0, 3, *pixels.shape, *grid.shape))
-# A scalar emulator can miss a wrapped coordinate. Check the actual
-# dispatch too. This grid needs all 76,800 rows, split over y and z.
-state = sections_of(graph.read_bytes())[nbg_fixture.STATES]
-gx, gy, gz, lx, ly, lz = struct.unpack_from('<6I', state, state.index(struct.pack('<I', 0x08060250))+4)
-height, depth = (gy+1)*(ly+1), (gz+1)*(lz+1)
+# This grid needs all 76,800 rows, split over y and z.
+_, height, depth = dispatch(graph.read_bytes())
 assert max(height, depth) <= 65536 and height*depth == grid.shape[0]*grid.shape[1]
 expected = pixels.transpose(1, 0, 2).copy()
 expected[-1, -1] = 0
@@ -1224,7 +1242,7 @@ print('Matched native NBG graphs, reference outputs and arithmetic boundaries. I
 
 # ONNX is optional for the native toolkit.
 try:
-    from onnx import helper, numpy_helper
+    from onnx import TensorProto as T, helper, numpy_helper
 except ModuleNotFoundError:
     pass
 else:
@@ -1243,6 +1261,24 @@ else:
         from onnx.reference import ReferenceEvaluator
         from import_onnx import bind_inputs, checked_graph
         node, info = helper.make_node, helper.make_tensor_value_info
+
+        # Preserve the high word across integer casts. Divisors and
+        # comparisons straddle the sign bit, and prefix sums can wrap.
+        x = np.array([2**63-1, -1, -2**63, 2**32+2, -3, 2**31], '<i8')
+        y = np.array([2**63+1, 2, 2**63+1, 2**32, 2**32, 1], '<u8')
+        nodes = [node('Cast', ['x'], ['u'], to=T.UINT64),
+                 node('Div', ['u', 'y'], ['q']), node('Mod', ['u', 'y'], ['r']),
+                 node('Greater', ['u', 'y'], ['gt']), node('Where', ['gt', 'q', 'r'], ['v']),
+                 node('CumSum', ['v', 'axis'], ['sum']), node('Cast', ['sum'], ['z'], to=T.INT64)]
+        g = helper.make_graph(nodes, 'unsigned', [info('x', T.INT64, x.shape)],
+                              [info('z', T.INT64, x.shape), info('y', T.UINT64, y.shape)],
+                              [numpy_helper.from_array(y, 'y'), helper.make_tensor('axis', T.INT64, [], [0])])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'unsigned'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        u = x.view('<u8')
+        z = np.where(u > y, u // y, u % y).cumsum()
+        assert emulate(path, work / 'npucc', dict(x=x)) == {'z': z.tobytes(), 'y': y.tobytes()}
 
         # Both branches capture x and reuse the same local name. A runtime
         # condition must remain undecided until the caller binds it.
@@ -1373,6 +1409,24 @@ else:
         assert out['total'] == total.tobytes()
         assert out['q'] == np.array([[4, 2, 3, 3, 3], [0, 6, 2, 5, -128]], 'i1').tobytes()
 
+        # Odd frames distinguish the inverse length from the even default.
+        # Check the intermediate spectrum so opposite sign errors cannot cancel.
+        x = np.arange(-23, 23, dtype='<f4').reshape(2, 23, 1) / 8
+        frames = np.lib.stride_tricks.sliding_window_view(x[..., 0], 15, axis=1)[:, ::4]
+        windowed = frames * np.hanning(16)[:-1]
+        spectrum = np.fft.rfft(windowed)
+        nodes = [node('HannWindow', ['length'], ['w']), node('STFT', ['x', 'step', 'w'], ['z']),
+                 node('DFT', ['z', 'length'], ['y'], onesided=1, inverse=1)]
+        outputs = [info('z', 1, [2, 3, 8, 2]), info('y', 1, [2, 3, 15, 1])]
+        params = [helper.make_tensor(k, 7, [], [v]) for k, v in [('length', 15), ('step', 4)]]
+        g = helper.make_graph(nodes, 'spectral', [info('x', 1, x.shape)], outputs, params)
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 20)])
+        path = d / 'spectral'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        result = emulate(path, work / 'npucc', dict(x=x))
+        np.testing.assert_allclose(np.frombuffer(result['z'], '<c8'), spectrum.ravel(), atol=3e-6)
+        np.testing.assert_allclose(np.frombuffer(result['y'], '<f4'), windowed.ravel(), atol=1e-6)
+
         # Seeding the sum with the bias would lose it to cancellation.
         # Publishing the product must retain its unbiased value.
         x = np.array([[[1e10, -1e10]], [[2, 3]]], '<f4')
@@ -1408,6 +1462,23 @@ else:
         expected = ReferenceEvaluator(model).run(None, dict(x=x))
         assert emulate(path, work / 'npucc', dict(x=x)) == {
             v.name: a.tobytes() for v, a in zip(outputs, expected, strict=True)}
+
+        # Overlapping dilated columns, an odd crop and pad on reversed
+        # spatial axes and an even response window across channels.
+        x = np.arange(-216, 216, dtype='<f4').reshape(2, 18, 12) / 100
+        nodes = [node('Col2Im', ['x', 'image', 'block'], ['fold'], pads=[0, 1, 1, 0],
+                      strides=[1, 2], dilations=[2, 1]),
+                 node('CenterCropPad', ['fold', 'size'], ['center'], axes=[-1, -2]),
+                 node('LRN', ['center'], ['y'], size=4, alpha=1.7, bias=1.2)]
+        params = [numpy_helper.from_array(np.array(dims, '<i8'), name)
+                  for name, dims in [('image', [5, 6]), ('block', [2, 3]), ('size', [9, 2])]]
+        g = helper.make_graph(nodes, 'fold', [info('x', 1, x.shape)], [info('y', 1, [2, 3, 2, 9])], params)
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'fold'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        expected, = ReferenceEvaluator(model).run(None, dict(x=x))
+        got = np.frombuffer(emulate(path, work / 'npucc', dict(x=x))['y'], '<f4').reshape(expected.shape)
+        np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1e-6)
 
         # A fixed output fixes the reduced middle axis despite the repeated
         # extent. Dropping the axis makes the two reductions ambiguous.
@@ -1458,6 +1529,23 @@ else:
             assert emulate(path, work / 'npucc', feeds) == {
                 v.name: a.tobytes() for v, a in zip(outputs, expected, strict=True)}
 
+        # A second register batch must resume after the previous tie.
+        # Keep indices public while the gather uses them to read both words.
+        x = np.array([2**40+1, -2**40, 3, 2**40, 0, -1, 3, 3, 3, 3, 3, 3], '<i8')
+        x = np.stack([x, x[::-1]], axis=1)
+        inputs = [info('x', 7, x.shape), info('k', 7, [1])]
+        outputs = [info(v, 7, [10, 2]) for v in ('values', 'indices')]
+        op = node('TopK', ['x', 'k'], ['values', 'indices'], axis=-2, largest=0)
+        model = helper.make_model(helper.make_graph([op], 'topk', inputs, outputs),
+                                  opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'topk'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        plan = json.loads((path / 'plan.json').read_text())
+        assert plan['edges'] == [[0, 0, 1, 1]] and set(plan['inputs']) == {'x'}
+        idx = np.argsort(x, axis=0, kind='stable')[:10]
+        assert emulate(path, work / 'npucc', dict(x=x)) == dict(
+            values=np.take_along_axis(x, idx, 0).tobytes(), indices=idx.astype('<i8').tobytes())
+
         # Crop the trailing dimension for per-cell indexing. Check that
         # each batch reads its own tuples and rejects a bad high word.
         inputs = [info('x', 1, [2, 3, 4]), info('i', 6, [2, 4, 3]), info('j', 7, [2, 2, 2])]
@@ -1474,6 +1562,57 @@ else:
         a = np.take_along_axis(x[:, :, :3], i, axis=1)
         b = np.array([[a[0, 1, -1], 0], [a[1, -1, 0], 0]], '<f4')
         assert emulate(path, work / 'npucc', dict(x=x, i=i, j=j)) == dict(a=a.tobytes(), b=b.tobytes())
+
+        # Fixed extents determine depth and repeats. Lengths and the diagonal
+        # still vary. Reverse whole two-element frames in time-major order.
+        indices = np.array([[-1, 3], [0, 1], [2, -4], [2**32, -3]], '<i8')
+        inputs = [info('indices', 7, [4, 2]), info('depth', 1, []), info('pair', 1, [2]),
+                  info('lengths', 7, [3]), info('k', 7, []), info('repeats', 7, [3])]
+        nodes = [node('OneHot', ['indices', 'depth', 'pair'], ['hot'], axis=-2),
+                 node('ReverseSequence', ['hot', 'lengths'], ['rev']),
+                 node('Trilu', ['rev', 'k'], ['tri'], upper=0),
+                 node('Tile', ['tri', 'repeats'], ['y'])]
+        frames = helper.make_graph(nodes, 'frames', inputs, [info('y', 1, [4, 6, 4])],
+                                  value_info=[info(k, 1, [4, 3, 2]) for k in ('hot', 'tri')])
+        path = d / 'frames'
+        compile_sequence(helper.make_model(frames, opset_imports=[helper.make_opsetid('', 18)]),
+                         None, work / 'npucc', path, fuse=True)
+        pair = np.array([-2, 7], '<f4')
+        classes = np.where(indices < 0, indices + 3, indices)
+        for lengths, k in [([4, 0, 2], 1), ([1, 3, 4], -1)]:
+            feeds = dict(indices=indices, pair=pair, lengths=np.array(lengths, '<i8'), k=np.array(k, '<i8'))
+            hot = np.where(classes[:, None] == np.arange(3)[:, None], pair[1], pair[0])
+            for j, size in enumerate(lengths):
+                hot[:size, j] = hot[:size, j][::-1]
+            expected = np.tile(np.tril(hot, k), [1, 2, 2])
+            assert emulate(path, work / 'npucc', feeds)['y'] == expected.tobytes()
+
+        # The first two tuples update the same slice via opposite index signs.
+        # ScatterElements covers only part of each non-indexed dimension.
+        x = np.arange(36, dtype='<f4').reshape(3, 4, 3)
+        j = np.array([[1, -1], [1, 3], [-3, 1]], '<i8')
+        u = np.arange(9, dtype='<f4').reshape(3, 3) + 2
+        i = np.arange(20, dtype='<i4').reshape(2, 5, 2) % 4 - 2
+        w = np.arange(i.size, dtype='<f4').reshape(i.shape) - 10
+        nodes = [node('ScatterND', ['x', 'j', 'u'], ['a'], reduction='add'),
+                 node('ScatterElements', ['a', 'i', 'w'], ['y'], axis=-2, reduction='min')]
+        inputs = [info('x', 1, x.shape), info('j', 7, j.shape), info('u', 1, u.shape), info('i', 6, i.shape)]
+        model = helper.make_model(helper.make_graph(nodes, 'scatter', inputs, [info('y', 1, x.shape)],
+                                  [numpy_helper.from_array(w, 'w')]), opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'scatter'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        for invalid in (False, True):
+            if invalid:
+                j[0, 0] += 2**32
+                u += 3
+                i[0, 0, 0] = -5
+            y = x.copy()
+            valid = j[:, 0] < x.shape[0]
+            np.add.at(y, tuple(j[valid].T), u[valid])
+            b, _, c = np.indices(i.shape)
+            valid = i >= -4
+            np.minimum.at(y, (b[valid], i[valid], c[valid]), w[valid])
+            assert emulate(path, work / 'npucc', dict(x=x, j=j, u=u, i=i)) == dict(y=y.tobytes())
 
         # Softmax moves a non-final axis to packed rows. The first row is
         # entirely masked, the second has two equal finite minima.
@@ -1511,6 +1650,24 @@ else:
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
         actual = np.frombuffer(emulate(path, work / 'npucc', dict(x=x))['y'], '<f4')
         np.testing.assert_allclose(actual, x - np.log1p(2*np.exp(-18.0)), rtol=1e-5, atol=0)
+
+        # Check distances to poles and keep large arguments in range.
+        angles = np.array([-0., -np.pi/2, np.pi, 2**24, 1e20, np.finfo('f4').max], 'f4')
+        for op, fn, x in (
+            ('Sin', np.sin, angles), ('Cos', np.cos, angles), ('Tan', np.tan, angles),
+            ('Acosh', np.arccosh, np.array([1, 1+2**-23, 2, 4096, np.finfo('f4').max], 'f4')),
+            ('Atanh', np.arctanh, np.array([-1, -1+2**-24, -0., 2**-26, .75, 1-2**-24, 1], 'f4')),
+        ):
+            model = helper.make_model(helper.make_graph([node(op, ['x'], ['y'])], op,
+                                      [info('x', 1, x.shape)], [info('y', 1, x.shape)]),
+                                      opset_imports=[helper.make_opsetid('', 9)])
+            path = d / op
+            compile_sequence(model, None, work / 'npucc', path, fuse=True)
+            actual = np.frombuffer(emulate(path, work / 'npucc', dict(x=x))['y'], 'f4')
+            with np.errstate(divide='ignore'):
+                expected = fn(x.astype('f8'))
+            np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=0)
+            np.testing.assert_array_equal(np.signbit(actual), np.signbit(expected))
 
         # Both 1+x and exp(x) can round to one. Carry tiny values and
         # signed zero through the inverse pair and broadcast odd and even powers.
@@ -1740,6 +1897,26 @@ else:
         assert result == {k: v.tobytes() for k, v in expected.items()}
         crop = json.loads((d / 'split/plan.json').read_text())['output_formats']['crop']
         assert (crop['scale'], crop['zero']) == ('0.25', '-7')
+
+        # Reuse one plan with both stride signs and opposite cropped edges.
+        # Preserve both words of every INT64 sample during each gather.
+        controls = ['start', 'end', 'axis', 'step']
+        inputs = [info('x', 7, [2, 6]), *(info(k, 7, [1]) for k in controls), info('pads', 7, [2])]
+        outputs = [info('part', 7, [2, 3]), info('y', 7, [2, 5])]
+        nodes = [node('Slice', ['x', *controls], ['part']),
+                 node('Pad', ['part', 'pads', '', 'axis'], ['y'], mode='wrap')]
+        g = helper.make_graph(nodes, 'windows', inputs, outputs)
+        path = d / 'windows'
+        compile_sequence(helper.make_model(g, opset_imports=[helper.make_opsetid('', 19)]),
+                         None, work / 'npucc', path, fuse=True)
+        x = np.arange(12, dtype='<i8').reshape(2, 6) * (2**35 + 1)
+        for start, end, axis, step, left in [(5, -2**63, -1, -2, -1), (0, 2**63-1, 1, 2, 3)]:
+            feeds = {k: np.array([v], '<i8') for k, v in zip(controls, (start, end, axis, step))}
+            part = x[:, start:end:step]
+            y = np.pad(part[:, 1:] if left < 0 else part[:, :-1],
+                       ((0, 0), (max(0, left), max(0, 2-left))), mode='wrap')
+            feeds.update(x=x, pads=np.array([left, 2-left], '<i8'))
+            assert emulate(path, work / 'npucc', feeds) == dict(part=part.tobytes(), y=y.tobytes())
 
         # Only x is a graph input. Copy each row across two embedded
         # regions and two bindings of x without interpreting float bits.
@@ -2034,6 +2211,27 @@ else:
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
         assert emulate(path, work / 'npucc', dict(x=pixels.tobytes()))['y'] == (
             pixels[:, 1:, 1:].transpose(0, 3, 1, 2).tobytes())
+
+        # With an odd zero point the tie at +0.5 distinguishes rounding
+        # the centered mean from rounding the shifted code.
+        shape = (1, 1, 2, 2)
+        domain = 'com.microsoft'
+        params = dict(s=np.float32(.5), t=np.float32(1), out=np.float32(2), z=np.int8(0), b=np.int8(3))
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        nodes = [node('QLinearAveragePool', ['x', 's', 'z', 't', 'b'], [name], domain=domain,
+                      kernel_shape=[2, 2], strides=[2, 2], pads=[pad, pad, 0, 0])
+                 for name, pad in [('whole', 0), ('edge', 1)]]
+        nodes.append(node('QLinearAdd', ['whole', 't', 'b', 'edge', 't', 'b', 'out', 'b'], ['sum'], domain=domain))
+        outputs = [info(k, 3, [1, 1, 1, 1]) for k in ('whole', 'edge', 'sum')]
+        g = helper.make_graph(nodes, 'pools', [info('x', 3, shape)], outputs, tensors)
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18), helper.make_opsetid(domain, 1)])
+        path = d / 'quantized-pools'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=bytes([1] * 4))) == dict(
+            whole=bytes([3]), edge=bytes([4]), sum=bytes([4]))
+        model.graph.node[0].domain = 'unknown'
+        with np.testing.assert_raises_regex(ValueError, 'domain'):
+            compile_sequence(model, None, work / 'npucc', d / 'unknown')
 
         # The gate DQ occurs before the image DQ. Port order must follow
         # the broadcast, preserving the scales and every intermediate Q.

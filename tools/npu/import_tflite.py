@@ -460,7 +460,7 @@ def checked_model(graph):
 # Preserve LiteRT tensor order. Only ONNX image operators need NCHW.
 PLAIN = {tf.TensorType.FLOAT32: '<f4', tf.TensorType.FLOAT16: '<f2', tf.TensorType.BOOL: '?',
          tf.TensorType.INT8: 'i1', tf.TensorType.INT16: '<i2', tf.TensorType.INT32: '<i4', tf.TensorType.INT64: '<i8',
-         tf.TensorType.UINT8: 'u1', tf.TensorType.UINT16: '<u2', tf.TensorType.UINT32: '<u4'}
+         tf.TensorType.UINT8: 'u1', tf.TensorType.UINT16: '<u2', tf.TensorType.UINT32: '<u4', tf.TensorType.UINT64: '<u8'}
 REDUCE = {OP.MEAN: 'ReduceMean', OP.SUM: 'ReduceSum', OP.REDUCE_PROD: 'ReduceProd',
           OP.REDUCE_MAX: 'ReduceMax', OP.REDUCE_MIN: 'ReduceMin'}
 FLOAT_OPS = {
@@ -470,7 +470,8 @@ FLOAT_OPS = {
     OP.SQUARED_DIFFERENCE: ('Sub', tf.SquaredDifferenceOptions, 2),
     OP.ABS: ('Abs', tf.AbsOptions, 1), OP.NEG: ('Neg', tf.NegOptions, 1),
     OP.FLOOR: ('Floor', None, 1), OP.CEIL: ('Ceil', None, 1), OP.SIGN: ('Sign', tf.SignOptions, 1),
-    OP.SIN: ('Sin', None, 1), OP.EXP: ('Exp', tf.ExpOptions, 1), OP.SQRT: ('Sqrt', None, 1),
+    OP.SIN: ('Sin', None, 1), OP.COS: ('Cos', tf.CosOptions, 1),
+    OP.EXP: ('Exp', tf.ExpOptions, 1), OP.SQRT: ('Sqrt', None, 1),
     OP.POW: ('Pow', tf.PowOptions, 2), OP.LOG: ('Log', None, 1), OP.RSQRT: ('Reciprocal', None, 1),
     OP.CUMSUM: ('CumSum', tf.CumsumOptions, 2),
     OP.ARG_MAX: ('ArgMax', tf.ArgMaxOptions, 2), OP.ARG_MIN: ('ArgMin', tf.ArgMinOptions, 2),

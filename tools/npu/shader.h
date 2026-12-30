@@ -26,10 +26,15 @@ int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out, enum npu_si
 /* Validate and size the node list before encoding. The input and
  * result indices are bytes, giving 256 values in program order. */
 /* NBG port formats. EX_F32_MASK selects binary32 inputs and a byte output. */
-enum { EX_F32, EX_F16, EX_U8, EX_I8, EX_U16, EX_I16, EX_BF16 = 7, EX_I32, EX_U32, EX_I64, EX_BOOL = 16, EX_F32_MASK, EX_I32_SCALE };
+enum { EX_F32, EX_F16, EX_U8, EX_I8, EX_U16, EX_I16, EX_BF16 = 7, EX_I32, EX_U32, EX_I64, EX_U64,
+       EX_BOOL = 16, EX_F32_MASK, EX_I32_SCALE };
+static inline int expression_wide(unsigned f)
+{
+    return f == EX_I64 || f == EX_U64;
+}
 static inline int expression_integer(unsigned f)
 {
-    return (f >= EX_U8 && f <= EX_I16) || f == EX_I32 || f == EX_U32 || f == EX_I64 || f == EX_BOOL;
+    return (f >= EX_U8 && f <= EX_I16) || f == EX_I32 || f == EX_U32 || expression_wide(f) || f == EX_BOOL;
 }
 static inline int expression_signed(unsigned f)
 {
@@ -38,12 +43,12 @@ static inline int expression_signed(unsigned f)
 static inline unsigned expression_cell(unsigned f)
 {
     return f == EX_BOOL || f == EX_U8 || f == EX_I8 ? 1 :
-           f == EX_F16 || f == EX_BF16 || f == EX_I16 || f == EX_U16 ? 2 : f == EX_I64 ? 8 : 4;
+           f == EX_F16 || f == EX_BF16 || f == EX_I16 || f == EX_U16 ? 2 : expression_wide(f) ? 8 : 4;
 }
 /* EX_GT through EX_NE follow the six SET conditions in ISA order. */
 enum expression_op { EX_ADD, EX_SUB, EX_MUL, EX_MIN, EX_MAX, EX_FLOOR, EX_NEG, EX_ABS, EX_RELU,
                      EX_CEIL, EX_SIGN, EX_GT, EX_LT, EX_GE, EX_LE, EX_EQ, EX_NE, EX_WHERE,
-                     EX_DIV, EX_SQRT, EX_RSQRT, EX_RECIPROCAL, EX_EXP, EX_LOG, EX_ERF,
+                     EX_DIV, EX_SQRT, EX_RSQRT, EX_RECIPROCAL, EX_EXP, EX_LOG, EX_ERF, EX_SIN, EX_COS, EX_TAN,
                      EX_AND, EX_OR, EX_XOR, EX_SHL, EX_SHR, EX_NOT, EX_MOD, EX_FMOD, EX_DIV_RN, EX_COUNT };
 static inline int expression_has_b(unsigned op)
 {
@@ -65,6 +70,7 @@ uint32_t shader_expression_state_bytes(unsigned format, unsigned inputs, unsigne
 /* Model the rounded base conversion. Native math can differ in the low bits. */
 float shader_expression_exp(float x);
 float shader_expression_erf(float x);
+float shader_expression_trig(unsigned op, float x);
 float shader_expression_log(float x); /* Positive normal input. */
 unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inputs, const uint8_t *program, size_t bytes,
                                   struct shader_node nodes[256], unsigned *scalars);
@@ -102,6 +108,23 @@ int shader_matmul(uint32_t rows, uint32_t k, uint32_t cols, uint32_t batch,
 uint32_t shader_reduce_bytes(enum npu_reduction, uint32_t cols);
 int shader_reduce(enum npu_reduction, uint32_t rows, uint32_t cols, uint32_t *code, uint32_t *state);
 
+enum { TOPK_STATE_WORDS = 6 + 8*6 + 8 + 74 };
+uint32_t shader_topk(unsigned format, uint32_t count, const uint32_t *sizes, unsigned axis,
+                     uint32_t k, unsigned largest, uint32_t *code, uint32_t *state);
+
+/* Axis counts from the innermost dimension. Axis == rank selects
+ * ScatterND. Ignore invalid runtime coordinates. Replacement expects
+ * unique targets. Reductions start from the original value. Integer
+ * arithmetic wraps. Floating reductions exclude NaNs. */
+enum { SCATTER_NONE, SCATTER_ADD, SCATTER_MUL, SCATTER_MIN, SCATTER_MAX };
+struct npu_scatter {
+    unsigned axis, mode, format, index, rank, ir;
+    const uint32_t *sizes, *shape;
+    uint32_t total, indices, updates;
+};
+enum { SCATTER_STATE_WORDS = 6 + 16*6 + 8 + 74 };
+uint32_t shader_scatter(struct npu_scatter, uint32_t *code, uint32_t *state);
+
 enum { CUMSUM_STATE_WORDS = 6 + 6*6 + 8 + 74 };
 uint32_t shader_cumsum(unsigned format, uint32_t count, const uint32_t *sizes, unsigned axis,
                        unsigned reverse, unsigned exclusive, uint32_t *code, uint32_t *state);
@@ -109,7 +132,7 @@ uint32_t shader_cumsum(unsigned format, uint32_t count, const uint32_t *sizes, u
 enum { CAST_STATE_BYTES = (6 + 6*10 + 8 + 74)*4 };
 /* Unpacking and rounding between half and bfloat16 takes more than 16 instructions. */
 enum { CAST_WORDS = 2*64 }; /* Programs occupy whole 256-byte blocks. */
-uint32_t shader_cast_program(unsigned src, unsigned dst, uint32_t code[CAST_WORDS]);
+uint32_t shader_cast_program(unsigned src, unsigned dst, uint32_t width, uint32_t code[CAST_WORDS]);
 void shader_cast_state(unsigned src, unsigned dst, uint32_t width, uint32_t rows, uint32_t bytes, uint32_t *state);
 
 /* Internal encoding for validated static kernels. A destination of

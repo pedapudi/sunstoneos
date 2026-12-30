@@ -282,8 +282,10 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         free(table);
         return size;
     }
-    int cells = !strcmp(a[0], "gather-elements");
-    if (n >= 7 && n <= 17 && (cells || !strcmp(a[0], "gather-nd"))) {
+    int scatter = !strcmp(a[0], "scatter-elements") || !strcmp(a[0], "scatter-nd");
+    int cells = !strcmp(a[0], "gather-elements") || !strcmp(a[0], "scatter-elements");
+    if (n >= 7+scatter && n <= 17+scatter && (scatter || cells || !strcmp(a[0], "gather-nd"))) {
+        const char *mode = scatter ? a[--n] : NULL;
         unsigned rank = number(a[4]);
         if (!rank || rank > 6 || 5 + rank >= (unsigned)n) return 0;
         unsigned ir = n - 5 - rank;
@@ -291,6 +293,16 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         uint32_t sizes[6], shape[6];
         for (unsigned i = 0; i < rank; ++i) sizes[i] = number(a[4+rank-i]);
         for (unsigned i = 0; i < ir; ++i) shape[i] = number(a[n-1-i]);
+        if (scatter) {
+            unsigned axis = number(a[3]);
+            if (cells ? axis >= rank : axis != 0) return 0;
+            const char *modes[] = {"none","add","mul","min","max"};
+            for (unsigned m = 0; m <= SCATTER_MAX; ++m)
+                if (!strcmp(mode, modes[m]))
+                    return npu_scatter(b, (struct npu_scatter){cells ? rank-1-axis : rank, m, wire_format(a[1]),
+                                       wire_format(a[2]), rank, ir, sizes, shape, 0, 0, 0});
+            return 0;
+        }
         struct gather_layout layout;
         return npu_encode_index(b, cells, number(a[3]), rank, sizes, ir, shape,
                                 wire_format(a[1]), wire_format(a[2]), &layout);
@@ -321,11 +333,13 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         free(indices);
         return len;
     }
-    if (n >= 6 && n <= 11 && !strcmp(a[0], "cumsum")) {
+    if (n >= 6 && n <= 11 && (!strcmp(a[0], "cumsum") || !strcmp(a[0], "topk"))) {
         uint32_t sizes[6];
         unsigned rank = n-5, axis = number(a[2]);
         if (axis >= rank) return 0;
         for (unsigned i = 0; i < rank; ++i) sizes[i] = number(a[n-1-i]);
+        if (!strcmp(a[0], "topk"))
+            return npu_topk(b, wire_format(a[1]), rank, sizes, rank-1-axis, number(a[3]), number(a[4]));
         return npu_cumsum(b, wire_format(a[1]), rank, sizes, rank-1-axis, number(a[3]), number(a[4]));
     }
     if (n >= 5 && !strcmp(a[0], "expand")) {
@@ -611,7 +625,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     if (n >= 6 && (!strcmp(a[0], "expression") || !strncmp(a[0], "expression-", 11))) {
         static const char *const names[] = {"add","sub","mul","min","max","floor","neg","abs","relu",
                                              "ceil","sign","gt","lt","ge","le","eq","ne","where",
-                                             "div","sqrt","rsqrt","reciprocal","exp","log","erf",
+                                             "div","sqrt","rsqrt","reciprocal","exp","log","erf","sin","cos","tan",
                                              "and","or","xor","shl","shr","not","mod","fmod","div-rn"};
         unsigned inputs = number(a[1]), rank = number(a[2]), count = 0;
         if (!inputs || inputs > 8 || !rank || rank > 6 || rank + 3 >= (unsigned)n) return 0;
@@ -1006,6 +1020,16 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
         nbg_model_operation(m, m->header.operation_count-1, &last)) {
         struct nbg_span desc;
         if (last.kind == 6) sdk = NPU_SDK_SOFTMAX;
+        /* Native convolutions keep their exact reconstruction check.
+         * A planar SDK chain has one coefficient bank per layer and
+         * no external pool. Its intermediate tensors live in SRAM. */
+        else if (last.kind == 2 && x.dimensions == 4 && x.sizes[3] == 1 &&
+                 m->header.input_count == 1 && m->header.output_count == 1 &&
+                 strcmp(m->header.name, "concat_NCHW") &&
+                 !m->sections[NBG_MEMORY_POOL].bytes && strcmp(m->header.name, "conv3x3_NCHW") &&
+                 m->header.layer_count == m->header.operation_count - 1 &&
+                 m->sections[NBG_COEFF_TABLE].bytes == (uint64_t)m->header.layer_count * 8)
+            sdk = NPU_SDK_PLANAR;
         else if (last.kind == 2 && nbg_model_section(m, NBG_NN, &desc) && m->header.nn_bytes == 192) {
             /* The loader already proved the fused residual chain. Only
              * its packed secondary inputs need the SDK logits path. */
@@ -1075,6 +1099,7 @@ int main(int argc, char **argv)
               "npucc compile reciprocal DIMS... f16|F\n"
               "npucc compile reduce[-f32] sum|mean|max|min DIMS... to DIMS...\n"
               "npucc compile reduce-f32 prod|argmax[-last]|argmin[-last] DIMS... to DIMS...\n"
+              "npucc compile topk TYPE AXIS K LARGEST DIMS...\n"
               "npucc compile cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
               "npucc compile softmax-f32 DIMS... [cols=N]\n"
@@ -1084,9 +1109,10 @@ int main(int argc, char **argv)
               "npucc compile expression[-TYPE|-f32-bool] INPUTS RANK DIMS... [const SIZE ...] OP A [B [C]] ...\n"
               "npucc compile floor|exp|sin|exp-reference|sin-reference DIMS...\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
-              "npucc compile gather-i32|gather-i64 [f16|f32|i32] AXIS RANK DIMS... [INDEX_DIMS...]\n"
+              "npucc compile gather-i32|gather-i64 [f16|f32|i32|u32|i64|u64] AXIS RANK DIMS... [INDEX_DIMS...]\n"
               "npucc compile gather-elements|gather-nd TYPE i32|i64 AXIS|BATCH_DIMS RANK DIMS... INDEX_DIMS...\n"
-              "npucc compile gather-axis [f16|f32|i32] AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
+              "npucc compile scatter-elements|scatter-nd TYPE i32|i64 AXIS|0 RANK DIMS... INDEX_DIMS... none|add|mul|min|max\n"
+              "npucc compile gather-axis [f16|f32|i32|u32|i64|u64] AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
               "npucc compile expand TYPE RANK DIMS... OUT_DIMS...\n"
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"
               "npucc compile constant TYPE DIMS... [affine SCALE ZERO] < data\n"

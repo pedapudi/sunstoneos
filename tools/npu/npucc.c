@@ -1584,7 +1584,7 @@ size_t npu_product(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb
 static int cast_format(unsigned format)
 {
     return format == EX_F16 || format == EX_F32 || format == EX_BF16 ||
-           (expression_integer(format) && format != EX_I64);
+           (expression_integer(format) && !expression_wide(format));
 }
 
 size_t npu_cast(struct npu_buffer out, unsigned rank, const u32 *sizes, unsigned input, unsigned output,
@@ -1601,9 +1601,10 @@ size_t npu_cast(struct npu_buffer out, unsigned rank, const u32 *sizes, unsigned
     u32 n = elements(rank, sizes), x = nbg_format_bits(input)/8, y = nbg_format_bits(output)/8;
     if (!n || n > UINT32_MAX/x || n > UINT32_MAX/y) return 0;
     struct packed_image im = packed_image(n, rank, sizes);
-    if (output == EX_I64 && im.tail) return 0; /* A wide output descriptor must span the whole port. */
+    if (expression_wide(input) && expression_wide(output)) im = (struct packed_image){n, 1, 0, 0};
+    if (expression_wide(output) && im.tail) return 0; /* A wide output descriptor must span the whole port. */
     struct graph g = {0};
-    u32 code[CAST_WORDS] = {0}, bytes = shader_cast_program(input, output, code);
+    u32 code[CAST_WORDS] = {0}, bytes = shader_cast_program(input, output, im.width, code);
     u32 *state = shader_graph(&g, out, "Cast", 1, CAST_STATE_BYTES, bytes,
                               CAST_STATE_BYTES - (74-5)*4, NULL, 0, 0, im.tail_start*x, im.tail_start*y, 1);
     if (!state) return 0;
@@ -1629,7 +1630,7 @@ size_t npu_expression(struct npu_buffer out, unsigned format, unsigned rank, con
     if (!total || !bytes || total > UINT32_MAX / cell) return 0;
     unsigned result = expression_result(format, nodes[count-1].op);
     struct packed_image im = packed_image(total, rank, sizes);
-    if (result == EX_I64) im = (struct packed_image){total, 1, 0, 0};
+    if (expression_wide(result)) im = (struct packed_image){total, 1, 0, 0};
     struct nbg_span table[8];
     uint16_t lanes[8][8];
     u32 repeat[8] = {0}, row = 0;
@@ -1670,12 +1671,83 @@ size_t npu_expression(struct npu_buffer out, unsigned format, unsigned rank, con
     return seal(&g);
 }
 
+size_t npu_topk(struct npu_buffer out, unsigned format, unsigned rank, const u32 *sizes,
+                unsigned axis, u32 k, unsigned largest)
+{
+    u32 count = elements(rank, sizes);
+    if (!count || count > UINT32_MAX/expression_cell(format) || axis >= rank || largest > 1 ||
+        !k || k > sizes[axis] || count/sizes[axis]*k > UINT32_MAX/8 ||
+        (format != EX_F32 && format != EX_I32 && format != EX_U32 && !expression_wide(format))) return 0;
+    struct graph g = {0};
+    u32 code[160*4] = {0}, setup[TOPK_STATE_WORDS], result[6];
+    u32 size = shader_topk(format, count, sizes, axis, k, largest, code, setup);
+    u32 *state = shader_graph(&g, out, "TopK", 1, sizeof setup, size, sizeof setup - (74-5)*4,
+                              NULL, 0, 0, 0, 0, 1);
+    if (!state) return 0;
+    memcpy(g.coeff, code, (size+255) & ~255u);
+    memcpy(state, setup, sizeof setup);
+    tensor(g.input, 1, 1, 0, format, 0, 0x3f800000, 0, "input/output[0]");
+    tensor(g.output, 1, 1, 0, EX_I64, 0, 0x3f800000, 0, "uid_1_out_0");
+    extents(g.input, rank, sizes);
+    memcpy(result, sizes, rank*sizeof(u32));
+    result[axis] = k;
+    extents(g.output, rank, result);
+    return seal(&g);
+}
+
+size_t npu_scatter(struct npu_buffer out, struct npu_scatter s)
+{
+    s.total = elements(s.rank, s.sizes);
+    s.indices = elements(s.ir, s.shape);
+    if (!s.total || !s.indices || s.mode > SCATTER_MAX || s.axis > s.rank ||
+        (s.format != EX_F32 && s.format != EX_I32 && s.format != EX_U32) ||
+        (s.index != EX_I32 && s.index != EX_I64) ||
+        s.total > UINT32_MAX/4 || s.indices > UINT32_MAX/expression_cell(s.index)) return 0;
+    u32 updates[6], n = s.ir;
+    if (s.axis < s.rank) {
+        if (s.rank != s.ir) return 0;
+        for (u32 i = 0; i < n; ++i)
+            if (i != s.axis && s.shape[i] > s.sizes[i]) return 0;
+        memcpy(updates, s.shape, n*4);
+    } else {
+        u32 depth = s.shape[0];
+        if (depth > s.rank) return 0;
+        u32 tail = s.rank-depth;
+        n = tail + s.ir-1;
+        if (n > 6) return 0;
+        memcpy(updates, s.sizes, tail*4);
+        memcpy(updates+tail, s.shape+1, (s.ir-1)*4);
+        if (!n) updates[n++] = 1;
+    }
+    s.updates = elements(n, updates);
+    if (!s.updates || s.updates > UINT32_MAX/4) return 0;
+    struct graph g = {0};
+    /* At most 8 grid instructions, 6 axes of 7 setup and 9 index
+     * instructions each, and 24 fixed instructions. */
+    u32 code[128*4] = {0}, setup[SCATTER_STATE_WORDS];
+    u32 bytes = shader_scatter(s, code, setup);
+    u32 *state = shader_graph(&g, out, "Scatter", 1, sizeof setup, bytes, sizeof setup - (74-5)*4,
+                              NULL, 0, 0, 0, 0, 3);
+    if (!state) return 0;
+    memcpy(g.coeff, code, (bytes+255) & ~255u);
+    memcpy(state, setup, sizeof setup);
+    tensor(g.input, 1, 1, 0, s.format, 0, 0x3f800000, 0, "input/output[0]");
+    tensor(g.input+28, 1, 1, 0, s.index, 0, 0x3f800000, 0, "input/output[1]");
+    tensor(g.input+56, 1, 1, 0, s.format, 0, 0x3f800000, 0, "input/output[2]");
+    tensor(g.output, 1, 1, 0, s.format, 0, 0x3f800000, 0, "uid_1_out_0");
+    extents(g.input, s.rank, s.sizes);
+    extents(g.input+28, s.ir, s.shape);
+    extents(g.input+56, n, updates);
+    extents(g.output, s.rank, s.sizes);
+    return seal(&g);
+}
+
 size_t npu_cumsum(struct npu_buffer out, unsigned format, unsigned rank, const u32 *sizes,
                   unsigned axis, unsigned reverse, unsigned exclusive)
 {
     u32 count = elements(rank, sizes);
     if (!count || count > UINT32_MAX/expression_cell(format) || axis >= rank || reverse > 1 || exclusive > 1 ||
-        (format != EX_F32 && format != EX_I32 && format != EX_U32 && format != EX_I64)) return 0;
+        (format != EX_F32 && format != EX_I32 && format != EX_U32 && !expression_wide(format))) return 0;
     struct graph g = {0};
     u32 code[32*4] = {0}, setup[CUMSUM_STATE_WORDS];
     u32 size = shader_cumsum(format, count, sizes, axis, reverse, exclusive, code, setup);
@@ -1784,7 +1856,7 @@ size_t npu_encode_gather(struct npu_buffer out, unsigned rank, const u32 *sizes,
                          unsigned index_rank, const u32 *shape, u32 count,
                          unsigned type, enum gather_indices format, const void *table)
 {
-    if (type != EX_F16 && type != EX_F32 && type != EX_I32) return 0;
+    if (type != EX_F16 && type != EX_F32 && type != EX_I32 && type != EX_U32 && !expression_wide(type)) return 0;
     u32 total = elements(rank, sizes);
     if (!total || axis >= rank || index_rank > 7 - rank ||
         !count || count > UINT16_MAX || (index_rank ? elements(index_rank, shape) : 1) != count) return 0;
@@ -1801,6 +1873,13 @@ size_t npu_encode_gather(struct npu_buffer out, unsigned rank, const u32 *sizes,
                               shader_gather_bytes(format), SHADER_GATHER_PATCH_PROGRAM,
                               &(struct nbg_span){table, count * 4}, !format, 0, 0, 0, format ? 2 : 1);
     u32 cell = nbg_format_bits(type) / 8;
+    /* Each index selects a whole row. Transfer both words of a wide
+     * sample as adjacent columns while keeping logical port extents. */
+    if (cell == 8) {
+        if (cols > UINT16_MAX / 2) return 0;
+        cols *= 2;
+        cell = 4;
+    }
     if (!state || !shader_gather(batch, rows, cols, count, cell, format, table, g.coeff, state)) return 0;
     if (format) {
         tensor(g.input + 28, 1, 1, 0, format, 0, 0x3f800000, 0, "input/output[1]");
@@ -1828,7 +1907,7 @@ size_t npu_encode_index(struct npu_buffer out, unsigned per_cell, unsigned axis,
     u32 total = elements(rank, sizes), indices = elements(index_rank, shape);
     if (!total || !indices || axis >= rank || axis >= index_rank ||
         (format != GATHER_I32 && format != GATHER_I64) ||
-        (type != EX_F16 && type != EX_F32 && type != EX_I32)) return 0;
+        (type != EX_F16 && type != EX_F32 && type != EX_I32 && type != EX_U32 && !expression_wide(type))) return 0;
     u32 depth = per_cell ? 1 : shape[0];
     if (depth > rank - axis ||
         memcmp(sizes + rank - axis, shape + index_rank - axis, axis * sizeof(u32))) return 0;

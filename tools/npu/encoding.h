@@ -87,6 +87,10 @@ size_t npu_reduce(struct npu_buffer, enum npu_reduction, unsigned rank, const ui
  * and infinities) and return one INT64 index per row. Exclude NaNs. */
 size_t npu_reduce_f32(struct npu_buffer, enum npu_reduction, unsigned rank, const uint32_t *sizes,
                       unsigned out_rank, const uint32_t *result);
+/* Stable INT64 indices. Equal keys prefer smaller indices in either direction. */
+size_t npu_topk(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes,
+                unsigned axis, uint32_t k, unsigned largest);
+size_t npu_scatter(struct npu_buffer out, struct npu_scatter);
 /* Axis zero is innermost. Accumulate in order, wrapping integer sums. */
 size_t npu_cumsum(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes,
                   unsigned axis, unsigned reverse, unsigned exclusive);

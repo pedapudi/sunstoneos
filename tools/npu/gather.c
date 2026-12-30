@@ -168,7 +168,7 @@ static u32 selected(const void *indices, u32 i, u32 rows, enum gather_indices fo
 static int valid(u32 batch, u32 rows, u32 cols, u32 count, u32 cell, u32 height)
 {
     /* Width uses 16 bits. Each complete tensor must fit 32-bit byte offsets. */
-    if (!batch || !rows || !cols || !count || (cell != 2 && cell != 4) ||
+    if (!batch || !rows || !cols || !count || (cell != 2 && cell != 4 && cell != 8) ||
         cols > UINT16_MAX || rows > height / batch || count > height / batch ||
         rows * batch > UINT32_MAX / (cell * cols) || count * batch > UINT32_MAX / (cell * cols)) return 0;
     return 1;
@@ -178,7 +178,7 @@ int shader_gather(u32 batch, u32 rows, u32 cols, u32 count, u32 cell, enum gathe
                   const void *table, u32 *code, u32 state[SHADER_GATHER_STATE_BYTES / 4])
 {
     u32 bytes = shader_gather_bytes(format);
-    if (!bytes || !code || !state || !valid(batch, rows, cols, count, cell, UINT16_MAX)) return 0;
+    if (!bytes || !code || !state || cell == 8 || !valid(batch, rows, cols, count, cell, UINT16_MAX)) return 0;
     if (!format) {
         if (!table) return 0;
         for (u32 i = 0; i < count; ++i)
@@ -206,7 +206,7 @@ int shader_gather(u32 batch, u32 rows, u32 cols, u32 count, u32 cell, enum gathe
 int shader_gather_run(u32 batch, u32 rows, u32 cols, u32 count, u32 cell, enum gather_indices format,
                       const void *indices, const void *input, void *output)
 {
-    if (!indices || !input || !output || !valid(batch, rows, cols, count, cell, UINT16_MAX)) return 0;
+    if (!indices || !input || !output || cell == 8 || !valid(batch, rows, cols, count, cell, UINT16_MAX)) return 0;
     const unsigned char *src = input;
     unsigned char *dst = output;
     u32 stride = cell * cols;
@@ -239,12 +239,13 @@ static u32 *plane(u32 *p, u32 slot, u32 row)
 u32 shader_index_bytes(const struct gather_layout *g)
 {
     if (!valid(g->batch, g->rows, g->cols, g->count, g->cell, UINT32_MAX) ||
-        (g->elements && g->format == GATHER_I64 && g->cols > UINT16_MAX / 2)) return 0;
+        ((g->cell == 8 || (g->elements && g->format == GATHER_I64)) && g->cols > UINT16_MAX / 2)) return 0;
     /* Two setup instructions, two per word, five or seven to normalize,
      * two to accumulate each component, and three for the masked copy.
      * Planes add a column guard, a zero and three address calculations. */
     return shader_grid_bytes(g->cols, g->count, g->batch) +
-           16 * (5 + 5 * tall(g) + g->depth * (g->format == GATHER_I64 ? 13 : 9));
+           16 * (5 + 5 * tall(g) + (g->cell == 8 ? 5 + 2*tall(g) : 0) +
+                 g->depth * (g->format == GATHER_I64 ? 13 : 9));
 }
 
 void shader_index(const struct gather_layout *g, u32 *code, u32 *state)
@@ -302,19 +303,34 @@ void shader_index(const struct gather_layout *g, u32 *code, u32 *state)
         shader_source(p + 4, 2, TEMP, 2, XXXX);
         p += 8;
     }
-    if (planes) p = plane(p, INPUT, WWWW);
-    image(p, INPUT, 3, reg, planes ? XYZZ : XWWW, g->cell, lanes, planes);
-    shader_instruction(p + 4, AND, U32, 3, 15);
-    shader_source(p + 4, 0, TEMP, 3, XYZW);
-    shader_source(p + 4, 2, TEMP, mask, lane);
-    p += 8;
-    if (planes) p = plane(p, OUTPUT, YYYY);
-    image(p, OUTPUT, 3, reg, planes ? XYZZ : XYYY, g->cell, lanes, planes);
+    /* Each wide cell has two adjacent raw words and a single index.
+     * Double the data column only after reading all index words. */
+    u32 parts = g->cell == 8 ? 2 : 1, cell = g->cell / parts, cols = g->cols * parts;
+    for (u32 i = 0; i < parts; ++i) {
+        if (parts == 2) {
+            shader_instruction(p, ADD, U32, reg, X);
+            shader_source(p, 0, TEMP, reg, XXXX);
+            if (i) {
+                shader_source(p, 2, IMMEDIATE, 1, 0);
+                p[3] |= 2u << 25;
+            } else shader_source(p, 2, TEMP, reg, XXXX);
+            p += 4;
+        }
+        if (planes) p = plane(p, INPUT, WWWW);
+        image(p, INPUT, 3, reg, planes ? XYZZ : XWWW, cell, lanes, planes);
+        shader_instruction(p + 4, AND, U32, 3, 15);
+        shader_source(p + 4, 0, TEMP, 3, XYZW);
+        shader_source(p + 4, 2, TEMP, mask, lane);
+        p += 8;
+        if (planes) p = plane(p, OUTPUT, YYYY);
+        image(p, OUTPUT, 3, reg, planes ? XYZZ : XYYY, cell, lanes, planes);
+        p += 4;
+    }
 
     p = shader_prologue(state);
-    p = tensor(p, INPUT, g->cols, g->rows * g->batch, g->cell, planes);
+    p = tensor(p, INPUT, cols, g->rows * g->batch, cell, planes);
     p = tensor(p, INDICES, words * (g->elements ? g->cols : g->depth), g->count * g->batch, 4, planes);
-    p = tensor(p, OUTPUT, g->cols, g->count * g->batch, g->cell, planes);
+    p = tensor(p, OUTPUT, cols, g->count * g->batch, cell, planes);
     p = shader_uniform(p, 4 * HEIGHTS, (u32[]){g->axis, g->count, g->dims[0], g->dims[1]});
     p = shader_uniform(p, 4 * HEIGHTS + 4, g->dims + 2);
     u32 y = shader_group(grid[1]), z = shader_group(grid[2]);

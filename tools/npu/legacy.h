@@ -4,7 +4,7 @@
 #include "nbg_model.h"
 #include "npucc.h"
 
-enum { NPU_SDK_SOFTMAX = 1, NPU_SDK_LOGITS };
+enum { NPU_SDK_SOFTMAX = 1, NPU_SDK_LOGITS, NPU_SDK_PLANAR };
 
 /* Only the host emulator can read the extended fixed format. */
 #ifdef NBG_MODEL_OFFLINE

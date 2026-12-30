@@ -21,7 +21,8 @@ TYPES = {
 }
 
 
-_INTEGER = {'i8', 'u8', 'i16', 'u16', 'i32', 'u32', 'i64', 'bool'}
+_WIDE = {'i64', 'u64'}
+_INTEGER = {'i8', 'u8', 'i16', 'u16', 'i32', 'u32', 'bool'} | _WIDE
 
 
 # Device wire codes follow nbg_format_bits, independently of ONNX enum values.
@@ -280,7 +281,8 @@ def typed(graph, ranges, formats, conversions, operands, version):
         return [['compile', n.op_type.lower(), *map(str, a), 'x', *map(str, b), 'f16']], None
     if not graph.input or (n.op_type not in _VIEWS and n.op_type not in REDUCTIONS
                            and n.op_type not in ('Gather', 'GatherND', 'GatherElements', 'Slice', 'Expand',
-                                                 'Cast', 'Concat', 'CumSum')):
+                                                 'Cast', 'Concat', 'CumSum', 'TopKIndices',
+                                                 'ScatterND', 'ScatterElements')):
         return
     x, y = graph.input[0], graph.output[0]
 
@@ -299,7 +301,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
         if out == 'bf16' and fmt in ('i32', 'u32'):
             return
         types = {fmt, out}
-        if types <= _INTEGER or types <= (_INTEGER - {'i64'}) | {'f16', 'f32', 'bf16'}:
+        if types <= _INTEGER or types <= (_INTEGER - _WIDE) | {'f16', 'f32', 'bf16'}:
             cmd = ['compile', 'cast', fmt, out, *map(str, shape(x) or (1,))]
             for port, kind in ((x, fmt), (y, out)):
                 if kind in ('i8', 'u8') and port.name in ranges:
@@ -307,6 +309,31 @@ def typed(graph, ranges, formats, conversions, operands, version):
                     break
             return [cmd], None
         return
+    if n.op_type == 'TopKIndices':
+        attrs = {a.name: a.i for a in n.attribute}
+        axis, largest = attrs.get('axis', -1), attrs.get('largest', 1)
+        dims, dst = shape(x), shape(y)
+        if version < 10:
+            k = attrs['k']
+        else:
+            arg = next((t for t in graph.initializer if t.name == n.input[1]), None)
+            if arg is None or list(arg.dims) != [1] or arg.data_type != T.INT64:
+                raise ValueError('expected a fixed TopK count')
+            k = numpy_helper.to_array(arg).item()
+        if (not -len(dims) <= axis < len(dims) or not 1 <= k <= dims[axis]
+                or largest not in (0, 1) or attrs.get('sorted', 1) not in (0, 1)
+                or out != 'i64' or fmt not in ('f16', 'f32', 'i32', 'u32', 'i64', 'u64')):
+            raise ValueError('unsupported TopK axis, count, type or flags')
+        axis %= len(dims)
+        if dst != dims[:axis] + (k,) + dims[axis+1:]:
+            raise ValueError('invalid TopK output shape')
+        # sorted=0 also permits sorted results.
+        cmds = []
+        if fmt == 'f16':
+            cmds.append(['compile', 'cast', fmt, 'f32', *map(str, dims)])
+            fmt = 'f32'
+        cmds.append(['compile', 'topk', fmt, *map(str, (axis, k, largest, *dims))])
+        return cmds, None
     if len(graph.node) == 1 and n.op_type in REDUCTIONS:
         index = n.op_type in ('ArgMin', 'ArgMax')
         if out != ('i64' if index else fmt):
@@ -331,7 +358,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
         return transform(graph, ranges, fmt), None
     if len(graph.node) != 1:
         return
-    if n.op_type == 'CumSum' and fmt in ('f16', 'bf16', 'f32', 'i32', 'u32', 'i64'):
+    if n.op_type == 'CumSum' and fmt in ('f16', 'bf16', 'f32', 'i32', 'u32', 'i64', 'u64'):
         arg = next((t for t in graph.initializer if t.name == n.input[1]), None)
         if len(graph.input) != 1 or arg is None or arg.dims or arg.data_type not in (T.INT32, T.INT64):
             raise ValueError('expected a constant scalar INT32 or INT64 CumSum axis')
@@ -360,7 +387,30 @@ def typed(graph, ranges, formats, conversions, operands, version):
             raise ValueError('Concat inputs require the same storage')
         cmd, data = concat_args(graph, version, None, wire=fmt)
         return [cmd], data
-    if n.op_type in ('GatherND', 'GatherElements') and fmt in ('f16', 'f32', 'i32') and len(graph.input) == 2:
+    if n.op_type in ('ScatterND', 'ScatterElements') and fmt in ('f32', 'i32', 'u32'):
+        data, indices, updates = graph.input
+        src, idx = shape(data), shape(indices)
+        index = storage(indices)
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        mode = attrs.get('reduction', b'none').decode()
+        update = conversions.get(operands[2]) or storage(updates, formats[operands[2]] if formats else None)
+        if not src or not idx or index not in ('i32', 'i64') or shape(y) != src or update != fmt:
+            raise ValueError('incompatible scatter data, indices or updates')
+        if mode not in ('none', 'add', 'mul', 'min', 'max') or (mode in ('min', 'max') and version < 18):
+            raise ValueError('unsupported scatter reduction at this opset')
+        if n.op_type == 'ScatterND':
+            op, axis = 'scatter-nd', 0
+            if idx[-1] > len(src) or shape(updates) != idx[:-1] + src[idx[-1]:]:
+                raise ValueError('incompatible ScatterND tuple or update shape')
+        else:
+            op, axis = 'scatter-elements', attrs.get('axis', 0)
+            if len(src) != len(idx) or shape(updates) != idx or not -len(src) <= axis < len(src):
+                raise ValueError('incompatible ScatterElements axis, rank or update shape')
+            axis %= len(src)
+            if any(i != axis and size > src[i] for i, size in enumerate(idx)):
+                raise ValueError('ScatterElements indices exceed a non-indexed dimension')
+        return [['compile', op, fmt, index, str(axis), str(len(src)), *map(str, src + idx), mode]], None
+    if n.op_type in ('GatherND', 'GatherElements') and fmt in ('f16', 'f32', 'i32', 'u32', 'i64', 'u64') and len(graph.input) == 2:
         src, idx = shape(x), shape(graph.input[1])
         kind = storage(graph.input[1])
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
@@ -387,7 +437,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
                 src = src[:i] + (size,) + src[i+1:]
         commands.append(['compile', op, fmt, kind, str(axis), str(len(src)), *map(str, src + idx)])
         return commands, None
-    if n.op_type == 'Gather' and fmt in ('f16', 'f32', 'i32') and n.input[0] == x.name:
+    if n.op_type == 'Gather' and fmt in ('f16', 'f32', 'i32', 'u32', 'i64', 'u64') and n.input[0] == x.name:
         if len(graph.input) == 2:
             return [gather(graph, fmt)], None
         from import_onnx import reindex
@@ -464,7 +514,7 @@ def reduction(graph, fmt):
 _HALF = {'Mul', 'Max', 'Min', 'Floor', 'Neg', 'Abs', 'Relu'}
 _COMPARE = {'Greater': 'gt', 'Less': 'lt', 'GreaterOrEqual': 'ge', 'LessOrEqual': 'le', 'Equal': 'eq'}
 _BINARY = {'Add', 'Sub', 'Mul', 'Div', 'Min', 'Max'} | _COMPARE.keys()
-_FULL = _HALF | _BINARY | {'Ceil', 'Sign', 'Where', 'Sqrt', 'Reciprocal', 'Exp', 'Log', 'Erf'}
+_FULL = _HALF | _BINARY | {'Ceil', 'Sign', 'Where', 'Sqrt', 'Reciprocal', 'Exp', 'Log', 'Erf', 'Sin', 'Cos', 'Tan'}
 _LOGIC = {'And', 'Or', 'Xor', 'Not', 'Equal', 'Where'}
 _BITS = {'BitwiseAnd', 'BitwiseOr', 'BitwiseXor', 'BitwiseNot', 'BitShift'}
 _INT_OPS = _BINARY | _BITS | {'Mod', 'Neg', 'Abs', 'Relu', 'Sign', 'Where'}
@@ -541,9 +591,9 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
     if fmt not in ('f16', 'f32') and fmt not in _INTEGER:
         return
     allowed = _HALF if fmt == 'f16' else _FULL if fmt == 'f32' else _LOGIC if fmt == 'bool' else _INT_OPS
-    if fmt == 'i64':
+    if fmt in _WIDE:
         allowed = allowed - {'Mul', 'BitShift', 'Abs', 'Relu', 'Sign', 'Neg'}
-    limit = 5 if fmt == 'i64' else 10
+    limit = 5 if fmt in _WIDE else 10
     if first.op_type not in allowed:
         return
     dims = shape(values[first.output[0]])
@@ -676,13 +726,15 @@ def regions(stages, values, constants, formats, conversions, uses, version, fuse
 
 # ONNX function bodies with a dynamic axis loop or a numerically fragile
 # intermediate can use a simpler definition when the rank is already known.
-_WINDOWS = {'Conv', 'ConvTranspose', 'AveragePool', 'MaxPool', 'Pad'}
+_WINDOWS = {'Conv', 'ConvTranspose', 'AveragePool', 'MaxPool', 'Pad', 'CenterCropPad', 'Col2Im', 'LRN'}
 _NORMALIZE = {'BatchNormalization', 'InstanceNormalization', 'MeanVarianceNormalization',
               'LayerNormalization', 'RMSNormalization', 'GroupNormalization', 'LpNormalization'}
-_COMPOSITES = _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
+_INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile'}
+_TAPERS = {'HannWindow', 'HammingWindow', 'BlackmanWindow'}
+_COMPOSITES = _INDEXING | _TAPERS | _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
                           'Resize', 'GridSample', 'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
-                          'Expm1', 'Log1p', 'Pow', 'Sigmoid', 'Softplus', 'Tanh', 'Swish',
-                          'Sum', 'Mean', 'Min', 'Max', 'Round'}
+                          'Acosh', 'Atanh', 'Expm1', 'Log1p', 'Pow', 'Sigmoid', 'Softplus', 'Tanh', 'Swish',
+                          'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT'}
 
 
 def matrices(dims, attrs):
@@ -1088,6 +1140,113 @@ def lower_math(model, scale_casts, byte):
             raise ValueError('expected inline constants')
         return numpy_helper.to_array(t)
 
+    def indexing(n, a):
+        op, x, y = n.op_type, n.input[0], n.output[0]
+
+        def shape(v):
+            if v not in values or not values[v].HasField('shape'):
+                raise ValueError(f'{op} requires known shapes')
+            dims = [d.dim_value for d in values[v].shape.dim]
+            if any(d <= 0 for d in dims) or len(dims) > 6:
+                raise ValueError(f'{op} requires nonempty device tensors')
+            return dims
+
+        def coordinates(dims, axis, dtype=T.INT64):
+            # Keep just one image row in the model. Broadcast on the device
+            # so neither folding nor coefficient packing builds a dense grid.
+            size = dims[axis]
+            width = helper.tensor_dtype_to_np_dtype(dtype).itemsize
+            if size > 65535 or math.prod(dims) * width >= 2**32:
+                raise ValueError('index grid exceeds the row or address limit')
+            row = vector(range(size), dtype)
+            if axis + 1 < len(dims):
+                row = emit('Reshape', row, vector([size] + [1] * (len(dims)-axis-1)))
+            return emit('Expand', row, vector(dims))
+
+        dims = shape(x)
+        arg = n.input[1] if len(n.input) > 1 else ''
+        if op in ('Tile', 'OneHot'):
+            if arg not in constants:
+                raise ValueError(f'{op} requires a fixed shape parameter')
+            param = coefficient(arg)
+        if op == 'Tile':
+            if param.shape != (len(dims),) or param.dtype.kind != 'i' or (param <= 0).any():
+                raise ValueError('expected a positive Tile repeat count per axis')
+            width = helper.tensor_dtype_to_np_dtype(values[x].elem_type).itemsize
+            # Repeat whole contiguous suffixes, starting with the smallest.
+            for axis in reversed(range(len(dims))):
+                copies = int(param[axis])
+                if copies == 1:
+                    continue
+                outer, inner = math.prod(dims[:axis]), math.prod(dims[axis:])
+                if outer * copies * inner * width >= 2**32:
+                    raise ValueError('Tile result exceeds the address limit')
+                view = emit('Reshape', x, vector([outer, 1, inner]))
+                x = emit('Expand', view, vector([outer, copies, inner]))
+                dims[axis] *= copies
+            emit('Reshape', x, vector(dims), dst=y)
+            return
+        if op == 'OneHot':
+            axis, rank = a.get('axis', -1), len(dims)+1
+            pair = n.input[2]
+            if (rank > 6 or not -rank <= axis < rank or shape(pair) != [2]
+                    or param.shape not in ((), (1,)) or not 1 <= param.item() < 65536):
+                raise ValueError('invalid OneHot axis, depth or values')
+            axis %= rank
+            depth = int(param.item())
+            dtype = values[x].elem_type
+            # Saturating float-to-INT32 conversion keeps every valid index
+            # and leaves both tails outside the class range.
+            if dtype not in (T.INT64, T.INT32):
+                dtype = T.INT64 if dtype == T.UINT32 else T.INT32
+                x = emit('Cast', x, to=dtype)
+            if version >= 11:
+                negative = emit('Less', x, vector([0], dtype))
+                x = emit('Add', x, emit('Where', negative, vector([depth], dtype), vector([0], dtype)))
+            dims.insert(axis, 1)
+            x = emit('Reshape', x, vector(dims))
+            dims[axis] = depth
+            mask = emit('Equal', emit('Expand', x, vector(dims)), coordinates(dims, axis, dtype))
+
+            def entry(i):
+                if version < 10:
+                    return emit('Slice', pair, starts=[i], ends=[i+1])
+                return emit('Slice', pair, vector([i]), vector([i+1]))
+
+            emit('Where', mask, entry(1), entry(0), dst=y)
+            return
+        if len(dims) < 2:
+            raise ValueError(f'{op} requires rank two or higher')
+        if op == 'Trilu':
+            upper = a.get('upper', 1)
+            if upper not in (0, 1) or (arg and shape(arg)):
+                raise ValueError('expected a scalar diagonal and a boolean Trilu flag')
+            matrix = dims[-2:]
+            diagonal = emit('Sub', coordinates(matrix, 1), coordinates(matrix, 0))
+            keep = emit('GreaterOrEqual' if upper else 'LessOrEqual', diagonal, arg or vector([0]))
+            emit('Where', keep, x, vector([0], values[x].elem_type), dst=y)
+            return
+        time, batch = a.get('time_axis', 0), a.get('batch_axis', 1)
+        if version < 12 or {time, batch} != {0, 1} or shape(arg) != [dims[batch]]:
+            raise ValueError('ReverseSequence needs opset 12 or later, distinct leading axes and one length per batch')
+        b, t = dims[batch], dims[time]
+        if arg in constants:
+            lengths = coefficient(arg)
+            if (lengths < 0).any() or (lengths > t).any():
+                raise ValueError('invalid ReverseSequence length')
+        # One index per frame, even when each frame is a multidimensional tensor.
+        perm = [1, 0, *range(2, len(dims))]
+        if time == 0:
+            x = emit('Transpose', x, perm=perm)
+        lengths = emit('Expand', emit('Reshape', arg, vector([b, 1])), vector([b, t]))
+        pos = coordinates([b, t], 1)
+        back = emit('Sub', emit('Sub', lengths, vector([1])), pos)
+        index = emit('Where', emit('Less', pos, lengths), back, pos)
+        index = emit('Reshape', index, vector([b, t, 1]))
+        z = emit('GatherND', x, index, batch_dims=1, dst=y if time else None)
+        if time == 0:
+            emit('Transpose', z, perm=perm, dst=y)
+
     def quantize(n, a):
         import numpy as np
 
@@ -1158,7 +1317,9 @@ def lower_math(model, scale_casts, byte):
             zero = parameter(zero)
         if encoding:
             q = quotient(x, scale)
-            if any(t.key == 'sunstone.rounding' and t.value == 'away' for t in n.metadata_props):
+            if zero and any(t.key == 'sunstone.rounding' and t.value == 'shifted' for t in n.metadata_props):
+                q, zero = round_even(emit('Add', q, zero)), None
+            elif any(t.key == 'sunstone.rounding' and t.value == 'away' for t in n.metadata_props):
                 # LiteRT rounds halfway cases away from zero, before the zero point.
                 # Differences above the full code range always saturate.
                 mag = emit('Min', emit('Abs', q), lit(2**(8 * np.dtype(helper.tensor_dtype_to_np_dtype(code)).itemsize)))
@@ -1177,10 +1338,14 @@ def lower_math(model, scale_casts, byte):
         # u is the rounded 1+x. Recover the lost low part of x before
         # taking the logarithm. At u == 1 this returns x exactly.
         u = emit('Add', x, lit(1))
-        correction = emit('Sub', x, emit('Sub', u, lit(1)))
+        inc = emit('Sub', u, lit(1))
+        correction = emit('Sub', x, inc)
         value = emit('Add', emit('Log', u), emit('Div', correction, u))
         # A selected input retains the sign of zero and any subnormal bits.
-        return emit('Where', emit('Equal', u, lit(1)), x, value, dst=dst)
+        # Floating Equal requires opset 11. Greater also works in opset 9.
+        if version >= 11:
+            return emit('Where', emit('Equal', u, lit(1)), x, value, dst=dst)
+        return emit('Where', emit('Greater', emit('Abs', inc), lit(0)), value, x, dst=dst)
 
     # Promote an operator as a unit. Only its declared narrow outputs round,
     # so comparisons stay boolean and normalization statistics stay FP32.
@@ -1197,7 +1362,14 @@ def lower_math(model, scale_casts, byte):
 
     for n in g.node:
         op = n.op_type
-        if (n.output[0] in byte or op not in _PROMOTE or op == 'Resize' or narrow.keys().isdisjoint(n.input)
+        if op in _TAPERS:
+            from spectral import window
+            g.initializer.append(window(n, constants, version))
+            constants[n.output[0]] = g.initializer[-1]
+            continue
+        if (n.output[0] in byte or op not in _PROMOTE or op in ('Resize', 'Tile')
+                or (op == 'ReverseSequence' and narrow.get(n.input[0]) == T.FLOAT16)
+                or narrow.keys().isdisjoint(n.input)
                 or (op in _HALF and narrow.get(n.input[0]) == T.FLOAT16
                     and len(n.input) == (2 if op in _BINARY else 1))):
             result.append(n)
@@ -1232,12 +1404,22 @@ def lower_math(model, scale_casts, byte):
         if op in _QUANT:
             quantize(n, {a.name: a.i for a in n.attribute})
             continue
+        if (op in ('Slice', 'Pad') and version >= 12
+                and any(x and x not in constants for i, x in enumerate(n.input[1:], 1)
+                        if op == 'Slice' or i != 2)):
+            from windows import dynamic_window
+            dynamic_window(n, values, constants, emit, vector)
+            result[-1].output[0] = n.output[0]
+            continue
         if op not in _COMPOSITES or not n.input or n.input[0] not in values:
             result.append(n)
             continue
         x, y = n.input[0], n.output[0]
         t = values[x]
         a = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if op in _INDEXING:
+            indexing(n, a)
+            continue
         if ((op in ('MatMul', 'Gemm', 'Einsum') and t.elem_type == T.FLOAT)
                 or (op == 'MatMul' and t.elem_type in (T.INT32, T.UINT32))):
             product(n, a)
@@ -1256,13 +1438,17 @@ def lower_math(model, scale_casts, byte):
             continue
         rank = len(t.shape.dim)
         axis = a.get('axis', -1)
+        if op in ('DFT', 'STFT'):
+            from spectral import fourier
+            fourier(n, a, values, constants, version, emit, vector, g, fresh)
+            continue
         if op == 'GridSample':
             from resample import grid_sample
             grid_sample(n, a, values, emit, vector, lit, reduce, round_even, version)
             continue
         if op in _WINDOWS:
             from windows import window
-            window(n, a, values, emit, vector, lit, reduce, g, constants)
+            window(n, a, values, emit, vector, lit, reduce, constants)
             continue
         if op in ('GlobalAveragePool', 'GlobalMaxPool'):
             reduce('ReduceMean' if op == 'GlobalAveragePool' else 'ReduceMax', x, list(range(2, rank)), dst=y)
@@ -1352,6 +1538,25 @@ def lower_math(model, scale_casts, byte):
             emit('Where', emit('Equal', exponent, lit(1)), x, value, dst=y)
         elif op == 'Log1p':
             log1p(x, dst=y)
+        elif op == 'Acosh':
+            # Factor x²-1 at x=1. For x >= 2^12 the correction to
+            # log(2x) is below 2^-25. Bound the eager square as well.
+            bound = lit(2**12)
+            t = emit('Sub', emit('Min', x, bound), lit(1))
+            root = emit('Sqrt', emit('Mul', t, emit('Add', t, lit(2))))
+            small = log1p(emit('Add', t, root))
+            large = emit('Add', emit('Log', x), lit(math.log(2)))
+            emit('Where', emit('Less', x, bound), small, large, dst=y)
+        elif op == 'Atanh':
+            # For m=|x|, atanh(m) = log1p(2m/(1-m))/2. The distance
+            # to one is exact near either pole. Avoid eager division by zero.
+            m = emit('Abs', x)
+            gap = emit('Sub', lit(1), m)
+            finite = emit('Greater', emit('Abs', gap), lit(0))
+            t = emit('Div', emit('Add', m, m), emit('Where', finite, gap, lit(1)))
+            neg = emit('Where', finite, emit('Mul', lit(-.5), log1p(t)), lit(-math.inf))
+            pos = emit('Where', emit('Greater', x, lit(0)), emit('Neg', neg), x)
+            emit('Where', emit('Less', x, lit(0)), neg, pos, dst=y)
         elif op in ('Atan', 'Asin', 'Acos'):
             # Reduce to atan(t) on [0,1]. Factor 1-x² to retain the
             # distance to each endpoint of the inverse trig functions.

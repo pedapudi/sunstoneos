@@ -1,22 +1,186 @@
-"""Lower FP32 windows directly or by gathering each spatial axis."""
+"""Lower fixed-size windows directly or by gathering each axis."""
 from math import prod
 
 from onnx import TensorProto as T, numpy_helper
 
 
-def _pads(n, a, g, rank):
-    def parameter(i, default):
-        if len(n.input) <= i or not n.input[i]:
-            return default
-        t = next((t for t in g.initializer if t.name == n.input[i]), None)
-        if t is None or len(t.dims) != 1 or t.data_location or t.external_data:
-            raise ValueError('Pad requires constant pads and axes')
-        return numpy_helper.to_array(t).tolist()
+def dynamic_window(n, values, constants, emit, vector):
+    """A fixed result extent bounds each varying axis independently."""
+    x, y = n.input[0], n.output[0]
+    pad = n.op_type == 'Pad'
+    mode = next((a.s for a in n.attribute if a.name == 'mode'), b'constant')
+    if mode not in (b'constant', b'edge', b'wrap', b'reflect'):
+        raise ValueError('unsupported padding mode')
 
-    axes = parameter(3, range(rank))
-    pads = parameter(1, a.get('pads'))
-    if (len(pads) != 2 * len(axes) or any(not -rank <= i < rank for i in axes)
-            or len(set(i % rank for i in axes)) != len(axes)):
+    def dims(name):
+        t = values.get(name)
+        if t is None or not t.HasField('shape') or any(d.dim_value <= 0 for d in t.shape.dim):
+            raise ValueError(f'{n.op_type} needs known nonempty dimensions for {name!r}')
+        return tuple(d.dim_value for d in t.shape.dim)
+
+    src, dst = dims(x), dims(y)
+    rank = len(src)
+    axes = n.input[3] if len(n.input) > 3 else ''
+    steps = n.input[4] if len(n.input) > 4 else ''
+    fill = n.input[2] if pad and len(n.input) > 2 else ''
+    counts = dims(axes) if axes else (rank,)
+    k = counts[0] if len(counts) == 1 else 0
+    if (not 1 <= k <= rank <= 6 or len(dst) != rank
+            or (fill and dims(fill) not in ((), (1,)))
+            or dims(n.input[1]) != (2*k if pad else k,)
+            or not pad and (dims(n.input[2]) != (k,) or steps and dims(steps) != (k,)
+                            or any(m > d for d, m in zip(src, dst)))):
+        raise ValueError(f'invalid {n.op_type} controls or output extents')
+
+    def integer(v):
+        return vector([v], T.INT32)
+
+    def clip(t, lo, hi):
+        return emit('Min', emit('Max', t, lo), hi)
+
+    zero, one = integer(0), integer(1)
+    # Larger magnitudes are equivalent after clipping to an axis. Retain
+    # one extra negative unit for the exclusive end of a reverse slice.
+    limit = max(rank, *src, *dst) + 1
+    # Reflection can subtract the left crop from a translated coordinate.
+    if 3 * limit >= 2**31:
+        raise ValueError('translated coordinates exceed signed INT32')
+
+    def control(name):
+        dtype = values[name].elem_type
+        v = clip(name, vector([-limit], dtype), vector([limit], dtype))
+        return emit('Cast', v, to=T.INT32) if dtype == T.INT64 else v
+
+    def relative(v, length):
+        return emit('Where', emit('Less', v, zero), emit('Add', v, length), v)
+
+    def at(v, i):
+        return emit('Gather', v, integer(i), axis=0)
+
+    # Invert the list of affected dimensions once. Slot zero supplies
+    # defaults for axes missing from the list.
+    active = range(rank)
+    slots = None
+    if axes and axes not in constants:
+        changed = [i for i in range(rank) if src[i] != dst[i]]
+        if len(changed) > k:
+            raise ValueError('too few axes to produce the declared shape')
+        if len(changed) == k:
+            active = changed
+        ids = relative(control(axes), integer(rank))
+        slots = zero
+        for i in range(k):
+            match = emit('Equal', vector(range(rank), T.INT32), at(ids, i))
+            slots = emit('Where', match, integer(i + 1), slots)
+    elif axes:
+        ids = numpy_helper.to_array(constants[axes]).tolist()
+        active = {a % rank for a in ids}
+        if len(active) != k or any(not -rank <= a < rank for a in ids):
+            raise ValueError('expected distinct axes within the input rank')
+        order = [0] * rank
+        for i, a in enumerate(ids):
+            order[a] = i + 1
+        slots = vector(order, T.INT32)
+
+    def aligned(t, default=zero):
+        return emit('Gather', emit('Concat', default, t, axis=0), slots, axis=0) if slots else t
+
+    last = vector([d - 1 for d in src], T.INT32)
+    begin = control(n.input[1])
+    if pad:
+        before = aligned(emit('Gather', begin, vector(range(k)), axis=0))
+        if mode == b'constant':
+            # Test membership in the original input, even if the crop
+            # removed every sample and only the fill value remains.
+            low, high = vector([0] * rank, T.INT32), last
+            fill = fill or vector([0], values[x].elem_type)
+        else:
+            # Only the surviving interval participates in an extension.
+            after = aligned(emit('Gather', begin, vector(range(k, 2*k)), axis=0))
+            low = emit('Max', emit('Neg', before), zero)
+            high = emit('Add', last, emit('Min', after, zero))
+    else:
+        sizes = vector(src, T.INT32)
+        start = clip(relative(aligned(begin), sizes), zero, last)
+        end = relative(aligned(control(n.input[2]), integer(limit)), sizes)
+        if steps in constants and not numpy_helper.to_array(constants[steps]).all():
+            raise ValueError('Slice steps must be nonzero')
+        step = aligned(control(steps), one) if steps else vector([1] * rank, T.INT32)
+        reverse = emit('Less', step, zero)
+        low = emit('Where', reverse, emit('Add', end, one), start)
+        high = emit('Where', reverse, start, emit('Sub', end, one))
+        # The last sample must fit the source. Bound the multiplication
+        # even for inconsistent runtime controls or an extreme INT64 step.
+        stride = [(d-1) // max(1, m-1) for d, m in zip(src, dst)]
+        step = clip(step, vector([-s for s in stride], T.INT32), vector(stride, T.INT32))
+
+    words = 2 if values[x].elem_type in (T.INT64, T.UINT64) else 1
+    for i, (d, m) in enumerate(zip(src, dst)):
+        if i not in active:
+            if d != m:
+                raise ValueError('an untouched axis changed length')
+            continue
+        # Generate one axis on the device, without embedding a coordinate grid.
+        j = emit('CumSum', emit('Expand', one, vector([m])), emit('Squeeze', zero), exclusive=1)
+        left, right = at(low, i), at(high, i)
+        if pad:
+            p = emit('Sub', j, at(before, i))
+        else:
+            p = emit('Add', at(start, i), emit('Mul', j, at(step, i)))
+        if mode in (b'constant', b'edge'):
+            index = clip(p, left, right)
+        else:
+            span = emit('Sub', right, left)
+            period = emit('Mul', span, integer(2)) if mode == b'reflect' else emit('Add', span, one)
+            r = emit('Mod', emit('Sub', p, left), emit('Max', period, one))
+            if mode == b'reflect':
+                r = emit('Min', r, emit('Sub', period, r))
+            index = emit('Add', left, r)
+        # Gather uses 16-bit image extents. For taller tensors put
+        # the axis last and let GatherElements stripe the dispatch grid.
+        if prod(dst[:i]) * max(d, m) > 65535 or prod(src[i+1:]) * words > 65535:
+            perm = list(range(rank))
+            perm[-1], perm[i] = i, rank-1
+            shape = dst[:i+1] + src[i+1:]
+            if i != rank-1:
+                x = emit('Transpose', x, perm=perm)
+            grid = emit('Expand', index, vector([shape[j] for j in perm])) if rank > 1 else index
+            x = emit('GatherElements', x, grid, axis=-1)
+            if i != rank-1:
+                x = emit('Transpose', x, perm=perm)
+        else:
+            x = emit('Gather', x, index, axis=i)
+        if pad and mode == b'constant':
+            mask = emit('Reshape', emit('Equal', p, index), vector([m] + [1] * (rank-i-1)))
+            x = emit('Where', mask, x, fill)
+
+
+def _parameter(n, i, constants, default=None):
+    if len(n.input) <= i or not n.input[i]:
+        return default
+    t = constants.get(n.input[i])
+    if t is None or len(t.dims) != 1 or t.data_location or t.external_data:
+        raise ValueError(f'{n.op_type} requires a constant vector at input {i}')
+    return numpy_helper.to_array(t).tolist()
+
+
+def _pads(n, a, constants, src, dst):
+    rank = len(src)
+    axes = _parameter(n, 3, constants, a.get('axes', range(rank)))
+    pads = _parameter(n, 1, constants, a.get('pads'))
+    if any(not -rank <= i < rank for i in axes) or len(set(i % rank for i in axes)) != len(axes):
+        raise ValueError('expected distinct padding axes')
+    if n.op_type == 'CenterCropPad':
+        target = list(src)
+        for i, size in zip(axes, pads, strict=True):
+            target[i] = size
+        if tuple(target) != dst:
+            raise ValueError('inconsistent CenterCropPad output shape')
+        # For odd differences the trailing side gains or loses the extra pixel.
+        delta = [d - s for s, d in zip(src, dst)]
+        begin = [v // 2 if v >= 0 else -(-v // 2) for v in delta]
+        return begin + [v - b for v, b in zip(delta, begin)]
+    if len(pads) != 2 * len(axes):
         raise ValueError('expected two pad lengths per distinct axis')
     begin, end = [0] * rank, [0] * rank
     for i, axis in enumerate(axes):
@@ -96,7 +260,59 @@ def spatial_command(graph, src, dst):
     return [['compile', 'spatial-f32', mode, *map(str, args)]], data
 
 
-def window(n, a, values, emit, vector, lit, reduce, g, constants):
+def _col2im(n, a, src, dst, constants, view, emit, vector, lit, reduce):
+    image = _parameter(n, 1, constants)
+    block = _parameter(n, 2, constants)
+    rank = len(image)
+    strides = a.get('strides', [1] * rank)
+    dilations = a.get('dilations', [1] * rank)
+    pads = a.get('pads', [0] * (2 * rank))
+    if (rank < 2 or len(src) != 3 or tuple(image) != dst[2:] or len(block) != rank
+            or len(strides) != rank or len(dilations) != rank or len(pads) != 2 * rank
+            or min(*block, *strides, *dilations) <= 0 or min(pads) < 0):
+        raise ValueError('invalid Col2Im geometry')
+    grid = [(size + pads[i] + pads[i+rank] - 1 - (block[i]-1)*dilations[i]) // strides[i] + 1
+            for i, size in enumerate(image)]
+    if min(grid) <= 0 or src != (dst[0], dst[1] * prod(block), prod(grid)):
+        raise ValueError('inconsistent Col2Im input dimensions')
+
+    # Fold one pair of tap and grid axes at a time. Append each completed
+    # image axis after the remaining taps and grid, keeping the rank at five.
+    x, planes = n.input[0], prod(dst[:2])
+    for i, (size, k, g) in enumerate(zip(image, block, grid)):
+        taps, positions = prod(block[i+1:]), prod(grid[i+1:]) * prod(image[:i])
+        x = view(x, [planes, k, taps, g, positions])
+        if strides[i] == k and dilations[i] == 1 and not pads[i] and size == g*k:
+            x = emit('Transpose', x, perm=[0, 2, 4, 3, 1])
+            continue
+
+        # Each row lists the tap and grid pairs reaching one pixel.
+        # Gather stacks the planes vertically in a 16-bit image.
+        if max(planes * size, planes * g * k, taps * positions) > 65535:
+            raise ValueError('Col2Im exceeds the 16-bit Gather image dimensions')
+        rows = [[] for _ in range(size)]
+        for t in range(k):
+            for j in range(g):
+                pixel = j * strides[i] + t * dilations[i] - pads[i]
+                if 0 <= pixel < size:
+                    rows[pixel].append(t*g + j)
+        width = max(1, max(map(len, rows)))
+        if planes * size * width > 65535:
+            raise ValueError('Col2Im overlaps exceed Gather image height')
+        indices = [p for row in rows for p in row + [-1] * (width - len(row))]
+        if taps > 1 and g > 1:
+            x = emit('Transpose', x, perm=[0, 1, 3, 2, 4])
+        x = view(x, [planes, g*k, taps*positions])
+        x = emit('Gather', x, vector([max(0, p) for p in indices]), axis=1)
+        x = emit('Transpose', x, perm=[0, 2, 1])
+        if -1 in indices:
+            x = emit('Where', vector([p >= 0 for p in indices], T.BOOL), x, lit(0))
+        if width > 1:
+            x = reduce('ReduceSum', view(x, [-1, size, width]), [-1], keep=0)
+    view(x, dst, dst=n.output[0])
+
+
+def window(n, a, values, emit, vector, lit, reduce, constants):
     def shape(name):
         if name not in values:
             raise ValueError(f'unknown window tensor {name!r}')
@@ -110,9 +326,28 @@ def window(n, a, values, emit, vector, lit, reduce, g, constants):
 
     x, y = n.input[0], n.output[0]
     src, dst = shape(x), shape(y)
+    if n.op_type == 'Col2Im':
+        return _col2im(n, a, src, dst, constants, view, emit, vector, lit, reduce)
+    if n.op_type == 'LRN':
+        size = a['size']
+        if size <= 0 or len(src) < 2 or src != dst:
+            raise ValueError('invalid LRN shape or channel window')
+        # Treat channels as rows. Zero padding keeps the divisor equal
+        # to the window size even where the channel interval is clipped.
+        z = view(emit('Mul', x, x), [src[0], 1, src[1], prod(src[2:])])
+        z = emit('AveragePool', z, kernel_shape=[size, 1], strides=[1, 1],
+                 pads=[(size-1)//2, 0, size//2, 0], count_include_pad=1)
+        z = emit('Add', lit(a.get('bias', 1)), emit('Mul', lit(a.get('alpha', 1e-4)), view(z, src)))
+        beta = a.get('beta', .75)
+        if beta == .5:
+            z = emit('Sqrt', z)
+        elif beta != 1:
+            z = emit('Exp', emit('Mul', lit(beta), emit('Log', z)))
+        emit('Div', x, z, dst=y)
+        return
     transposed = n.op_type == 'ConvTranspose'
     conv = transposed or n.op_type == 'Conv'
-    pad = n.op_type == 'Pad'
+    pad = n.op_type in ('Pad', 'CenterCropPad')
     maximum = n.op_type == 'MaxPool'
     if pad and len(n.input) > 2 and n.input[2]:
         fill = values[n.input[2]]
@@ -138,7 +373,7 @@ def window(n, a, values, emit, vector, lit, reduce, g, constants):
     base = 0 if pad else 2
     strides = a.get('strides', [1] * rank)
     dilations = a.get('dilations', [1] * rank)
-    pads = _pads(n, a, g, rank) if pad else a.get('pads', [0] * (2 * rank))
+    pads = _pads(n, a, constants, src, dst) if pad else a.get('pads', [0] * (2 * rank))
     auto = a.get('auto_pad', b'NOTSET')
     if (not rank or len(src) != rank + base or len(dst) != len(src)
             or len(strides) != rank or len(dilations) != rank or len(pads) != 2 * rank
