@@ -48,20 +48,11 @@ static inline uint32_t dot_program_bytes(uint32_t outputs, uint32_t groups, int 
 enum { AVG_PROGRAM_BYTES = 32*16, AVG_STATE_BYTES = (6 + 11*6 + 8 + 74)*4 };
 uint32_t shader_average(uint32_t area, uint32_t channels, int sign, uint32_t *code, uint32_t *state);
 
-/* Reserve whole 16-instruction fetch blocks before writing the stream.
- * 3x3 uses at most 64 setup, load and dot instructions plus two Q31 stores.
- * Padded 5x5 needs up to 32 setup, 3 pairs of rows (up to 48 instructions
- * each including both horizontal shifts), then a Q31 store (up to 32). */
-enum { DW3_PROGRAM_BYTES = 128*16, DW5_PROGRAM_BYTES = 80*16, DW5_PADDED_PROGRAM_BYTES = 208*16 };
-static inline uint32_t dw5_program_bytes(struct npu_dw_i8 s)
-{
-    int pad = s.left || s.top || (s.ow - 1) * s.stride + 5 > s.w || (s.oh - 1) * s.stride + 5 > s.h;
-    return pad ? DW5_PADDED_PROGRAM_BYTES : DW5_PROGRAM_BYTES;
-}
+/* 3×3 shares three row loads across up to eight pixels. 5×5 works on four pixels. */
+enum { DW3_PROGRAM_BYTES = 128*16, DW5_PROGRAM_BYTES = 80*16 };
 uint32_t shader_dw3(struct npu_dw_i8, int input_zero, int output_zero, uint32_t *code, uint32_t *state,
                     int right_only);
-uint32_t shader_dw5(struct npu_dw_i8, int input_zero, int output_zero, uint32_t *code, uint32_t *state,
-                    int right_only);
+uint32_t shader_dw5(struct npu_dw_i8, int output_zero, uint32_t *code, uint32_t *state, int right_only);
 uint32_t shader_dot_bytes(uint32_t points, uint32_t rows, uint32_t k, uint32_t outputs, uint32_t groups,
                           int sign, int out_sign, int wz, int zero, uint32_t *code, uint32_t *state, int right_only);
 enum {
