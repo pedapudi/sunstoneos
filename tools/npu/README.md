@@ -36,7 +36,7 @@ python3 tools/npu/import_tflite.py model.tflite --sequence lite
 Without precision flags the importer keeps the declared storage. It can
 inline local ONNX functions and use standard definitions at the model's
 opset. The [typed lowering](tensor_ops.py) handles scalar results, packed
-views, permutations, joins, positive-stride slices, Split, runtime Gather,
+views, permutations, joins, positive-stride slices, Split, runtime Gather, GatherElements and GatherND,
 casts, reductions, floating-point expressions and [matrix products and
 image windows](../../docs/npu-compiler.md#matrix-products-and-windows). A split or normalization
 can expose several results. Fusion keeps public and shared values alive.
@@ -272,6 +272,8 @@ are dictionaries of raw tensor bytes by name.
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
 | `gather-axis [TYPE] AXIS RANK DIMS... [INDEX_DIMS...]` | `f16` by default, `f32` or `i32`, constant INT32 indices on stdin | Replace the selected axis with the index shape |
 | `gather-i32 TYPE AXIS RANK DIMS... [INDEX_DIMS...]` | Same data types with runtime INT32 indices, or `gather-i64` for INT64 | Same shape rule as `gather-axis` |
+| `gather-elements TYPE INDEX_TYPE AXIS RANK DIMS... INDEX_DIMS...` | Runtime index per result cell, matching dimensions outside the axis | Index shape |
+| `gather-nd TYPE INDEX_TYPE BATCH_DIMS RANK DIMS... INDEX_DIMS...` | Runtime tuples in the last index dimension, matching batch prefixes | Index shape without tuple length, followed by unindexed dimensions |
 | `resize W H C [OUT_W OUT_H]` | Binary16 NCHW image | Nearest neighbors, default 2× |
 | `pad W H C [F [TOP LEFT BOTTOM RIGHT [CODE]]]` | Signed QF NCHW image (default Q13) | Crop or fill a constant border |
 | `maxpool W H C K S` | Finite binary16, NCHW batch one | Binary16 maxima in K × K windows |
@@ -377,7 +379,15 @@ the batch count must each fit 16 bits. The CLI accepts zero-based axes and
 scalar or shaped indices. Negative indices count from the end. Invalid
 constant indices fail compilation. For a bad runtime index the shader
 selects a safe address before loading and clears that result row. Valid
-ONNX inputs must stay in range. Resize maps each output coordinate x
+ONNX inputs must stay in range.
+
+GatherND and GatherElements take two runtime inputs with the same data and
+index types as Gather. GatherND checks each coordinate before forming the
+row address. A bad tuple clears its entire slice. GatherElements clears only
+the affected cell. Its INT64 indices need two image columns per data column.
+The ONNX importer crops smaller non-indexed extents before GatherElements.
+
+Resize maps each output coordinate x
 to floor(x × input extent / output extent). Width and height use 16 bits.
 Each image must fit a 32-bit byte count. ONNX Resize accepts one NCHW
 image with `--formats f16,f16`, asymmetric coordinates and floor rounding.

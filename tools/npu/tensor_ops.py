@@ -21,6 +21,9 @@ TYPES = {
 }
 
 
+_INTEGER = {'i8', 'u8', 'i16', 'u16', 'i32', 'u32', 'bool'}
+
+
 # Device wire codes follow nbg_format_bits, independently of ONNX enum values.
 WIRE = ('f32', 'f16', 'u8', 'i8', 'u16', 'i16', 'char', 'bf16', 'i32', 'u32',
         'i64', 'u64', 'f64', None, None, None, 'bool')
@@ -225,6 +228,28 @@ def simplify_layout(graph, values):
 def typed(graph, ranges, formats, conversions, operands, version):
     """Lower a typed operation to a chain of single-input moves and one final command."""
     n = graph.node[0]
+    if len(graph.node) == 1 and n.op_type == 'Softmax' and not formats:
+        x, = graph.input
+        fmt = storage(x)
+        if fmt in ('f16', 'f32'):
+            src = shape(x)
+            rank = len(src)
+            axis = next((a.i for a in n.attribute if a.name == 'axis'), 1 if version < 13 else -1)
+            if not -rank <= axis < rank or src != shape(graph.output[0]):
+                raise ValueError('invalid Softmax axis or shape')
+            axis %= rank
+            # Before opset 13 Softmax flattened the entire suffix into one row.
+            order = list(range(rank))
+            if version >= 13:
+                order.append(order.pop(axis))
+            dims = tuple(src[i] for i in order)
+            cols = math.prod(src[axis:]) if version < 13 else src[axis]
+            op = 'softmax-f32' if fmt == 'f32' else 'softmax'
+            cmd = ['compile', op, *map(str, dims), f'cols={cols}']
+            if axis == rank - 1 or version < 13:
+                return [cmd], None
+            restore = sorted(range(rank), key=order.__getitem__)
+            return [*permute(src, dims, order, fmt), cmd, *permute(dims, src, restore, fmt)], None
     if (len(graph.node) == 1 and n.op_type == 'MatMul' and graph.input
             and all((conversions.get(v) or (formats[v] if formats else 'f32')) == 'f32'
                     for v in (*operands, n.output[0]))
@@ -245,7 +270,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
         a, b = [shape(t) or (1,) for t in graph.input]
         return [['compile', n.op_type.lower(), *map(str, a), 'x', *map(str, b), 'f16']], None
     if not graph.input or (n.op_type not in _VIEWS and n.op_type not in REDUCTIONS
-                           and n.op_type not in ('Gather', 'Slice', 'Expand', 'Cast', 'Concat')):
+                           and n.op_type not in ('Gather', 'GatherND', 'GatherElements', 'Slice', 'Expand', 'Cast', 'Concat')):
         return
     x, y = graph.input[0], graph.output[0]
 
@@ -261,7 +286,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
             raise ValueError('Cast must preserve tensor extents')
         if fmt == out:
             return permute(shape(x), shape(y), range(len(shape(x))), fmt), None
-        if {fmt, out} <= {'f16', 'f32', 'i32', 'bool'}:
+        if {fmt, out} <= {'f16', 'f32', 'i32', 'bool'} or {fmt, out} <= _INTEGER:
             return [['compile', 'cast', fmt, out, *map(str, shape(x) or (1,))]], None
         return
     if fmt != out:
@@ -285,6 +310,33 @@ def typed(graph, ranges, formats, conversions, operands, version):
         return [cmd], None
     if n.op_type in REDUCTIONS and fmt in ('f16', 'f32'):
         return reduction(graph, fmt), None
+    if n.op_type in ('GatherND', 'GatherElements') and fmt in ('f16', 'f32', 'i32') and len(graph.input) == 2:
+        src, idx = shape(x), shape(graph.input[1])
+        kind = storage(graph.input[1])
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        commands = []
+        if kind not in ('i32', 'i64') or not src or not idx:
+            raise ValueError('expected non-scalar data and signed INT32 or INT64 indices')
+        if n.op_type == 'GatherND':
+            op, axis = 'gather-nd', attrs.get('batch_dims', 0)
+            if (not 0 <= axis < len(idx) or axis + idx[-1] > len(src) or idx[:axis] != src[:axis]
+                    or shape(y) != idx[:-1] + src[axis+idx[-1]:]):
+                raise ValueError('incompatible GatherND batch, tuple or result shape')
+        else:
+            op, axis = 'gather-elements', attrs.get('axis', 0)
+            if len(src) != len(idx) or shape(y) != idx or not -len(src) <= axis < len(src):
+                raise ValueError('incompatible GatherElements axis, rank or result shape')
+            axis %= len(src)
+            # Crop non-indexed dimensions to the index grid before flattening.
+            for i, size in enumerate(idx):
+                if i == axis or size == src[i]:
+                    continue
+                if size > src[i]:
+                    raise ValueError('GatherElements indices exceed a non-indexed dimension')
+                commands.append(['compile', 'slice', fmt, *map(str, (i, 0, size, 1, *src))])
+                src = src[:i] + (size,) + src[i+1:]
+        commands.append(['compile', op, fmt, kind, str(axis), str(len(src)), *map(str, src + idx)])
+        return commands, None
     if n.op_type == 'Gather' and fmt in ('f16', 'f32', 'i32') and n.input[0] == x.name:
         if len(graph.input) == 2:
             return [gather(graph, fmt)], None
@@ -353,6 +405,10 @@ _HALF = {'Mul', 'Max', 'Min', 'Floor', 'Neg', 'Abs', 'Relu'}
 _COMPARE = {'Greater': 'gt', 'Less': 'lt', 'GreaterOrEqual': 'ge', 'LessOrEqual': 'le', 'Equal': 'eq'}
 _BINARY = {'Add', 'Sub', 'Mul', 'Div', 'Min', 'Max'} | _COMPARE.keys()
 _FULL = _HALF | _BINARY | {'Ceil', 'Sign', 'Where', 'Sqrt', 'Reciprocal', 'Exp', 'Log'}
+_LOGIC = {'And', 'Or', 'Xor', 'Not', 'Equal', 'Where'}
+_BITS = {'BitwiseAnd', 'BitwiseOr', 'BitwiseXor', 'BitwiseNot', 'BitShift'}
+_INT_OPS = (_BINARY - {'Div'}) | _BITS | {'Neg', 'Abs', 'Relu', 'Sign', 'Where'}
+_TWO = _BINARY | (_BITS - {'BitwiseNot'}) | {'And', 'Or', 'Xor'}
 
 
 def _coefficients(params, constants, dims, fmt):
@@ -360,22 +416,29 @@ def _coefficients(params, constants, dims, fmt):
     irregular broadcasts when the shader cannot index them directly."""
     import numpy as np
 
-    dtype = '<f4' if fmt == 'f32' else '<f2'
+    dtype = '?' if fmt == 'bool' else '<' + fmt[0] + str(int(fmt[1:]) // 8)
     total = math.prod(dims)
     row = None
     sizes, data = [], []
     for x in params:
         v = numpy_helper.to_array(constants[x]).astype(dtype, copy=False)
-        if not np.isfinite(v).all():
+        if not np.isfinite(v).all() and (fmt != 'f32' or np.isnan(v).any() or np.isposinf(v).any()):
             raise ValueError(f'nonfinite constant in expression input {x!r}')
         tail = v.shape
         # A row repeats iff the non-leading-singleton suffix is contiguous.
         while tail and tail[0] == 1:
             tail = tail[1:]
         if v.size not in (1, total):
-            if (tail == dims[-len(tail):] and row in (None, v.size)
-                    and max(v.size, total // v.size) <= 65535):
-                row = v.size
+            # Both image extents are 16-bit. Pair complete rows until
+            # the height fits, keeping the coefficient period intact.
+            width = v.size
+            while total // width > 65535 and total % (2 * width) == 0:
+                width *= 2
+            if (tail == dims[-len(tail):] and row in (None, width)
+                    and max(width, total // width) <= 65535):
+                row = width
+                if width != v.size:
+                    v = np.tile(v.ravel(), width // v.size)
             else:
                 if total > (2**32-1) // v.itemsize:
                     raise ValueError('broadcast constant exceeds the addressable tensor size')
@@ -397,14 +460,17 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
         return conversions.get(x) or output(x)
 
     first = groups[start]
-    if len(first) != 1 or first[0].op_type not in _FULL or version < 7:
+    if len(first) != 1 or first[0].op_type not in _FULL | _LOGIC | _BITS:
         return
     first = first[0]
     x = next((x for x in first.input[1 if first.op_type == 'Where' else 0:] if x in values), None)
     if x is None and first.op_type != 'Where':
         return
     fmt = read(x) if x is not None else output(first.output[0])
-    if fmt not in ('f16', 'f32'):
+    if fmt not in ('f16', 'f32') and fmt not in _INTEGER:
+        return
+    allowed = _HALF if fmt == 'f16' else _FULL if fmt == 'f32' else _LOGIC if fmt == 'bool' else _INT_OPS
+    if first.op_type not in allowed:
         return
     dims = shape(values[first.output[0]])
     if len(dims) > 6:
@@ -418,8 +484,16 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
         n = group[0]
         op = n.op_type
         y = n.output[0]
-        if (op not in (_HALF if fmt == 'f16' else _FULL) or n.attribute
-                or len(n.input) != (3 if op == 'Where' else 2 if op in _BINARY else 1)
+        code = _COMPARE.get(op, op.removeprefix('Bitwise').lower())
+        if op == 'BitShift':
+            if len(n.attribute) != 1 or n.attribute[0].name != 'direction':
+                break
+            code = {b'LEFT': 'shl', b'RIGHT': 'shr'}.get(n.attribute[0].s)
+        elif n.attribute:
+            break
+        # Opset 7 introduced multidirectional broadcasting for binary ops.
+        if (op not in allowed or not code or (version < 7 and op in _TWO)
+                or len(n.input) != (3 if op == 'Where' else 2 if op in _TWO else 1)
                 or shape(values[y]) != dims or output(y) != ('bool' if op in _COMPARE else fmt)
                 or any(a not in values and a not in constants for a in n.input)
                 or any(read(a) != ('bool' if op == 'Where' and i == 0 else fmt)
@@ -437,7 +511,7 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
                 external[a] = None
         if len(external) > 8 or len(external) + len(ops) >= 256:
             break
-        ops.append((_COMPARE.get(op, op.lower()), tuple(n.input), y))
+        ops.append((code, tuple(n.input), y))
         if not remaining:
             choice = len(ops), list(external), op in _COMPARE
             if not fuse:
@@ -468,7 +542,9 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
             return _expression([groups[start]], 0, values, constants, formats, conversions, uses, version, False)
         index[y] = str(len(index))
     prefix, data = _coefficients(params, constants, dims, fmt) if params else ([], None)
-    kernel = 'expression' if fmt == 'f16' else 'expression-f32-bool' if mask else 'expression-f32'
+    kernel = 'expression' if fmt == 'f16' else 'expression-' + fmt
+    if mask and fmt == 'f32':
+        kernel += '-bool'
     physical = dims or (1,)
     cmd = ['compile', kernel, str(len(args)), str(len(physical)), *map(str, physical), *prefix, *codes]
     return count, args, y, (cmd, data), fmt, physical
@@ -714,8 +790,9 @@ def lower_math(model):
         if op in ('MatMul', 'Gemm', 'Einsum') and t.elem_type in (T.FLOAT, T.FLOAT16):
             product(n, a)
             continue
-        if (t.elem_type != T.FLOAT or not t.HasField('shape') or a.get('stash_type', T.FLOAT) != T.FLOAT
-                or (op == 'LogSoftmax' and version < 13)):
+        integer_extrema = op in ('Min', 'Max') and TYPES.get(t.elem_type) in _INTEGER
+        if ((t.elem_type != T.FLOAT and not integer_extrema) or not t.HasField('shape')
+                or a.get('stash_type', T.FLOAT) != T.FLOAT or (op == 'LogSoftmax' and version < 13)):
             result.append(n)
             continue
         rank = len(t.shape.dim)

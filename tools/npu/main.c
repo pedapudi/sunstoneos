@@ -266,6 +266,19 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         free(table);
         return size;
     }
+    int cells = !strcmp(a[0], "gather-elements");
+    if (n >= 7 && n <= 17 && (cells || !strcmp(a[0], "gather-nd"))) {
+        unsigned rank = number(a[4]);
+        if (!rank || rank > 6 || 5 + rank >= (unsigned)n) return 0;
+        unsigned ir = n - 5 - rank;
+        if (ir > 6) return 0;
+        uint32_t sizes[6], shape[6];
+        for (unsigned i = 0; i < rank; ++i) sizes[i] = number(a[4+rank-i]);
+        for (unsigned i = 0; i < ir; ++i) shape[i] = number(a[n-1-i]);
+        struct gather_layout layout;
+        return npu_encode_index(b, cells, number(a[3]), rank, sizes, ir, shape,
+                                wire_format(a[1]), wire_format(a[2]), &layout);
+    }
     int gather = n == 4 && !strcmp(a[0], "gather");
     enum gather_indices format = !strcmp(a[0], "gather-i32") ? GATHER_I32 :
                                  !strcmp(a[0], "gather-i64") ? GATHER_I64 : GATHER_CONSTANT;
@@ -529,19 +542,19 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         [SHADER_FLOOR]="floor", [SHADER_EXP]="exp", [SHADER_SIN]="sin",
         [SHADER_REFERENCE_EXP]="exp-reference", [SHADER_REFERENCE_SIN]="sin-reference"
     };
-    if (n >= 6 && (!strcmp(a[0], "expression") || !strcmp(a[0], "expression-f32") ||
-                   !strcmp(a[0], "expression-f32-bool"))) {
+    if (n >= 6 && (!strcmp(a[0], "expression") || !strncmp(a[0], "expression-", 11))) {
         static const char *const names[] = {"add","sub","mul","min","max","floor","neg","abs","relu",
                                              "ceil","sign","gt","lt","ge","le","eq","ne","where",
-                                             "div","sqrt","rsqrt","reciprocal","exp","log"};
+                                             "div","sqrt","rsqrt","reciprocal","exp","log",
+                                             "and","or","xor","shl","shr","not"};
         unsigned inputs = number(a[1]), rank = number(a[2]), count = 0;
         if (!inputs || inputs > 8 || !rank || rank > 6 || rank + 3 >= (unsigned)n) return 0;
         uint32_t sizes[6];
         for (unsigned i = 0; i < rank; ++i) sizes[i] = number(a[rank+2-i]);
         unsigned format = !strcmp(a[0], "expression") ? EX_F16 :
-                          !strcmp(a[0], "expression-f32") ? EX_F32 : EX_BOOL;
+                          !strcmp(a[0], "expression-f32-bool") ? EX_F32_MASK : wire_format(a[0]+11);
         struct nbg_span table[8];
-        unsigned constants = 0, cell = format == EX_F16 ? 2 : 4;
+        unsigned constants = 0, cell = expression_cell(format);
         size_t bytes = 0;
         int first = rank + 3;
         if (!strcmp(a[first], "const")) {
@@ -636,7 +649,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         if (!strcmp(a[0], "reduce-f32")) return npu_reduce_f32(b, op, nx, x, ny, y);
         return npu_reduce(b, op, nx, x, ny, y);
     }
-    if (!strcmp(a[0], "softmax-u8") || !strcmp(a[0], "softmax-i8") || !strcmp(a[0], "softmax")) {
+    if (!strcmp(a[0], "softmax-u8") || !strcmp(a[0], "softmax-i8") ||
+        !strcmp(a[0], "softmax") || !strcmp(a[0], "softmax-f32")) {
         int sign = !strcmp(a[0], "softmax-i8"), bytes = sign || !strcmp(a[0], "softmax-u8");
         int codes = bytes && !strcmp(a[n-1], sign ? "i8" : "u8");
         if (codes) --n;
@@ -651,6 +665,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         if (rank < 1 || rank > 6) return 0;
         uint32_t sizes[6];
         for (int i = 0; i < rank; ++i) sizes[i] = number(a[rank-i]);
+        if (!strcmp(a[0], "softmax-f32"))
+            return row ? 0 : npu_softmax_f32(b, rank, sizes, cols ? cols : sizes[0]);
         struct npu_affine q = bytes ? affine(a+n-2, sign) : (struct npu_affine){0};
         return npu_encode_softmax(b, rank, sizes, bytes ? &q : NULL, sign, cols, row, codes);
     }
@@ -992,13 +1008,15 @@ int main(int argc, char **argv)
               "npucc compile reciprocal DIMS... f16|F\n"
               "npucc compile reduce[-f32] sum|mean|max|min DIMS... to DIMS...\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
+              "npucc compile softmax-f32 DIMS... [cols=N]\n"
               "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row] [u8]\n"
               "npucc compile softmax-i8 DIMS... XS XZ [cols=N|row] [i8]\n"
               "npucc compile deep ROWS COLS\n"
-              "npucc compile expression[-f32[-bool]] INPUTS RANK DIMS... [const SIZE ...] OP A [B [C]] ...\n"
+              "npucc compile expression[-TYPE|-f32-bool] INPUTS RANK DIMS... [const SIZE ...] OP A [B [C]] ...\n"
               "npucc compile floor|exp|sin|exp-reference|sin-reference DIMS...\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
               "npucc compile gather-i32|gather-i64 [f16|f32|i32] AXIS RANK DIMS... [INDEX_DIMS...]\n"
+              "npucc compile gather-elements|gather-nd TYPE i32|i64 AXIS|BATCH_DIMS RANK DIMS... INDEX_DIMS...\n"
               "npucc compile gather-axis [f16|f32|i32] AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
               "npucc compile expand TYPE RANK DIMS... OUT_DIMS...\n"
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"

@@ -38,7 +38,9 @@ int npu_emulate_buffer(struct npu_workspace *, struct npu_buffer canonical, cons
  * inputs and rsqrt and log positive inputs after flushing subnormals.
  * Exp and log use native base-2 math and binary32 conversion constants.
  * Where takes a comparison followed by the true and false alternatives.
- * EX_BOOL takes binary32 inputs and stores a final comparison as BOOL8. */
+ * EX_F32_MASK takes binary32 inputs and stores a final comparison as BOOL8.
+ * Integer operands wrap to their declared width after each operation.
+ * Integer comparisons store BOOL8. EX_BOOL takes boolean inputs. */
 struct nbg_span;
 /* Binary32 MatMul. A nonnull right matrix becomes an embedded coefficient. */
 size_t npu_product(struct npu_buffer, unsigned na, const uint32_t *a, unsigned nb, const uint32_t *b,
@@ -74,6 +76,9 @@ size_t npu_reduce(struct npu_buffer, enum npu_reduction, unsigned rank, const ui
  * separately. Like expression-f32, arithmetic flushes subnormals. */
 size_t npu_reduce_f32(struct npu_buffer, enum npu_reduction, unsigned rank, const uint32_t *sizes,
                       unsigned out_rank, const uint32_t *result);
+/* Each packed row has cols logits. Negative infinity masks a score.
+ * A row consisting entirely of masks returns zeros. */
+size_t npu_softmax_f32(struct npu_buffer, unsigned rank, const uint32_t *sizes, uint32_t cols);
 size_t npu_mean_bytes(struct npu_buffer, const uint32_t size[3], struct npu_affine input,
                       struct npu_affine output, int sign, int away);
 size_t npu_encode_add(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3], int sign);

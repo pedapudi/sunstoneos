@@ -163,7 +163,8 @@ def stages(graph, formats, conversions, uses, values, fuse, *, calibrated=False)
                     yield [node, product]
                     i += 1
                     continue
-                if node.op_type != 'Transpose' and product.op_type == 'Softmax' and product.input[0] == x:
+                if (calibrated and node.op_type != 'Transpose' and product.op_type == 'Softmax'
+                        and product.input[0] == x):
                     yield [node, product]
                     i += 1
                     continue
@@ -1180,8 +1181,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                     convert(x)
                 source = reader(x)
                 src = extents(values[x]) or (1,)
-                if values[x].type.tensor_type.elem_type == TensorProto.BOOL:
-                    alias = ('mask', source)
+                if fmt != 'bool' and values[x].type.tensor_type.elem_type == TensorProto.BOOL:
+                    alias = ('mask', source, fmt)
                     if alias not in produced:
                         commands.append((['compile', 'cast', 'bool', fmt, *map(str, src)], None))
                         ports.append([source, alias])

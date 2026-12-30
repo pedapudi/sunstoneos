@@ -29,4 +29,19 @@ int shader_gather(uint32_t batch, uint32_t rows, uint32_t cols, uint32_t count,
 int shader_gather_run(uint32_t batch, uint32_t rows, uint32_t cols, uint32_t count,
                       uint32_t cell, enum gather_indices format, const void *indices, const void *input, void *output);
 
+/* A tuple selects one packed row. GatherElements supplies a different
+ * one-component tuple for every column of that row. */
+struct gather_layout {
+    uint32_t batch, rows, cols, count, cell, depth, dims[6];
+    enum gather_indices format;
+    unsigned elements, axis;
+};
+size_t npu_encode_index(struct npu_buffer, unsigned elements, unsigned axis, unsigned rank,
+                        const uint32_t *sizes, unsigned index_rank, const uint32_t *shape,
+                        unsigned type, enum gather_indices format, struct gather_layout *layout);
+enum { INDEX_STATE_BYTES = (6 + 8*6 + 8 + 74)*4 };
+uint32_t shader_index_bytes(const struct gather_layout *);
+void shader_index(const struct gather_layout *, uint32_t *code, uint32_t *state);
+void shader_index_run(const struct gather_layout *, const void *indices, const void *input, void *output);
+
 #endif

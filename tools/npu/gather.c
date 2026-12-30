@@ -11,7 +11,7 @@ enum { ADD = 1, MOV = 9, CMP = 0x31, IMADLO = 0x4c, RSHIFT = 0x5a, AND = 0x5d,
 enum { TEMP = 0, UNIFORM = 2, IMMEDIATE = 7, F32 = 0, I32 = 1, I16 = 5, U32 = 6 };
 enum { X = 1, Y = 2, Z = 4, W = 8 };
 enum { XXXX = 0, YYXX = 5, YXXX = 1, XYYY = 0x54, YYYY = 0x55, ZZZZ = 0xaa,
-       XYZW = 0xe4, ZWWW = 0xfe, WWWW = 0xff };
+       XXXZ = 0x80, ZYYY = 0x56, XYZW = 0xe4, XWWW = 0xfc, ZWWW = 0xfe, WWWW = 0xff };
 enum { INPUT = 0, INDICES = 2, OUTPUT = 4, HEIGHTS = 6 };
 
 static void move(u32 *p, u32 dst, u32 mask, u32 src, u32 swizzle)
@@ -32,14 +32,14 @@ static void row(u32 *p, u32 dst, u32 mask, u32 height, u32 index)
 
 /* Use scalar FLOAT32 image transfers for either 32-bit payload.
  * Only integer masks touch the loaded bits. Index reads select X alone. */
-static void image(u32 *p, u32 slot, u32 data, u32 coord, u32 swizzle, u32 cell)
+static void image(u32 *p, u32 slot, u32 data, u32 coord, u32 swizzle, u32 cell, u32 lanes)
 {
     int store = slot == OUTPUT;
     u32 type = slot == INDICES ? I32 : cell == 4 ? F32 : I16;
     shader_instruction(p, store ? STORE : LOAD, type,
                        store ? UINT32_MAX : data, type == I32 ? X : type == F32 ? 15 : 0);
     if (cell == 4) p[1] = 1u << 10;
-    else p[0] |= 7u << 27 | (store ? 1u << 11 : 0);
+    else p[0] |= (lanes - 1) << 27 | (store ? 1u << 11 : 0);
     shader_source(p, 0, UNIFORM, slot, XYZW);
     shader_source(p, 1, TEMP, coord, swizzle);
     if (store) shader_source(p, 2, TEMP, data, XYZW);
@@ -49,26 +49,17 @@ static void image(u32 *p, u32 slot, u32 data, u32 coord, u32 swizzle, u32 cell)
     }
 }
 
-static void program(u32 *p, enum gather_indices format, u32 cell)
+/* t2.x holds the low word, t1.x the optional high word. Return the
+ * safe index in t0.w and the validity mask in t2.x for runtime tables. */
+static u32 *normalize(u32 *p, enum gather_indices format, u32 word)
 {
-    /* Save column in t1.z. Read index i at (i,0), or the two little-endian
-     * words of a wide index at (0,i) and (1,i). Keep the high word in t1.x. */
     int wide = format == GATHER_I64;
-    move(p, 1, X | Z, 0, YYXX);
-    p += 4;
-    for (int i = 0; i <= wide; ++i, p += 8) {
-        shader_instruction(p, MOV, I32, 1, Y);
-        shader_source(p, 2, IMMEDIATE, i, 0);
-        p[3] |= 2u << 25;
-        image(p + 4, INDICES, i ? 1 : 2, 1, wide ? YXXX : XYYY, 4);
-    }
-
     /* A negative index selects a row relative to the end. Keep the raw
      * index in t0.w unless the signed comparison enables the second move. */
     move(p, 0, W, 2, XXXX);
     shader_instruction(p + 4, ADD, I32, 3, X);
     shader_source(p + 4, 0, TEMP, 2, XXXX);
-    shader_source(p + 4, 2, UNIFORM, HEIGHTS, XXXX);
+    shader_source(p + 4, 2, UNIFORM, word / 4, (word % 4) * YYYY);
     move(p + 8, 0, W, 3, XXXX);
     p[8] |= 15u << 6; /* less than zero */
     shader_source(p + 8, 0, TEMP, 2, XXXX);
@@ -76,7 +67,6 @@ static void program(u32 *p, enum gather_indices format, u32 cell)
     p[10] |= 4u << 27;
     p += 12;
 
-    u32 data = format ? 3 : 1;
     if (format) {
         if (wide) {
             shader_instruction(p, RSHIFT, I32, 2, Y);
@@ -91,7 +81,7 @@ static void program(u32 *p, enum gather_indices format, u32 cell)
         shader_instruction(p, CMP, U32, 2, X);
         p[0] |= 2u << 6; /* < */
         shader_source(p, 0, TEMP, 0, WWWW);
-        shader_source(p, 1, UNIFORM, HEIGHTS, XXXX);
+        shader_source(p, 1, UNIFORM, word / 4, (word % 4) * YYYY);
         shader_source(p, 2, IMMEDIATE, 511, 255);
         p[3] |= 3u << 25 | 3u << 22; /* signed 20-bit -1 */
         p += 4;
@@ -112,8 +102,27 @@ static void program(u32 *p, enum gather_indices format, u32 cell)
         p += 4;
     }
 
+    return p;
+}
+
+static void program(u32 *p, enum gather_indices format, u32 cell)
+{
+    /* Save column in t1.z. Read index i at (i,0), or the two little-endian
+     * words of a wide index at (0,i) and (1,i). Keep the high word in t1.x. */
+    int wide = format == GATHER_I64;
+    move(p, 1, X | Z, 0, YYXX);
+    p += 4;
+    for (int i = 0; i <= wide; ++i, p += 8) {
+        shader_instruction(p, MOV, I32, 1, Y);
+        shader_source(p, 2, IMMEDIATE, i, 0);
+        p[3] |= 2u << 25;
+        image(p + 4, INDICES, i ? 1 : 2, 1, wide ? YXXX : XYYY, 4, 1);
+    }
+
+    p = normalize(p, format, 4 * HEIGHTS);
+    u32 data = format ? 3 : 1;
     row(p, 1, W, XXXX, WWWW);
-    image(p + 4, INPUT, data, 1, ZWWW, cell);
+    image(p + 4, INPUT, data, 1, ZWWW, cell, 8);
     if (format) {
         shader_instruction(p + 8, AND, U32, data, 15);
         shader_source(p + 8, 0, TEMP, data, XYZW);
@@ -122,7 +131,7 @@ static void program(u32 *p, enum gather_indices format, u32 cell)
     }
     move(p + 8, 2, X, 0, XXXX);
     row(p + 12, 2, Y, YYYY, YYYY);
-    image(p + 16, OUTPUT, data, 2, XYYY, cell);
+    image(p + 16, OUTPUT, data, 2, XYYY, cell, 8);
 }
 
 static u32 *tensor(u32 *p, u32 slot, u32 width, u32 height, u32 cell)
@@ -205,4 +214,85 @@ int shader_gather_run(u32 batch, u32 rows, u32 cols, u32 count, u32 cell, enum g
             else return 0;
         }
     return 1;
+}
+
+u32 shader_index_bytes(const struct gather_layout *g)
+{
+    if (!valid(g->batch, g->rows, g->cols, g->count, g->cell) ||
+        (g->elements && g->format == GATHER_I64 && g->cols > UINT16_MAX / 2)) return 0;
+    /* Two setup instructions, two per word, five or seven to normalize,
+     * two to accumulate each component, and three for the masked copy. */
+    return 16 * (5 + g->depth * (g->format == GATHER_I64 ? 13 : 9));
+}
+
+void shader_index(const struct gather_layout *g, u32 *code, u32 *state)
+{
+    u32 words = g->format == GATHER_I64 ? 2 : 1;
+    u32 lanes = g->cell == 2 && !g->elements ? 8 : 1;
+    u32 bytes = shader_index_bytes(g);
+    memset(code, 0, (bytes + 255) & ~255u);
+    u32 *p = code;
+    /* t4.xy holds the output address. Start the flattened input row
+     * t4.w at the batch number, then append one coordinate at a time. */
+    move(p, 4, X | W, 0, XXXZ);
+    row(p + 4, 4, Y, YYYY, YYYY);
+    p += 8;
+    for (u32 d = 0; d < g->depth; ++d) {
+        for (u32 i = 0; i < words; ++i, p += 8) {
+            if (g->elements) {
+                shader_instruction(p, IMADLO, I32, 4, Z);
+                shader_source(p, 0, TEMP, 0, XXXX);
+                shader_source(p, 1, IMMEDIATE, words, 0);
+                p[2] |= 4u << 27;
+            } else shader_instruction(p, MOV, I32, 4, Z);
+            shader_source(p, 2, IMMEDIATE, d * words + i, 0);
+            p[3] |= 2u << 25;
+            image(p + 4, INDICES, i ? 1 : 2, 4, ZYYY, 4, 1);
+        }
+        u32 word = 4 * HEIGHTS + 2 + d;
+        p = normalize(p, g->format, word);
+        shader_instruction(p, IMADLO, I32, 4, W);
+        shader_source(p, 0, TEMP, 4, WWWW);
+        shader_source(p, 1, UNIFORM, word / 4, (word % 4) * YYYY);
+        shader_source(p, 2, TEMP, 0, WWWW);
+        shader_instruction(p + 4, d ? AND : MOV, U32, 1, Y);
+        if (d) shader_source(p + 4, 0, TEMP, 1, YYYY);
+        shader_source(p + 4, 2, TEMP, 2, XXXX);
+        p += 8;
+    }
+    image(p, INPUT, 3, 4, XWWW, g->cell, lanes);
+    shader_instruction(p + 4, AND, U32, 3, 15);
+    shader_source(p + 4, 0, TEMP, 3, XYZW);
+    shader_source(p + 4, 2, TEMP, 1, YYYY);
+    image(p + 8, OUTPUT, 3, 4, XYYY, g->cell, lanes);
+
+    p = shader_prologue(state);
+    p = tensor(p, INPUT, g->cols, g->rows * g->batch, g->cell);
+    p = tensor(p, INDICES, words * (g->elements ? g->cols : g->depth), g->count * g->batch, 4);
+    p = tensor(p, OUTPUT, g->cols, g->count * g->batch, g->cell);
+    p = shader_uniform(p, 4 * HEIGHTS, (u32[]){g->axis, g->count, g->dims[0], g->dims[1]});
+    p = shader_uniform(p, 4 * HEIGHTS + 4, g->dims + 2);
+    u32 y = shader_group(g->count), z = shader_group(g->batch);
+    shader_dispatch_group(shader_setup(p), bytes / 16, 5, lanes, y, z,
+                          (g->cols - 1) / (4 * lanes) + 1, g->count / y, g->batch / z);
+}
+
+void shader_index_run(const struct gather_layout *g, const void *indices, const void *input, void *output)
+{
+    const uint8_t *src = input;
+    uint8_t *dst = output;
+    u32 step = g->elements ? 1 : g->cols, i = 0;
+    for (u32 b = 0; b < g->batch; ++b)
+        for (u32 j = 0; j < g->count; ++j)
+            for (u32 c = 0; c < g->cols; c += step, dst += step * g->cell) {
+                u32 row = b;
+                int ok = 1;
+                for (u32 d = 0; d < g->depth; ++d) {
+                    u32 x = selected(indices, i++, g->dims[d], g->format);
+                    ok &= x < g->dims[d];
+                    row = row * g->dims[d] + x;
+                }
+                if (ok) memcpy(dst, src + (row * g->cols + c) * g->cell, step * g->cell);
+                else memset(dst, 0, step * g->cell);
+            }
 }

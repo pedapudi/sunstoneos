@@ -149,6 +149,23 @@ graph.write_bytes(nbg_fixture.rewrite(mask, lambda s: struct.pack_into(
 run('inspect', graph, reject=True)
 run('compile', 'expression-f32-bool', 2, 1, 8, 'add', 0, 1, reject=True)
 
+# The destination reuses the register holding the shift count. Negative
+# or oversized counts sign-fill, and the next node sees a wrapped sum.
+x = np.resize(np.array([-32768, -3, 7, 32767, -1, 0], '<i2'), 65537)
+y = np.resize(np.array([-1, 16, 1, 0, 4, 32767], '<i2'), len(x))
+graph.write_bytes(run('compile', 'expression-i16', 2, 1, len(x), 'shr', 1, 0,
+                      'add', 2, 1, 'gt', 3, 1))
+assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == (((y >> x) + y) > y).tobytes()
+graph.write_bytes(run('compile', 'expression-bool', 1, 1, 4, 'not', 0))
+assert run('emulate', graph, data=b'\0\1\2\xff') == b'\1\0\0\0'
+# Reject a byte image or fixed-point metadata on an unsigned halfword.
+wide = run('compile', 'cast', 'i8', 'u16', 3)
+graph.write_bytes(wide)
+assert run('emulate', graph, data=b'\x80\0\x7f') == struct.pack('<3H', 65408, 0, 127)
+for section, at, value in ((nbg_fixture.STATES, 40+76+12, 0x444041f0), (nbg_fixture.OUTPUT, 36, 1)):
+    graph.write_bytes(nbg_fixture.rewrite(wide, lambda s: struct.pack_into('<I', s[section], at, value)))
+    run('inspect', graph, reject=True)
+
 # The SDK simulator allowed an integer descriptor that did not write
 # the result on silicon. Keep the word store when widening narrow data.
 widen = run('compile', 'cast', 'bool', 'i32', 3)
@@ -1089,6 +1106,34 @@ else:
             expected = ReferenceEvaluator(model).run(None, dict(feeds, lengths=columns))
             assert emulate(path, work / 'npucc', feeds) == {
                 v.name: a.tobytes() for v, a in zip(outputs, expected, strict=True)}
+
+        # Crop the trailing dimension for per-cell indexing. Check that
+        # each batch reads its own tuples and rejects a bad high word.
+        inputs = [info('x', 1, [2, 3, 4]), info('i', 6, [2, 4, 3]), info('j', 7, [2, 2, 2])]
+        outputs = [info('a', 1, [2, 4, 3]), info('b', 1, [2, 2])]
+        nodes = [node('GatherElements', ['x', 'i'], ['a'], axis=-2),
+                 node('GatherND', ['a', 'j'], ['b'], batch_dims=1)]
+        model = helper.make_model(helper.make_graph(nodes, 'index', inputs, outputs),
+                                  opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'index'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        x = np.arange(1, 25, dtype='<f4').reshape(2, 3, 4)
+        i = np.arange(24, dtype='<i4').reshape(2, 4, 3) % 5 - 3
+        j = np.array([[[1, -1], [0, 3]], [[-1, 0], [2**32 + 1, 0]]], '<i8')
+        a = np.take_along_axis(x[:, :, :3], i, axis=1)
+        b = np.array([[a[0, 1, -1], 0], [a[1, -1, 0], 0]], '<f4')
+        assert emulate(path, work / 'npucc', dict(x=x, i=i, j=j)) == dict(a=a.tobytes(), b=b.tobytes())
+
+        # Softmax moves a non-final axis to packed rows. The first row is
+        # entirely masked, the second has two equal finite minima.
+        x = np.array([[-np.inf, -np.finfo('f4').max], [-np.inf, -np.finfo('f4').max],
+                      [-np.inf, -np.inf]], 'f4')
+        model = helper.make_model(helper.make_graph([node('Softmax', ['x'], ['y'], axis=0)], 'rows',
+                                  [info('x', 1, x.shape)], [info('y', 1, x.shape)]),
+                                  opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'softmax'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x))['y'] == np.array([[0,.5],[0,.5],[0,0]], 'f4').tobytes()
 
         # Probabilities near one expose rounding the denominator too early.
         x = np.array([0, -18, -18], dtype='<f4')

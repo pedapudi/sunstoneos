@@ -525,7 +525,7 @@ def expand_standard(model):
     if not 7 <= version <= defs.onnx_opset_version():
         return model
     from tensor_ops import _FULL, _COMPOSITES, lower_math
-    preserve = _FULL | _COMPOSITES | {'Range'}
+    preserve = _FULL | _COMPOSITES | {'Range', 'Softmax'}
     functions = {('', s.name) for s in defs.get_all_schemas() if not s.domain
                  and s.name not in preserve and (s.has_function or s.has_context_dependent_function)}
     if any(('', n.op_type) in functions for n in model.graph.node):

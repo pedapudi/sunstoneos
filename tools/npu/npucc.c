@@ -1528,7 +1528,8 @@ static int cast_format(unsigned format)
 
 size_t npu_cast(struct npu_buffer out, unsigned rank, const u32 *sizes, unsigned input, unsigned output)
 {
-    if (!cast_format(input) || !cast_format(output) || input == output) return 0;
+    if (input == output || !((cast_format(input) && cast_format(output)) ||
+                             (expression_integer(input) && expression_integer(output)))) return 0;
     u32 n = elements(rank, sizes), x = nbg_format_bits(input)/8, y = nbg_format_bits(output)/8;
     if (!n || n > UINT32_MAX/x || n > UINT32_MAX/y) return 0;
     struct packed_image im = packed_image(n, rank, sizes);
@@ -1553,8 +1554,9 @@ size_t npu_expression(struct npu_buffer out, unsigned format, unsigned rank, con
     if (!runtime || runtime > 8 || constants > 8 - runtime || (constants && !data)) return 0;
     unsigned inputs = runtime + constants;
     u32 total = elements(rank, sizes), bytes = shader_expression_bytes(format, inputs, count, nodes);
-    u32 cell = format == EX_F16 ? 2 : 4;
+    u32 cell = expression_cell(format);
     if (!total || !bytes || total > UINT32_MAX / cell) return 0;
+    unsigned result = expression_result(format, nodes[count-1].op);
     struct packed_image im = packed_image(total, rank, sizes);
     struct nbg_span table[8];
     uint16_t lanes[8][8];
@@ -1579,29 +1581,30 @@ size_t npu_expression(struct npu_buffer out, unsigned format, unsigned rank, con
     u32 state_bytes = shader_expression_state_bytes(format, inputs, count, nodes);
     u32 *state = shader_graph(&g, out, "Expression", 1, state_bytes, bytes,
                               state_bytes - (74-5)*4, table, constants, 0, im.tail_start*cell,
-                              format == EX_BOOL ? im.tail_start : im.tail_start*cell, runtime);
+                              im.tail_start*expression_cell(result), runtime);
     if (!state || !shader_expression(format, inputs, count, nodes, repeat, im.width, im.rows, g.coeff, state)) return 0;
     if (im.tail && !shader_expression(format, inputs, count, nodes, repeat, im.tail, 1, g.coeff, state + state_bytes/4))
         return 0;
     for (unsigned i = 0; i < runtime; ++i) {
         char name[] = "input/output[0]";
         name[13] += i;
-        tensor(g.input + 28*i, 1, 1, 0, format == EX_BOOL ? EX_F32 : format, 0, 0x3f800000, 0, name);
+        tensor(g.input + 28*i, 1, 1, 0, format == EX_F32_MASK ? EX_F32 : format, 0, 0x3f800000, 0, name);
         extents(g.input + 28*i, rank, sizes);
     }
-    tensor(g.output, 1, 1, 0, format, 0, 0x3f800000, 0, "uid_1_out_0");
+    tensor(g.output, 1, 1, 0, result, 0, 0x3f800000, 0, "uid_1_out_0");
     extents(g.output, rank, sizes);
     return seal(&g);
 }
 
-size_t npu_reduce_f32(struct npu_buffer out, enum npu_reduction op, unsigned rank, const u32 *sizes,
-                      unsigned out_rank, const u32 *result)
+static size_t row_f32(struct npu_buffer out, enum npu_reduction op, unsigned rank, const u32 *sizes,
+                      unsigned out_rank, const u32 *result, u32 rows)
 {
-    u32 count = elements(rank, sizes), rows = elements(out_rank, result);
-    if ((unsigned)op > REDUCE_MIN || !count || count > UINT32_MAX/4 || !rows || count % rows) return 0;
+    u32 count = elements(rank, sizes);
+    if (!count || count > UINT32_MAX/4 || !rows || count % rows) return 0;
     struct graph g = {0};
     u32 cols = count / rows, bytes = SHADER_REDUCE_STATE_BYTES;
-    u32 *state = shader_graph(&g, out, npu_reductions[op], 1, bytes, shader_reduce_bytes(op, cols),
+    const char *name = op == ROW_SOFTMAX ? "SoftmaxF32" : npu_reductions[op];
+    u32 *state = shader_graph(&g, out, name, 1, bytes, shader_reduce_bytes(op, cols),
                               bytes - (74-5)*4, NULL, 0, 0, 0, 0, 1);
     if (!state || !shader_reduce(op, rows, cols, g.coeff, state)) return 0;
     tensor(g.input, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "input/output[0]");
@@ -1609,6 +1612,20 @@ size_t npu_reduce_f32(struct npu_buffer out, enum npu_reduction op, unsigned ran
     extents(g.input, rank, sizes);
     extents(g.output, out_rank, result);
     return seal(&g);
+}
+
+size_t npu_reduce_f32(struct npu_buffer out, enum npu_reduction op, unsigned rank, const u32 *sizes,
+                      unsigned out_rank, const u32 *result)
+{
+    if ((unsigned)op > REDUCE_MIN) return 0;
+    return row_f32(out, op, rank, sizes, out_rank, result, elements(out_rank, result));
+}
+
+size_t npu_softmax_f32(struct npu_buffer out, unsigned rank, const u32 *sizes, u32 cols)
+{
+    u32 count = elements(rank, sizes);
+    if (!cols || count % cols) return 0;
+    return row_f32(out, ROW_SOFTMAX, rank, sizes, rank, sizes, count / cols);
 }
 
 size_t npu_reciprocal(struct npu_buffer out, unsigned rank, const u32 *sizes, int fraction)
@@ -1701,6 +1718,54 @@ size_t npu_encode_gather(struct npu_buffer out, unsigned rank, const u32 *sizes,
     if (index_rank) memcpy(output + axis, shape, index_rank * sizeof(u32));
     memcpy(output + axis + index_rank, sizes + axis + 1, (rank - axis - 1) * sizeof(u32));
     extents(g.output, rank + index_rank - 1, output);
+    return seal(&g);
+}
+
+size_t npu_encode_index(struct npu_buffer out, unsigned per_cell, unsigned axis, unsigned rank,
+                        const u32 *sizes, unsigned index_rank, const u32 *shape,
+                        unsigned type, enum gather_indices format, struct gather_layout *layout)
+{
+    /* Axis counts leading batch dimensions in ONNX order. NBG stores
+     * extents in reverse order. A tuple replaces depth axes with the
+     * non-batch index axes, leaving the trailing columns intact. */
+    u32 total = elements(rank, sizes), indices = elements(index_rank, shape);
+    if (!total || !indices || axis >= rank || axis >= index_rank ||
+        (format != GATHER_I32 && format != GATHER_I64) ||
+        (type != EX_F16 && type != EX_F32 && type != EX_I32)) return 0;
+    u32 depth = per_cell ? 1 : shape[0];
+    if (depth > rank - axis ||
+        memcmp(sizes + rank - axis, shape + index_rank - axis, axis * sizeof(u32))) return 0;
+    u32 tail = rank - axis - depth;
+    u32 output[6], n = tail + index_rank - 1;
+    if (per_cell) {
+        if (rank != index_rank || memcmp(sizes, shape, tail * sizeof(u32))) return 0;
+        n = rank;
+        memcpy(output, shape, rank * sizeof(u32));
+    } else {
+        if (n > 6) return 0;
+        memcpy(output, sizes, tail * sizeof(u32));
+        memcpy(output + tail, shape + 1, (index_rank - 1) * sizeof(u32));
+        if (!n) output[n++] = 1;
+    }
+    u32 cols = tail ? elements(tail, sizes) : 1;
+    u32 batch = axis ? elements(axis, sizes + rank - axis) : 1;
+    u32 rows = total / cols / batch, count = indices / (per_cell ? cols : depth) / batch;
+    u32 cell = nbg_format_bits(type) / 8;
+    if (indices > UINT32_MAX / (format == GATHER_I64 ? 8 : 4)) return 0;
+    *layout = (struct gather_layout){batch, rows, cols, count, cell, depth, {0}, format, per_cell, axis};
+    for (u32 d = 0; d < depth; ++d) layout->dims[d] = sizes[rank - axis - 1 - d];
+    struct graph g = {0};
+    u32 bytes = INDEX_STATE_BYTES;
+    u32 *state = shader_graph(&g, out, per_cell ? "GatherCells" : "GatherND", 1, bytes,
+                              shader_index_bytes(layout), bytes - (74-5)*4, NULL, 0, 0, 0, 0, 2);
+    if (!state) return 0;
+    shader_index(layout, g.coeff, state);
+    tensor(g.input, 1, 1, 0, type, 0, 0x3f800000, 0, "input/output[0]");
+    tensor(g.input + 28, 1, 1, 0, format, 0, 0x3f800000, 0, "input/output[1]");
+    tensor(g.output, 1, 1, 0, type, 0, 0x3f800000, 0, "uid_1_out_0");
+    extents(g.input, rank, sizes);
+    extents(g.input + 28, index_rank, shape);
+    extents(g.output, n, output);
     return seal(&g);
 }
 

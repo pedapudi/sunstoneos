@@ -82,10 +82,17 @@ static void transfer(u32 *p, int store, u32 port, u32 reg, u32 type, u32 count, 
     }
 }
 
+/* A masked integer word store can leave RAM untouched on the A733.
+ * Transfer raw words through the same layout as binary32. */
+static u32 cast_type(unsigned format)
+{
+    unsigned bytes = expression_cell(format);
+    return bytes == 1 ? U8 : bytes == 2 ? I16 : F32;
+}
+
 static void image(u32 *p, int store, u32 port, u32 reg, unsigned format, u32 coordinates)
 {
-    u32 type = format == EX_F16 ? I16 : format == EX_BOOL && store ? U8 : F32;
-    transfer(p, store, port, reg, type, type == I16 ? 8 : 1, coordinates);
+    transfer(p, store, port, reg, cast_type(format), format == EX_F16 ? 8 : 1, coordinates);
 }
 
 static void lanes(u32 *p, u32 dst, u32 control, u32 low, u32 high)
@@ -340,11 +347,34 @@ static u32 *cast_when(u32 *p, u32 cond, u32 dst, u32 a, u32 b, u32 value)
     return p + 4;
 }
 
-static u32 cast_type(unsigned format)
+/* Every integer ALU operand occupies one 32-bit lane. Extend narrow
+ * loads and wrapped intermediates before their next use. The store
+ * itself keeps just the low byte or halfword. */
+static unsigned extensions(unsigned format)
 {
-    /* Use the same scalar word transfer as expression shaders. A masked
-     * INT32 store is accepted by the simulator but can leave RAM untouched. */
-    return format == EX_F16 ? I16 : format == EX_BOOL ? U8 : F32;
+    return expression_integer(format) && format != EX_BOOL && expression_cell(format) < 4
+           ? 1 + expression_signed(format) : 0;
+}
+
+static void literal(u32 *p, u32 value)
+{
+    shader_source(p, 2, IMMEDIATE, value & 511, value >> 9);
+    p[3] |= 4u << 25;
+}
+
+static u32 *extend(u32 *p, unsigned format, u32 dst)
+{
+    unsigned bits = 8 * expression_cell(format);
+    if (expression_signed(format)) {
+        p = cast_op(p, LSHIFT, U32, dst, dst, 0, 0);
+        literal(p-4, 32-bits);
+        p = cast_op(p, RSHIFT, I32, dst, dst, 0, 0);
+        literal(p-4, 32-bits);
+    } else {
+        p = cast_op(p, AND, U32, dst, dst, 0, 0);
+        literal(p-4, (1u << bits)-1);
+    }
+    return p;
 }
 
 u32 shader_cast_program(unsigned src, unsigned dst, u32 code[64])
@@ -355,15 +385,16 @@ u32 shader_cast_program(unsigned src, unsigned dst, u32 code[64])
     int boolean = src == EX_BOOL || dst == EX_BOOL;
     transfer(p, 0, INPUT, 1, cast_type(src), 1, XYYY);
     p += 4;
+    if (extensions(src)) p = extend(p, src, 1);
     if (boolean) {
         /* Packed loads define just the low byte. For floats discard
          * the sign bit so both zeros are false and subnormals are true. */
         u32 mask = src == EX_BOOL ? BYTE_MASK : src == EX_F16 ? H_MAG : F_MAG;
         u32 one = dst == EX_F32 ? F_ONE : dst == EX_F16 ? H_ONE : ONE;
-        if (src != EX_I32) p = cast_op(p, AND, U32, 1, 1, 0, mask);
+        if (src == EX_BOOL || !expression_integer(src)) p = cast_op(p, AND, U32, 1, 1, 0, mask);
         p = cast_op(p, MOV, U32, 2, 0, 0, ZERO);
         p = cast_when(p, NE, 2, 1, ZERO, one);
-    } else {
+    } else if (!expression_integer(src) || !expression_integer(dst)) {
         if (src == EX_F16) {
             /* Align the fraction, then rebase the exponent. For exponent
              * zero remove the artificial 2^-15 and double since the
@@ -406,19 +437,21 @@ u32 shader_cast_program(unsigned src, unsigned dst, u32 code[64])
     return (p + 4 - code) * 4;
 }
 
+static u32 *image_state(u32 *p, unsigned port, unsigned format, u32 width, u32 rows)
+{
+    unsigned bytes = expression_cell(format);
+    u32 pitch = bytes * width;
+    const u32 d[] = {0, pitch, rows << 16 | width,
+                     (bytes == 1 ? 0x444041f0 : bytes == 2 ? 0x44404071 : 0x44404032) | (rows > 1 ? 0x1000 : 0),
+                     pitch*rows, 1, bytes == 1 ? 0x10da10b0 : bytes == 2 ? 0x10dd10b0 : 0, 0};
+    p = shader_uniform(p, 8*port, d);
+    return shader_uniform(p, 8*port+4, d+4);
+}
+
 void shader_cast_state(unsigned src, unsigned dst, u32 width, u32 rows, u32 bytes, u32 *state)
 {
-    u32 *p = shader_prologue(state);
-    for (u32 i = 0; i < 2; ++i) {
-        u32 format = i ? dst : src;
-        int mask = format == EX_BOOL, half = format == EX_F16;
-        u32 pitch = (mask ? 1 : half ? 2 : 4) * width;
-        const u32 d[] = {0, pitch, rows << 16 | width,
-                         (mask ? 0x444041f0 : half ? 0x44404071 : 0x44404032) | (rows > 1 ? 0x1000 : 0),
-                         pitch*rows, 1, mask ? 0x10da10b0 : half ? 0x10dd10b0 : 0, 0};
-        p = shader_uniform(p, 8*i, d);
-        p = shader_uniform(p, 8*i+4, d+4);
-    }
+    u32 *p = image_state(shader_prologue(state), 0, src, width, rows);
+    p = image_state(p, 1, dst, width, rows);
     for (u32 j = 0; j < sizeof cast_constants/sizeof *cast_constants; j += 4)
         p = shader_uniform(p, ZERO+j, cast_constants+j);
     u32 y = shader_group(rows);
@@ -510,12 +543,85 @@ u32 shader_expression_state_bytes(unsigned format, unsigned inputs, unsigned cou
     return (6 + 6 * (2*(inputs+1) + extra) + 8 + 74) * 4;
 }
 
+enum { CMP = 0x31, MULLO = 0x3c, IABS = 0x57, SIGN = 0x27, XOR = 0x5e, NOT = 0x5f };
+static const uint8_t integer_code[EX_COUNT] = {
+    [EX_ADD]=ADD, [EX_SUB]=ADD, [EX_MUL]=MULLO, [EX_MIN]=SELECT, [EX_MAX]=SELECT,
+    [EX_NEG]=ADD, [EX_ABS]=IABS, [EX_RELU]=SELECT, [EX_SIGN]=SIGN, [EX_WHERE]=SELECT,
+    [EX_AND]=AND, [EX_OR]=OR, [EX_XOR]=XOR, [EX_SHL]=LSHIFT, [EX_SHR]=RSHIFT, [EX_NOT]=NOT
+};
+
+static unsigned integer_length(unsigned format, unsigned op)
+{
+    if (op == EX_SHL || op == EX_SHR) return op == EX_SHR && expression_signed(format) ? 4 : 2;
+    return 1 + (op == EX_NOT && format == EX_BOOL);
+}
+
+/* Like Cast, treat every nonzero byte as true. The image load only
+ * defines the low byte. All later boolean results are already 0 or 1. */
+static u32 *boolean_load(u32 *p, u32 reg)
+{
+    p = extend(p, EX_U8, reg);
+    cast_op(p, CMP, U32, reg, reg, 0, 0);
+    p[0] |= NE << 6;
+    shader_source(p, 1, IMMEDIATE, 0, 0);
+    literal(p, 1);
+    return p + 4;
+}
+
+static u32 *integer_alu(u32 *p, unsigned format, unsigned op, u32 dst, u32 a, u32 b, u32 c)
+{
+    u32 type = expression_signed(format) ? I32 : U32;
+    u32 code = integer_code[op];
+    if (expression_comparison(op)) {
+        cast_op(p, CMP, type, dst, a, b, 0);
+        p[0] |= (op - EX_GT + 1) << 6;
+        literal(p, 1);
+    } else if (code == SELECT) {
+        cast_op(p, SELECT, type, dst, a, op == EX_RELU ? 0 : b, op == EX_WHERE ? c : a);
+        if (op == EX_RELU) shader_source(p, 1, IMMEDIATE, 0, 0);
+        p[0] |= (op == EX_WHERE ? 11u : op == EX_MIN ? GT : LT) << 6;
+    } else if (op == EX_SHL || op == EX_SHR) {
+        /* A shift by a negative count or at least 32 fills with
+         * sign bits for arithmetic right shift and zero otherwise.
+         * Narrow values already have the required extension. */
+        p = cast_op(p, code, type, 1, a, 0, b);
+        if (op == EX_SHR && type == I32) {
+            p = cast_op(p, RSHIFT, I32, 2, a, 0, 0);
+            literal(p-4, 31);
+            cast_op(p, MOV, U32, 2, b, 0, 1);
+        } else cast_op(p, CMP, U32, dst, b, 0, 1);
+        p[0] |= LT << 6;
+        shader_source(p, 1, IMMEDIATE, 32, 0);
+        p[2] |= 4u << 27;
+        if (op == EX_SHR && type == I32) {
+            p += 4;
+            cast_op(p, MOV, U32, dst, 0, 0, 2);
+        }
+    } else if (op == EX_NEG) {
+        cast_op(p, ADD, I32, dst, 0, 0, a);
+        shader_source(p, 0, IMMEDIATE, 0, 0);
+        p[3] |= 1u << 22;
+    } else if (!expression_has_b(op)) {
+        cast_op(p, code, type, dst, 0, 0, a);
+        if (op == EX_NOT && format == EX_BOOL) {
+            p = cast_op(p+4, AND, U32, dst, dst, 0, 0) - 4;
+            literal(p, 1);
+        }
+    } else if (op == EX_MUL) cast_op(p, code, type, dst, a, b, 0);
+    else {
+        cast_op(p, code, type, dst, a, 0, b);
+        if (op == EX_SUB) p[3] |= 1u << 22;
+    }
+    return p;
+}
+
 u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes)
 {
-    if ((format > EX_F16 && format != EX_BOOL) || !inputs || inputs > 8 ||
+    if ((format > EX_F16 && format != EX_F32_MASK && !expression_integer(format)) || !inputs || inputs > 8 ||
         !count || count > 256 - inputs || !nodes) return 0;
-    if (format == EX_BOOL && (nodes[count-1].op < EX_GT || nodes[count-1].op > EX_NE)) return 0;
-    u32 instructions = inputs + 1 + (format == EX_BOOL);
+    if (format == EX_F32_MASK && !expression_comparison(nodes[count-1].op)) return 0;
+    u32 instructions = inputs + 1 + (format == EX_F32_MASK) + extensions(format)*(inputs + count - 1);
+    if (format == EX_BOOL) instructions += 2*inputs;
     for (unsigned i = 0; i < count; ++i) {
         struct shader_node n = nodes[i];
         if (n.op >= EX_COUNT || (format == EX_F16 && n.op > EX_RELU) ||
@@ -523,10 +629,16 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
             (!expression_has_b(n.op) && n.b != n.a) ||
             (n.op != EX_WHERE && n.c != n.a)) return 0;
         /* A materialized mask is a zero/one input. An internal one
-         * comes from SET, with the same representation. */
-        if (n.op == EX_WHERE && n.a >= inputs &&
-            (nodes[n.a-inputs].op < EX_GT || nodes[n.a-inputs].op > EX_NE)) return 0;
-        instructions += format == EX_F16 ? expression_length(n.op <= EX_MAX) : f32_length(n.op);
+         * comes from SET or CMP, with the same representation. */
+        if (format != EX_BOOL && n.op == EX_WHERE && n.a >= inputs &&
+            !expression_comparison(nodes[n.a-inputs].op)) return 0;
+        if (expression_integer(format)) {
+            if (!integer_code[n.op] && !expression_comparison(n.op)) return 0;
+            if (format == EX_BOOL && !expression_comparison(n.op) && n.op != EX_WHERE &&
+                n.op != EX_AND && n.op != EX_OR && n.op != EX_XOR && n.op != EX_NOT) return 0;
+            instructions += integer_length(format, n.op);
+        } else if (n.op >= EX_AND) return 0;
+        else instructions += format == EX_F16 ? expression_length(n.op <= EX_MAX) : f32_length(n.op);
     }
     return instructions * 16;
 }
@@ -573,6 +685,10 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
         /* The dispatch is two-dimensional, so z always selects zero. */
         if (i < inputs) image(p, 0, 2*i, dst, format, repeat[i] == 1 ? ZZZZ : repeat[i] ? XZZZ : XYYY);
         else if (half) lanes(p, dst, low + 8, 1, 2);
+        else if (expression_integer(format)) {
+            struct shader_node n = nodes[i - inputs];
+            p = integer_alu(p, format, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
+        }
         else {
             struct shader_node n = nodes[i - inputs];
             u32 *first = p;
@@ -589,30 +705,27 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
             for (; first <= p; first += 4) first[1] |= 1u << 10;
         }
         p += 4;
+        if (format == EX_BOOL && i < inputs) p = boolean_load(p, dst);
+        if (extensions(format) && i + 1 < inputs + count) p = extend(p, format, dst);
     }
+    unsigned out = expression_result(format, nodes[count-1].op);
     u32 result = reg[inputs+count-1];
-    if (format == EX_BOOL) {
+    if (format == EX_F32_MASK) {
         /* SET returns binary32 zero or one. Store its integer value. */
         shader_instruction(p, F2IRND, I32, result, 1);
         shader_source(p, 0, TEMP, result, XYZW);
         p += 4;
     }
-    image(p, 1, 2*inputs, result, format, XYYY);
+    image(p, 1, 2*inputs, result, out, XYYY);
     u32 instructions = (p - code) / 4 + 1;
     memset(p + 4, 0, (-instructions & 15) * 16);
 
     p = shader_prologue(state);
     u32 lanes_per_thread = half ? 8 : 1;
     for (u32 i = 0; i <= inputs; ++i) {
-        int mask = i == inputs && format == EX_BOOL;
         u32 period = i == inputs ? 0 : repeat[i];
         u32 w = period == 1 ? lanes_per_thread : width, h = period ? 1 : rows;
-        u32 pitch = (mask ? 1 : half ? 2 : 4) * w;
-        const u32 d[] = {0, pitch, h << 16 | w,
-                         (mask ? 0x444041f0 : half ? 0x44404071 : 0x44404032) | (h > 1 ? 0x1000 : 0),
-                         pitch*h, 1, mask ? 0x10da10b0 : half ? 0x10dd10b0 : 0, 0};
-        p = shader_uniform(p, 8*i, d);
-        p = shader_uniform(p, 8*i+4, d+4);
+        p = image_state(p, i, i == inputs ? out : format, w, h);
     }
     for (u32 i = 0; half && i < 3; ++i) {
         u32 m[16] = {0};
@@ -738,29 +851,102 @@ int shader_matmul_f32(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 b
     return count * 16 == SHADER_PRODUCT_BYTES;
 }
 
-u32 shader_reduce_bytes(enum npu_reduction op, u32 cols)
+/* t1 accumulates the sum. TwoSum splits t1+t2 into its rounded sum s
+ * and the error (a-(s-v))+(b-v), where v=s-a. Accumulate errors in t3. */
+static u32 *two_sum(u32 *p)
 {
-    /* Guard and two addressed transfers. The loop adds four control
-     * instructions and either one select or ten compensated sum steps. */
-    u32 fold = op <= REDUCE_MEAN ? 10 + (op == REDUCE_MEAN) : 1;
-    return (5 + (cols > 1 ? 4 + fold : 0))*16;
+    p = vector(p, ADD, 4, 1, 0, 2);
+    p = vector(p, ADD, 5, 4, 0, -1);
+    p = vector(p, ADD, 6, 4, 0, -5);
+    p = vector(p, ADD, 1, 1, 0, -6);
+    p = vector(p, ADD, 2, 2, 0, -5);
+    p = vector(p, ADD, 1, 1, 0, 2);
+    p = vector(p, ADD, 3, 3, 0, 1);
+    return vector(p, MOV, 1, 0, 0, 4);
 }
 
-int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *state)
+enum { ROW_BRANCH = 0x16, ROW_Z = 0xaa, ROW_W = 0xff };
+
+static u32 *advance_word(u32 *p, u32 reg)
 {
-    enum { BRANCH = 0x16, Z = 0xaa, W = 0xff };
+    shader_instruction(p, ADD, I32, reg, 4);
+    shader_source(p, 0, TEMP, reg, ROW_Z);
+    shader_source(p, 2, IMMEDIATE, 4, 0);
+    p[3] |= 2u << 25;
+    return p + 4;
+}
+
+static u32 *row_loop(u32 *p, u32 loop)
+{
+    shader_instruction(p, ROW_BRANCH, I32, UINT32_MAX, 0);
+    p[0] |= 6u << 6; /* current address != end */
+    shader_source(p, 0, TEMP, 0, ROW_Z);
+    shader_source(p, 1, TEMP, 0, ROW_W);
+    p[3] |= loop << 7;
+    return p + 4;
+}
+
+/* One independent row per thread. Rereading logits avoids a temporary
+ * tensor and a device-wide barrier. Only the last pass writes memory. */
+static u32 *softmax_row(u32 *code, u32 *p)
+{
+    p = row_base(p, INPUT);
+    shader_instruction(p, ADD, I32, 0, 8);
+    shader_source(p, 0, TEMP, 0, ROW_Z);
+    shader_source(p, 2, UNIFORM, INPUT, 0x55); /* exclusive end */
+    p += 4;
+    /* Start at -FLT_MAX. All masked scores then have exponential zero. */
+    shader_instruction(p, MOV, F32, 7, 15);
+    scalar(p, 2, 4*SCALE + 1);
+    p += 4;
+    u32 loop = (p-code)/4;
+    p = row_io(p, INPUT, 2);
+    alu(p, EX_MAX, 7, 7, 2, 0);
+    p = row_loop(advance_word(p + 4, 0), loop);
+    for (int output = 0; output < 2; ++output) {
+        if (output) {
+            /* Keep a separate output cursor in t8.yz. Both y lanes are zero. */
+            p = row_base(p, OUTPUT);
+            shader_instruction(p, MOV, I32, 8, 15);
+            shader_source(p, 2, TEMP, 0, XYZW);
+            p += 4;
+        } else {
+            for (unsigned reg = 1; reg <= 3; reg += 2, p += 4) {
+                shader_instruction(p, MOV, F32, reg, 15);
+                shader_source(p, 2, IMMEDIATE, 0, 0);
+            }
+        }
+        p = row_base(p, INPUT);
+        loop = (p-code)/4;
+        p = row_io(p, INPUT, 2);
+        p = vector(p, ADD, 2, 2, 0, -7);
+        p = math_alu(p, EX_EXP, 2, 2, 0, 4*SCALE) + 4;
+        if (output) {
+            p = math_alu(p, EX_DIV, 2, 2, 1, 0) + 4;
+            p = word_io(p, OUTPUT, 2, 1, 8, 0xa5);
+            p = advance_word(p, 8);
+        } else {
+            p = two_sum(p);
+        }
+        p = row_loop(advance_word(p, 0), loop);
+        if (!output) {
+            p = vector(p, ADD, 1, 1, 0, 3);
+            /* A nonempty finite row has at least one exp(0). */
+            vector(p, SELECT | 2 << 6, 1, 1, 0, 1);
+            scalar(p, 1, 4*SCALE + 2);
+            p += 4;
+        }
+    }
+    return p;
+}
+
+static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols)
+{
     int sum = op <= REDUCE_MEAN;
-    u32 bytes = shader_reduce_bytes(op, cols);
-    memset(code, 0, (bytes + 255) & ~255u);
-    /* Skip the unused threads in the last group before forming an address. */
-    shader_instruction(code, BRANCH, I32, UINT32_MAX, 0);
-    code[0] |= 3u << 6; /* >= rows */
-    shader_source(code, 0, TEMP, 0, 0);
-    shader_source(code, 1, UNIFORM, INPUT+1, 0x55);
-    u32 *p = row_io(row_base(code + 4, INPUT), INPUT, 1);
+    p = row_io(row_base(p, INPUT), INPUT, 1);
     if (cols > 1) {
         shader_instruction(p, ADD, I32, 0, 8);
-        shader_source(p, 0, TEMP, 0, Z);
+        shader_source(p, 0, TEMP, 0, ROW_Z);
         shader_source(p, 2, UNIFORM, SCALE, 0);
         p += 4;
         if (sum) {
@@ -769,32 +955,14 @@ int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *sta
             p += 4;
         }
         u32 loop = (p - code) / 4;
-        shader_instruction(p, ADD, I32, 0, 4);
-        shader_source(p, 0, TEMP, 0, Z);
-        shader_source(p, 2, IMMEDIATE, 4, 0);
-        p[3] |= 2u << 25;
-        p = row_io(p + 4, INPUT, 2);
+        p = row_io(advance_word(p, 0), INPUT, 2);
         if (sum) {
-            /* TwoSum splits a+b into the rounded sum s and the error
-             * (a-(s-v))+(b-v), where v=s-a. Accumulate the errors in t3. */
-            p = vector(p, ADD, 4, 1, 0, 2);
-            p = vector(p, ADD, 5, 4, 0, -1);
-            p = vector(p, ADD, 6, 4, 0, -5);
-            p = vector(p, ADD, 1, 1, 0, -6);
-            p = vector(p, ADD, 2, 2, 0, -5);
-            p = vector(p, ADD, 1, 1, 0, 2);
-            p = vector(p, ADD, 3, 3, 0, 1);
-            p = vector(p, MOV, 1, 0, 0, 4);
+            p = two_sum(p);
         } else {
             alu(p, op == REDUCE_MAX ? EX_MAX : EX_MIN, 1, 1, 2, 0);
             p += 4;
         }
-        shader_instruction(p, BRANCH, I32, UINT32_MAX, 0);
-        p[0] |= 6u << 6; /* current address != last address */
-        shader_source(p, 0, TEMP, 0, Z);
-        shader_source(p, 1, TEMP, 0, W);
-        p[3] |= loop << 7;
-        p += 4;
+        p = row_loop(p, loop);
         if (sum) p = vector(p, ADD, 1, 1, 0, 3);
         if (op == REDUCE_MEAN) {
             shader_instruction(p, MUL, F32, 1, 15);
@@ -803,20 +971,43 @@ int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *sta
             p += 4;
         }
     }
-    p = row_io(row_base(p, OUTPUT), OUTPUT, 1);
+    return row_io(row_base(p, OUTPUT), OUTPUT, 1);
+}
+
+u32 shader_reduce_bytes(enum npu_reduction op, u32 cols)
+{
+    if (op == ROW_SOFTMAX) return 40*16; /* guard, maximum, sum and output */
+    /* Guard and two addressed transfers. The loop adds four control
+     * instructions and either one select or ten compensated sum steps. */
+    u32 fold = op <= REDUCE_MEAN ? 10 + (op == REDUCE_MEAN) : 1;
+    return (5 + (cols > 1 ? 4 + fold : 0))*16;
+}
+
+int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *state)
+{
+    int softmax = op == ROW_SOFTMAX;
+
+    u32 bytes = shader_reduce_bytes(op, cols);
+    memset(code, 0, (bytes + 255) & ~255u);
+    /* Skip the unused threads in the last group before forming an address. */
+    shader_instruction(code, ROW_BRANCH, I32, UINT32_MAX, 0);
+    code[0] |= 3u << 6; /* >= rows */
+    shader_source(code, 0, TEMP, 0, 0);
+    shader_source(code, 1, UNIFORM, INPUT+1, 0x55);
+    u32 *p = softmax ? softmax_row(code, code + 4) : reduce_row(code, code + 4, op, cols);
     u32 count = (p - code) / 4;
     code[3] |= count << 7;
     p = shader_prologue(state);
     for (u32 port = INPUT; port <= OUTPUT; port += 2) {
-        u32 stride = port == INPUT ? cols*4 : 4;
+        u32 stride = port == INPUT || softmax ? cols*4 : 4;
         p = shader_uniform(p, port*4, (u32[]){0,stride,0x10001,0x44405032});
         p = shader_uniform(p, port*4+4, (u32[]){stride,rows,0,0});
     }
     float gain = 1.f / cols;
     u32 params[] = {4*(cols-1),0,0,0};
     memcpy(params + 1, &gain, 4);
-    p = shader_uniform(p, SCALE*4, params);
-    shader_dispatch_group(shader_setup(p), count, sum ? 7 : 3, 1, 1, 1, (rows+3)/4, 1, 1);
+    p = shader_uniform(p, SCALE*4, softmax ? (u32[]){LOG2_E,0xff7fffff,0x3f800000,0} : params);
+    shader_dispatch_group(shader_setup(p), count, softmax ? 9 : op <= REDUCE_MEAN ? 7 : 3, 1, 1, 1, (rows+3)/4, 1, 1);
     return count*16 == bytes;
 }
 
@@ -826,18 +1017,19 @@ int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *sta
 unsigned shader_decode_expression(unsigned format, unsigned inputs, const uint8_t *program, size_t bytes,
                                   struct shader_node nodes[256], unsigned *scalars)
 {
-    int half = format == EX_F16;
-    unsigned fixed = inputs + 1 + (format == EX_BOOL);
-    if ((format > EX_F16 && format != EX_BOOL) || inputs > 8 || bytes < 16*fixed) return 0;
+    int half = format == EX_F16, integer = expression_integer(format);
+    unsigned stride = format == EX_BOOL ? 3 : 1 + extensions(format);
+    unsigned fixed = inputs * stride + 1 + (format == EX_F32_MASK);
+    if ((format > EX_F16 && format != EX_F32_MASK && !expression_integer(format)) || inputs > 8 || bytes < 16*fixed) return 0;
     uint8_t value[16] = {0};
     *scalars = 0;
     for (unsigned i = 0; i < inputs; ++i) {
         value[FIRST_VALUE+i] = i;
         u32 coords;
-        memcpy(&coords, program + 16*i + 8, sizeof coords);
+        memcpy(&coords, program + 16*stride*i + 8, sizeof coords);
         if ((coords >> 17 & 255) == ZZZZ) *scalars |= 1u << i;
     }
-    program += 16*inputs;
+    program += 16*stride*inputs;
     bytes -= 16*fixed;
     unsigned count = 0;
     while (bytes) {
@@ -849,26 +1041,32 @@ unsigned shader_decode_expression(unsigned format, unsigned inputs, const uint8_
         if (bytes < length) return 0;
         u32 *a = half ? p + (binary ? 8 : 4) : p;
         unsigned kind, cond = a[0] >> 6 & 31;
-        switch (a[0] & 63) {
+        unsigned op = (a[0] & 63) | ((a[2] >> 16 & 1) << 6);
+        switch (op) {
         case MUL: kind = (a[3] & 7) == UNIFORM ? EX_EXP : EX_MUL; break;
         case RCP: kind = EX_RECIPROCAL; break;
         case RSQ: kind = EX_RSQRT; break;
         case SQRT: kind = EX_SQRT; break;
         case LOG2: kind = EX_LOG; break;
-        case DIV & 63: kind = EX_DIV; break;
-        case ADD: kind = a[3] >> 22 & 1 ? EX_SUB : EX_ADD; break;
+        case DIV: kind = EX_DIV; break;
+        case ADD:
+            kind = (a[2] >> 3 & 7) == IMMEDIATE ? EX_NEG : a[3] >> 22 & 1 ? EX_SUB : EX_ADD;
+            break;
         case SELECT:
             if (cond == 11) kind = EX_WHERE;
             else kind = (a[3] & 7) == IMMEDIATE ? EX_RELU : cond == 1 ? EX_MIN : EX_MAX;
             break;
-        case SET:
+        case CMP: case SET:
             if (cond < 1 || cond > 6) return 0;
             kind = (a[3] & 7) == IMMEDIATE ? EX_SIGN : EX_GT + cond - 1;
             break;
         case CEIL: kind = EX_CEIL; break;
         case FLOOR: kind = EX_FLOOR; break;
         case MOV: kind = a[3] >> 22 & 1 ? EX_NEG : EX_ABS; break;
-        default: return 0;
+        default:
+            if (!integer || !op) return 0;
+            for (kind = 0; kind < EX_COUNT && integer_code[kind] != op; ++kind) {}
+            if (kind == EX_COUNT) return 0;
         }
         unsigned x = value[p[1] >> 12 & 15], y, z;
         if (half) {
@@ -877,14 +1075,17 @@ unsigned shader_decode_expression(unsigned format, unsigned inputs, const uint8_
             z = x;
         } else {
             unsigned b = value[p[2] >> 7 & 15], c = value[p[3] >> 4 & 15];
-            length = 16*f32_length(kind);
+            length = 16*(integer ? integer_length(format, kind) : f32_length(kind));
+            if (length < bytes) length += 16*extensions(format);
             if (bytes < length) return 0;
             /* The first instruction identifies the sources. DIV uses
              * slots 1 and 2. A unary instruction uses slot 2, except
-             * Sign and Exp which start with a comparison or a multiply. */
+             * Relu, floating Sign and Exp, which start in slot 0. */
             if (kind == EX_DIV) x = b;
-            else if (!expression_has_b(kind) && kind != EX_RELU && kind != EX_SIGN && kind != EX_EXP) x = c;
-            y = kind <= EX_SUB || kind == EX_DIV ? c : expression_has_b(kind) ? b : x;
+            else if (!expression_has_b(kind) && kind != EX_RELU && (integer || kind != EX_SIGN) && kind != EX_EXP)
+                x = c;
+            int slot2 = kind <= EX_SUB || kind == EX_DIV || (kind >= EX_AND && kind <= EX_SHR);
+            y = slot2 ? c : expression_has_b(kind) ? b : x;
             z = kind == EX_WHERE ? c : x;
         }
         nodes[count] = (struct shader_node){kind,x,y,z};

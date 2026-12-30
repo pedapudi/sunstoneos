@@ -83,8 +83,9 @@ def window(n, a, values, emit, vector, lit, reduce, g):
     maximum = n.op_type == 'MaxPool'
     if pad and len(n.input) > 2 and n.input[2]:
         fill = values[n.input[2]]
-        if not fill.HasField('shape') or fill.shape.dim:
-            raise ValueError('Pad fill must be scalar')
+        # ONNX function bodies can encode a scalar as a one-element vector.
+        if not fill.HasField('shape') or [d.dim_value for d in fill.shape.dim] not in ([], [1]):
+            raise ValueError('Pad fill must be a single value')
     if any(n.output[1:]):
         raise ValueError('MaxPool indices are unsupported')
     if not pad and (len(src) < 3 or len(src) != len(dst) or src[0] != dst[0]):
