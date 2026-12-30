@@ -386,6 +386,15 @@ graph.write_bytes(run('compile', 'dot-i8', 5, 1, 1, 3, 3, 1, 0, 1, -3, data=tabl
 pixels = struct.pack('<5b', -9, -1, 1, 5, 17) * 3
 expected = [-5, -3, -2, -1, 2, -6, -4, -2, -1, 2, -12, -4, -2, 2, 14]
 assert run('emulate', graph, data=pixels) == struct.pack('<15b', *expected)
+assert run('emulate-binary', 20000, graph, data=pixels) == struct.pack('<15b', *expected)
+
+# A signed layer without positive shifts can use its precomputed half
+# divisors. Include an unshifted filter and the largest right shift.
+table = b''.join(dot_row(b'\1', 2**30, s, 3) for s in (0, -1, -2, -31))
+graph.write_bytes(run('compile', 'dot-i8', 5, 1, 1, 4, 1, 1, 0, 1, 0, data=table))
+for cmd in [('emulate',), ('emulate-binary', 20000)]:
+    assert run(*cmd, graph, data=pixels[:5]) == struct.pack(
+        '<20b', -3, 1, 2, 4, 10, -2, 1, 1, 2, 5, -1, 0, 1, 1, 3, 0, 0, 0, 0, 0)
 
 # Three signed rows in four-byte slots. Right and bottom padding use
 # the input zero point even in a partial four-point store.

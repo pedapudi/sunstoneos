@@ -60,7 +60,9 @@ bind it to false. TopK preserves index order on ties. Scatter
 reductions retain all updates to a repeated index. The [spectral
 lowering](spectral.py) factors DFT and STFT into matrix products and
 chooses a chirp convolution when it needs fewer multiply-adds. A live DFT
-axis can select among transforms with the same output shape. TensorScatter
+axis can select among transforms with the same output shape. For
+`MelWeightMatrix`, supply the five filter parameters as constants or
+with `--bind`. The compiler computes the triangular filters once. TensorScatter
 supports circular updates with signed 64-bit positions. RoiAlign needs
 a fixed positive sampling ratio. DequantizePacked decodes Q4_0, Q4_1,
 Q5_0, Q5_1, Q8_0, Q8_1, IQ4_NL and MXFP4. For statically empty inputs,
@@ -74,7 +76,7 @@ readers never distinguish. The port's `onnx_shape` preserves the original shape.
 Fusion keeps public and shared values alive.
 Binary64 add, subtract, multiply, divide and remainder use integer arithmetic on the
 NPU, with round-to-nearest-even and gradual underflow. Arithmetic produces
-a quiet NaN on invalid operations. Exp, Expm1, Log and Log1p use these
+a quiet NaN on invalid operations. Exp, Expm1, Log, Log1p and Erf use these
 operations for range reduction and polynomial approximation. They require many
 more dispatches than FP32. Use `emulate(..., steps=N)` to check a sequence
 against its actual shader and transfer instructions.
@@ -147,9 +149,10 @@ coordinates of one match. The count can vary between submissions.
 Terminal ONNX `Unique` shares one length across values, first positions
 and counts. Leave that dimension symbolic. Inverse indices keep the
 original length. LiteRT `UNIQUE` preserves first occurrence order.
-LiteRT `NON_MAX_SUPPRESSION_V5` takes a constant limit and sigma. It
-returns zero-padded indices and scores plus a scalar valid count.
-Positive sigma decays scores between selections.
+LiteRT `NON_MAX_SUPPRESSION_V4` and `NON_MAX_SUPPRESSION_V5` take a
+constant limit and return zero-padded indices and a scalar valid count.
+V5 also returns scores and takes a constant sigma. Positive sigma
+decays scores between selections.
 
 Terminal `NonMaxSuppression` uses the same interface for its selected
 `[batch, class, box]` rows. Keep the maximum boxes per class constant

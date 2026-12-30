@@ -890,7 +890,7 @@ _COMPOSITES = _INDEXING | _TAPERS | _WINDOWS | _NORMALIZE | {'GlobalAveragePool'
                           'Resize', 'Upsample', 'GridSample', 'RoiAlign', 'DeformConv', 'AffineGrid', 'Det',
                           'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
                           'Acosh', 'Atanh', 'Asinh', 'Sinh', 'Cosh', 'Expm1', 'Log1p', 'Pow', 'Sigmoid', 'Softplus', 'Tanh', 'Swish',
-                          'Celu', 'Elu', 'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT', 'Clip'}
+                          'Celu', 'Elu', 'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT', 'MelWeightMatrix', 'Clip'}
 
 
 def matrices(dims, attrs):
@@ -2147,10 +2147,15 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
                     value = helper.make_tensor('', values[mask].elem_type, [1], [1])
                     emit('ConstantOfShape', emit('Shape', n.input[0]), value=value, dst=mask)
             continue
-        if op in _TAPERS:
-            from spectral import window
-            g.initializer.append(window(n, constants, version))
-            constants[n.output[0]] = g.initializer[-1]
+        if op in _TAPERS or op == 'MelWeightMatrix':
+            from spectral import mel_weight_matrix, window
+            tensor = (mel_weight_matrix(n, constants, version)
+                      if op == 'MelWeightMatrix' else window(n, constants, version))
+            g.initializer.append(tensor)
+            constants[n.output[0]] = tensor
+            values[n.output[0]] = helper.make_tensor_type_proto(tensor.data_type, tensor.dims).tensor_type
+            if tensor.data_type in (T.FLOAT16, T.BFLOAT16):
+                narrow[n.output[0]] = tensor.data_type
             continue
         if op == 'MaxPool' and values[n.input[0]].elem_type in (T.UINT8, T.INT8) and n.output[0] not in byte:
             from windows import byte_pool

@@ -1300,11 +1300,10 @@ static int dot_bytes(struct run *r, uint32_t kernel)
         const int8_t *row = (const int8_t *)table.data + pitch*filter;
         const int8_t *x = (const int8_t *)r->input;
         if (groups != 1) x += filter * (kernel ? s.w*s.h : points*k);
-        struct q31_factor f;
-        int32_t bias, wz;
-        memcpy(&f, row + pitch-16, 8);
-        memcpy(&bias, row + pitch-8, 4);
-        memcpy(&wz, row + pitch-4, 4);
+        int32_t trailer[4];
+        memcpy(trailer, row + pitch-16, sizeof trailer);
+        struct q31_factor f = {trailer[0], sign ? -trailer[2] : trailer[1]};
+        int32_t bias = trailer[sign ? 1 : 2], wz = sign ? 0 : trailer[3];
         for (uint32_t i = 0; i < points; ++i) {
             int32_t sum = 0;
             if (kernel) {

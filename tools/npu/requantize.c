@@ -33,9 +33,9 @@ static u32 *vector(u32 *p, u32 op, u32 type, u32 dst, u32 src, u32 group, u32 rh
     return p + 4;
 }
 
-static u32 *scale_q31(u32 *p, u32 group, u32 slot)
+static u32 *scale_q31(u32 *p, u32 group, u32 slot, int right_only)
 {
-    p = vector(p, LSHIFT, S32, 2, 2, group, slot, Y);
+    if (!right_only) p = vector(p, LSHIFT, S32, 2, 2, group, slot, Y);
 
     /* For signed product P = 2^32 H + L with unsigned L, the rounded
      * high product is 2H + (((L >> 30) + 1) >> 1). Ties round up.
@@ -65,24 +65,27 @@ static u32 *scale_q31(u32 *p, u32 group, u32 slot)
     return p;
 }
 
-static u32 *shader_scale_q31(u32 *p, u32 step)
+static u32 *shader_scale_q31(u32 *p, int sign, int right_only)
 {
-    /* t1.yzw = left shift, right shift r, floor(2^r / 2). */
-    shader_instruction(p, ADD, S32, 1, 4);
-    shader_source(p, 0, UNIFORM, step, Z);
-    shader_source(p, 2, TEMP, 1, Y);
+    if (right_only) return scale_q31(p, TEMP, 1, 1);
+    /* Bias is consumed. Form t1.yz = max(s,0), max(-s,0).
+     * Signed rows already carry -s in Z and the rounding offset in W. */
+    shader_instruction(p, ADD, S32, 1, sign ? 2 : 4);
+    shader_source(p, 0, UNIFORM, STEP, Z);
+    shader_source(p, 2, TEMP, 1, sign ? Z : Y);
     p[3] |= 1u << 22;
     shader_instruction(p + 4, CLAMP, S32, 1, 6);
     p[5] |= 1u << 10;
     shader_source(p + 4, 0, TEMP, 1, XYZW);
-    shader_source(p + 4, 1, UNIFORM, step, X);
+    shader_source(p + 4, 1, UNIFORM, STEP, X);
+    if (sign) return scale_q31(p + 8, TEMP, 1, 0);
     shader_instruction(p + 8, LSHIFT, U32, 1, 8);
-    shader_source(p + 8, 0, UNIFORM, step, Y);
+    shader_source(p + 8, 0, UNIFORM, STEP, Y);
     shader_source(p + 8, 2, TEMP, 1, Z);
     shader_instruction(p + 12, RSHIFT, U32, 1, 8);
     shader_source(p + 12, 0, TEMP, 1, W);
     immediate(p + 12, 1);
-    return scale_q31(p + 16, TEMP, 1);
+    return scale_q31(p + 16, TEMP, 1, 0);
 }
 
 static u32 *shader_pack_i8(u32 *p, u32 limit)
@@ -196,7 +199,7 @@ u32 shader_binary_q31(const u32 size[3], const struct npu_affine *q, const struc
     p = load_byte(p, RHS, s->large == 0 ? 2 : 1, sign, channel);
     if (s->large >= 0) {
         p = vector(p, LSHIFT, S32, 1, 1, IMMEDIATE, 19, 0);
-        p = scale_q31(p, UNIFORM, ALIGN);
+        p = scale_q31(p, UNIFORM, ALIGN, 0);
         p = vector(p, ADD, S32, 2, 2, TEMP, 1, XYZW);
     } else {
         for (u32 lane = 0; lane < 4; ++lane, p += 4) {
@@ -206,7 +209,7 @@ u32 shader_binary_q31(const u32 size[3], const struct npu_affine *q, const struc
         }
     }
     plane(p, OUTPUT, 0);
-    p = scale_q31(p + 4, UNIFORM, RESULT);
+    p = scale_q31(p + 4, UNIFORM, RESULT, 0);
     u32 instructions = (store_i8(p) - code) / 4;
     p = shader_prologue(state);
     for (u32 slot = INPUT; slot <= OUTPUT; slot += 2) {
@@ -293,10 +296,10 @@ static u32 *dot_products(u32 *p, u32 dst, u32 weight)
     return p;
 }
 
-static u32 *dot_store(u32 *p, u32 sum)
+static u32 *dot_store(u32 *p, u32 sum, int sign, int right_only)
 {
-    p = vector(p, ADD, S32, 2, sum, TEMP, 1, Z);
-    p = shader_scale_q31(p, STEP);
+    p = vector(p, ADD, S32, 2, sum, TEMP, 1, sign ? Y : Z);
+    p = shader_scale_q31(p, sign, right_only);
     plane(p, OUTPUT, 0);
     return store_i8(p + 4);
 }
@@ -412,7 +415,7 @@ static u32 *dot_params(u32 *p, int sign, int zero, u32 last)
 }
 
 u32 shader_dot_bytes(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
-                     int sign, int wz, int zero, u32 *code, u32 *state)
+                     int sign, int wz, int zero, u32 *code, u32 *state, int right_only)
 {
     u32 padded = (k+15) & ~15u;
     /* t2..t5 hold four points. Alternate weights in t6 and t7 so
@@ -533,7 +536,7 @@ u32 shader_dot_bytes(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
             shader_source(p + 4, 2, TEMP, 4+j, XYZW);
             p += 8;
         }
-        p = dot_store(p, sum+j);
+        p = dot_store(p, sum+j, sign, right_only);
     }
     u32 instructions = (p-code)/4;
 
@@ -566,7 +569,7 @@ static u32 *clamp_lanes(u32 *p, u32 dst, u32 src, u32 limit)
 /* One thread computes four neighboring 3x3 dots. The low three bytes of
  * each word in t2..t5 hold one row. The fourth byte and last word have
  * zero weights, so no filter tap crosses a packed word boundary. */
-u32 shader_dw3(struct npu_dw_i8 s, int input_zero, int output_zero, u32 *code, u32 *state)
+u32 shader_dw3(struct npu_dw_i8 s, int input_zero, int output_zero, u32 *code, u32 *state, int right_only)
 {
     enum { RIGHT = 7, LEFT, COL, ADDR, RAW };
     memset(code, 0, DW3_PROGRAM_BYTES);
@@ -670,7 +673,7 @@ u32 shader_dw3(struct npu_dw_i8 s, int input_zero, int output_zero, u32 *code, u
         if (step == 2) p = vector(p, RSHIFT, U32, 3+i, 2+i, IMMEDIATE, 8, 0);
     }
     p = dot_products(p, RIGHT, 6);
-    p = dot_store(p, RIGHT);
+    p = dot_store(p, RIGHT, 1, right_only);
     u32 instructions = (p-code)/4;
     code[3] |= instructions << 7;
     p = dot_image(shader_prologue(state), INPUT, s.w, s.h, s.c);
@@ -699,7 +702,7 @@ static void dw5_load(u32 *p, u32 dst, u32 addr, u32 coords, u32 bytes)
  * per tap row shared by all four lanes via per-lane DP16 control maps.
  * Stride 2 splits the four lanes into two 7-byte pairs at x and
  * clamp(x+4, 0, w-1), duplicating the two control maps across the pairs. */
-u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state)
+u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state, int right_only)
 {
     enum { DW5_STRIDE = 24, DW5_LANES = 25 };
     u32 prod = s.stride == 1 ? 3 : 4, weight = prod + 1, addr = prod + 2, acc = prod + 3;
@@ -782,7 +785,7 @@ u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state)
     shader_instruction(p, MOV, S32, 1, 4);
     immediate(p, 48);
     dot_load(p + 4, 1, 4, 16);
-    p = dot_store(p + 8, acc);
+    p = dot_store(p + 8, acc, 1, right_only);
 
     u32 instructions = (p - code) / 4;
     if (instructions > DW5_PROGRAM_BYTES / 16) return 0;

@@ -269,7 +269,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     int dw5 = n == 13 && !strcmp(a[0], "depthwise5-i8");
     int spatial = dw5 || (n == 13 && !strcmp(a[0], "depthwise-i8"));
     if (spatial || (n == 10 && (!strcmp(a[0], "dot-i8") || !strcmp(a[0], "dot-u8")))) {
-        int sign = a[0][4] == 'i';
+        int sign = spatial || a[0][4] == 'i';
         unsigned k = spatial ? (dw5 ? 40 : 12) : number(a[3]);
         unsigned channels = number(a[spatial ? 3 : 4]), pitch = dot_pitch(k);
         if (!pitch || !channels || channels > UINT16_MAX) return 0;
@@ -277,6 +277,18 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         void *table = malloc(bytes);
         size_t size = 0;
         if (table && exact(stdin, table, bytes)) {
+            /* For signed filters the weight zero point is always zero.
+             * Use its word to prepare rounding once per filter. */
+            if (sign) {
+                for (unsigned i = 0; i < channels; ++i) {
+                    int32_t *p = (int32_t *)((uint8_t *)table + (size_t)(i+1)*pitch - 16);
+                    if (p[3] || p[1] < -31 || p[1] > 30) { free(table); return 0; }
+                    int right = -p[1];
+                    p[1] = p[2];
+                    p[2] = right;
+                    p[3] = right > 0 ? 1u << (right-1) : 0;
+                }
+            }
             if (bytes + NPU_SMALL_BYTES > out->bytes) {
                 out->bytes = bytes + NPU_SMALL_BYTES;
                 out->words = malloc(out->bytes);

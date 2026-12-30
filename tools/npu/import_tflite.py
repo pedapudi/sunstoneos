@@ -690,7 +690,8 @@ FLOAT_OPS = {
     OP.SELECT: ('Where', tf.SelectOptions, 3), OP.SELECT_V2: ('Where', tf.SelectV2Options, 3),
     OP.WHERE: ('NonZero', tf.WhereOptions, 1),
     OP.UNIQUE: ('Unique', tf.UniqueOptions, 1),
-    OP.NON_MAX_SUPPRESSION_V5: ('NMS', tf.NonMaxSuppressionV5Options, 6),
+    OP.NON_MAX_SUPPRESSION_V4: ('NMS4', tf.NonMaxSuppressionV4Options, 5),
+    OP.NON_MAX_SUPPRESSION_V5: ('NMS5', tf.NonMaxSuppressionV5Options, 6),
     **{k: (name, tf.ReducerOptions, 2) for k, name in REDUCE.items()},
     OP.REDUCE_ANY: ('ReduceMax', tf.ReducerOptions, 2),
     OP.ADD_N: ('Add', tf.AddNOptions, None),
@@ -842,7 +843,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
             raise ValueError(f'unsupported typed builtin or version at operator {i}')
         aliases = aliases or {}
         typ, cls, count = FLOAT_OPS[kind]
-        nout = {'TopK': 2, 'Unique': 2, 'NMS': 3}.get(typ, 1)
+        nout = {'TopK': 2, 'Unique': 2, 'NMS4': 2, 'NMS5': 3}.get(typ, 1)
         if (not op.InputsLength() or not op.OutputsLength() or count and op.InputsLength() != count
                 or typ != 'Split' and op.OutputsLength() != nout):
             raise ValueError(f'invalid operands at operator {i}')
@@ -1327,17 +1328,25 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
             dynamic.add(j)
             nodes.append(helper.make_node('NonZero', [x], [y + '_nz']))
             typ, xs, attrs = 'Transpose', [y + '_nz'], dict(perm=[1, 0])
-        elif kind == OP.NON_MAX_SUPPRESSION_V5:
+        elif kind in (OP.NON_MAX_SUPPRESSION_V4, OP.NON_MAX_SUPPRESSION_V5):
             from nms import lite_nms
+            v5 = kind == OP.NON_MAX_SUPPRESSION_V5
             f, i32 = tf.TensorType.FLOAT32, tf.TensorType.INT32
+            types = [f, f, i32, f, f, f, i32, f, i32] if v5 else [f, f, i32, f, f, i32, i32]
             if (aliases or len(before) != 2 or before[1] != 4 or shape(g.Tensors(args[1])) != before[:1]
                     or any(shape(g.Tensors(k)) for k in args[2:])
-                    or [g.Tensors(k).Type() for k in (*args, *results)] != [f, f, i32, f, f, f, i32, f, i32]
-                    or xs[2] not in constants or xs[5] not in constants):
+                    or [g.Tensors(k).Type() for k in (*args, *results)] != types
+                    or xs[2] not in constants or (v5 and xs[5] not in constants)):
                 raise ValueError('expected float boxes and scores with constant NMS limit and sigma')
-            limit, sigma = int(constants[xs[2]]), float(constants[xs[5]])
-            if (limit <= 0 or limit * 4 >= 2**32 or not np.isfinite(sigma) or sigma < 0 or
-                    [shape(g.Tensors(k)) for k in results] != [(limit,), (limit,), ()]):
+            if any(g.Tensors(k).ShapeSignatureLength()
+                   and tuple(map(int, g.Tensors(k).ShapeSignatureAsNumpy())) != shape(g.Tensors(k))
+                   for k in results):
+                raise ValueError('NMS outputs must have fixed padded shapes')
+            limit = int(constants[xs[2]])
+            sigma = float(constants[xs[5]]) if v5 else 0.0
+            shapes = [(limit,), (limit,), ()] if v5 else [(limit,), ()]
+            if (limit <= 0 or limit * 4 >= 2**32 or not np.isfinite(sigma) or sigma < 0
+                    or [shape(g.Tensors(k)) for k in results] != shapes):
                 raise ValueError('invalid NMS output shapes or sigma')
             lite_nms(nodes, store, [*xs[:2], *xs[3:5]], ys, before[0], limit, sigma)
             return

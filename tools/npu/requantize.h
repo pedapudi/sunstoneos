@@ -50,8 +50,9 @@ uint32_t shader_average(uint32_t area, uint32_t channels, int sign, uint32_t *co
 
 /* Four spatial windows and one shared Q31 store. */
 enum { DW3_PROGRAM_BYTES = 128*16, DW5_PROGRAM_BYTES = 80*16 };
-uint32_t shader_dw3(struct npu_dw_i8, int input_zero, int output_zero, uint32_t *code, uint32_t *state);
-uint32_t shader_dw5(struct npu_dw_i8, int output_zero, uint32_t *code, uint32_t *state);
+uint32_t shader_dw3(struct npu_dw_i8, int input_zero, int output_zero, uint32_t *code, uint32_t *state,
+                    int right_only);
+uint32_t shader_dw5(struct npu_dw_i8, int output_zero, uint32_t *code, uint32_t *state, int right_only);
 uint32_t shader_dot_bytes(uint32_t points, uint32_t rows, uint32_t k, uint32_t outputs, uint32_t groups,
-                          int sign, int wz, int zero, uint32_t *code, uint32_t *state);
+                          int sign, int wz, int zero, uint32_t *code, uint32_t *state, int right_only);
 #endif

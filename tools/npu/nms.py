@@ -270,7 +270,7 @@ def _lower_one(graph, idx):
 
 
 def lite_nms(nodes, store, xs, ys, boxes, limit, sigma):
-    """Lower LiteRT NON_MAX_SUPPRESSION_V5 (hard or Gaussian Soft-NMS) to padded static ops."""
+    """Lower padded LiteRT NMS. V5 also returns the selected scores."""
     import numpy as np
 
     scale_val = np.float32(-0.5 / sigma) if sigma > 0 else None
@@ -278,7 +278,7 @@ def lite_nms(nodes, store, xs, ys, boxes, limit, sigma):
         raise ValueError('Soft-NMS sigma underflows float32 scale')
 
     boxes_name, scores_name, iou_thresh, score_thresh = xs
-    indices_name, scores_out_name, valid_name = ys
+    indices_name, *scores_out, valid_name = ys
     steps = min(boxes, limit)
     _check_unroll(steps)
 
@@ -329,9 +329,10 @@ def lite_nms(nodes, store, xs, ys, boxes, limit, sigma):
         has_active = emit('Greater', best_score, score_thresh)
 
         idx_dst = indices_name if direct_out else None
-        score_dst = scores_out_name if direct_out else None
         sel_indices.append(emit('Where', has_active, emit('Cast', best, to=T.INT32), zero_i32, dst=idx_dst))
-        sel_scores.append(emit('Where', has_active, best_score, zero_f, dst=score_dst))
+        if scores_out:
+            sel_scores.append(emit('Where', has_active, best_score, zero_f,
+                                   dst=scores_out[0] if direct_out else None))
         sel_valid.append(emit('Cast', has_active, to=T.INT32))
 
         if step + 1 == steps:
@@ -362,9 +363,11 @@ def lite_nms(nodes, store, xs, ys, boxes, limit, sigma):
         if steps < limit:
             pad = literal((limit - steps,))
             sel_indices.append(emit('Expand', zero_i32, pad))
-            sel_scores.append(emit('Expand', zero_f, pad))
+            if scores_out:
+                sel_scores.append(emit('Expand', zero_f, pad))
         emit('Concat', *sel_indices, axis=0, dst=indices_name)
-        emit('Concat', *sel_scores, axis=0, dst=scores_out_name)
+        if scores_out:
+            emit('Concat', *sel_scores, axis=0, dst=scores_out[0])
 
     if steps == 1:
         emit('Squeeze', sel_valid[0], literal((0,)), dst=valid_name)

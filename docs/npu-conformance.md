@@ -102,7 +102,7 @@ NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
 for floats. Refreshing the affected cases raised matches from 1,173 to
-1,463. The compiler rejected 106 cases. For variable outputs compare
+1,473. The compiler rejected 96 cases. For variable outputs compare
 the returned shape and values, allowing spare capacity in the device
 buffer. All 11 NonMaxSuppression cases matched through both emulators.
 All eleven LogCumSumExp cases passed, including NaN prefixes. Four BF16
@@ -115,6 +115,9 @@ These counts do not measure parity with the SDK.
 On 479 binary64 inputs per function, shader replay differed from NumPy
 by at most one ULP for Exp, Log and Log1p and two for Expm1. These are
 observations on the sample. Each required 1,334 to 1,657 dispatch graphs.
+Binary64 Erf matched Python's math.erf within 2.45 × 10⁻¹⁴ absolute error
+on 36 inputs including the split at 2.25, signed zeros and subnormals.
+It required 3,667 graphs. GeGLU passed the ONNX double case.
 Integer scatter means matched exact floor division even at both ends of
 the signed and unsigned 32-bit and 64-bit ranges.
 
@@ -1248,6 +1251,15 @@ The compiler now pads the border once. Four adjacent outputs share each
 row through DP16 byte selectors. Stride one needs five input reads and
 stride two needs ten, down from forty. The pinned simulator and instruction
 emulator matched independent integer arithmetic for both strides.
+
+For the first COCO8 input in filename order, [two runs on 3-1](evidence/npu.jsonl)
+measured the joined graph and then each of its 391 jobs separately.
+In `1798638438648420149-9ad9b5e8`, dot products took 54.65% of separate
+cycles and depthwise filters took 36.57%. All 117 transposes took 1.26%.
+Preparing signed Q31 rounding once per filter cut joined latency from
+502.057 to 472.161 ms (`1798639081164444462-e458512d`). All four passes
+matched 1,805,364 reference bytes and 25 detections. Host emulation of
+the new pack matched all eight images. The latency pair covers one image.
 
 For a fresh build on the same host, cut the model at those two tensors
 (`heads.tflite` SHA-256 prefix `41354834713a8e8c`). Use one thread per

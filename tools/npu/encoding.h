@@ -120,8 +120,9 @@ size_t npu_mean_bytes(struct npu_buffer, const uint32_t size[3], struct npu_affi
 size_t npu_encode_add(struct npu_buffer, unsigned rank, const uint32_t *shape, const struct npu_affine q[3], int sign);
 
 enum image_arithmetic { MUL_FLOAT, MUL_Q31, ADD_Q31 };
-/* Each output filter has k signed bytes, padded at its zero code to a DP16
- * fetch, then four words (Q31 multiplier, shift, corrected bias, signed weight zero). */
+/* Each output filter has k signed bytes padded at its zero code to a DP16
+ * fetch, then four words. Unsigned inputs use (multiplier, shift, bias,
+ * weight zero). Signed inputs use (multiplier, bias, -shift, rounding offset). */
 static inline uint32_t dot_pitch(uint32_t k)
 {
     return k && k <= (UINT16_MAX & ~15u)-16 ? ((k+15) & ~15u) + 16 : 0;

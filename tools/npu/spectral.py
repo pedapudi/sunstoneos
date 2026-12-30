@@ -97,6 +97,45 @@ def window(n, constants, version):
     return numpy_helper.from_array(samples.astype(dtype), n.output[0])
 
 
+def mel_weight_matrix(n, constants, version):
+    """Build the triangular filter bank from fixed ONNX scalar controls."""
+    from tensor_ops import TYPES
+    attrs = {v.name: helper.get_attribute_value(v) for v in n.attribute}
+    code = attrs.get('output_datatype', T.FLOAT)
+    if version < 17 or code not in TYPES or code == T.BOOL:
+        raise ValueError('expected a numeric MelWeightMatrix from opset 17 or later')
+    count, length, rate = (_scalar(n, i, constants) for i in range(3))
+    edges = [constants.get(k) for k in n.input[3:]]
+    if any(t is None or t.dims or t.data_type not in (T.FLOAT16, T.FLOAT, T.DOUBLE, T.BFLOAT16)
+           or t.data_location or t.external_data or t.HasField('segment') for t in edges):
+        raise ValueError('MelWeightMatrix requires fixed scalar frequency edges')
+    low, high = (float(numpy_helper.to_array(t).item()) for t in edges)
+    if min(count, length, rate) < 1 or not 0 <= low < high <= rate / 2:
+        raise ValueError('invalid MelWeightMatrix size, sample rate or frequency range')
+    height = length // 2 + 1
+    dtype = helper.tensor_dtype_to_np_dtype(code)
+    if max(height * count * dtype.itemsize, (count + 2) * 8) > checker.MAXIMUM_PROTOBUF:
+        raise ValueError('MelWeightMatrix exceeds the ONNX inline tensor limit')
+
+    # ONNX spaces count+2 edges in mel units. The multiplicative mel
+    # constant cancels when mapping back to Hz. Floor each edge once.
+    lo, hi = math.log1p(low / 700), math.log1p(high / 700)
+    hz = 700 * np.expm1(lo + np.arange(count + 2) * ((hi - lo) / (count + 2)))
+    bins = ((length + 1) * hz // rate).astype(np.int64)
+    if bins[-2] >= height or bins[-1] > height:
+        raise ValueError('MelWeightMatrix edge outside the spectrum')
+    output = np.zeros((height, count), dtype=dtype)
+    for i in range(count):
+        left, center, right = bins[i:i+3]
+        # Coincident bins still have a unit peak.
+        if center > left:
+            output[left:center, i] = np.arange(center-left) / (center-left)
+        output[center, i] = 1
+        if right > center:
+            output[center+1:right, i] = np.arange(right-center-1, 0, -1) / (right-center)
+    return numpy_helper.from_array(output, n.output[0])
+
+
 def _radices(length):
     # Two radix-two passes use as many real multiply-adds on complex
     # data as one radix-four pass. Merge them to save a transpose.
