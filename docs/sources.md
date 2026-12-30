@@ -122,6 +122,13 @@ detection and image layout checks follow. The digest covers each TFLite file.
 The [pose comparison](npu-conformance.md#pose-estimation) used the public-domain
 [NASA portrait](https://flic.kr/p/r9qvLn) in scikit-image 0.26.0, `astronaut.png`
 (`88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5`).
+The [detector comparison](npu-conformance.md#object-detection) used the eight
+labeled training images in [COCO8](https://docs.ultralytics.com/datasets/detect/coco8/)
+([archive](https://github.com/ultralytics/assets/releases/download/v0.0.0/coco8.zip)
+`54c67fe9ef88313e021ec0e92b73c200167bb0a86633e8df8658d832cca828c9`).
+The archive includes GPL-3.0 terms. Image licenses vary by photographer.
+The images and annotations stay outside the repository.
+
 The [document comparison](npu-conformance.md#document-layout) used the local
 [PyMuPDF 2.3](https://pypi.org/project/PyMuPDF/2.3/) model
 `layout/resources/onnx/table_grid_model_v4.onnx`

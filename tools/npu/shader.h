@@ -94,7 +94,7 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
                       const uint32_t *repeat, uint32_t width, uint32_t rows, uint32_t *code, uint32_t *state);
 
 enum { SP_CONV, SP_FILTER, SP_FILTER_BIAS, SP_MAX, SP_AVG, SP_AVG_PAD };
-struct npu_dw3 {
+struct npu_dw_i8 {
     uint32_t w, h, c, ow, oh, stride, left, top;
 };
 struct npu_spatial {

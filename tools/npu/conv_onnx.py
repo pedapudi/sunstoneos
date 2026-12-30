@@ -96,9 +96,10 @@ def lower_windows(graph):
     if min(oh, ow) <= 0:
         raise ValueError('empty convolution window')
     scale, zero = scalar_affine(params[node.input[1]], params[node.input[2]], x.elem_type)
-    # One four-byte load per row and point, even at a padded edge.
-    if (exact and x.elem_type == TensorProto.INT8 and groups == c == out and kh == kw == 3
-            and dx == dy == 1 and sx == sy <= 2 and max(pads) <= 1 and w >= 4 and max(w, h, c) <= 65535):
+    # Each direct load reads four adjacent bytes, even for a padded edge.
+    if (exact and x.elem_type == TensorProto.INT8 and groups == c == out
+            and kh == kw and kh in (3, 5) and dx == dy == 1 and sx == sy <= 2
+            and max(pads) <= kh // 2 and w >= 4 and max(w, h, c) <= 65535):
         return []
     commands = []
     if kh != 1 or kw != 1 or sx != 1 or sy != 1 or any(pads):
@@ -374,12 +375,15 @@ def _dot(weights, bias, affine, scales, groups, spatial, image, stride, pads):
     corrected = bias + (offset-xz)*(w.sum(axis=1, dtype=np.int64) - taps*wz)
     if (corrected < -2**31).any() or (corrected >= 2**31).any():
         raise ValueError('corrected Conv bias exceeds int32')
-    padded = (taps + 15) & ~15
+    side = weights.shape[2] if signed and weights.shape[1] == 1 else 0
+    padded = 48 if side == 5 else (taps + 15) & ~15
     table = np.full((outputs, padded + 16), wz-offset, dtype='i1')
-    if signed and weights.shape[2:] == (3, 3):
-        # Each word in a DP16 holds three horizontal taps and a spare byte.
-        table[:, :16].reshape(outputs, 4, 4)[:, :3, :3] = weights[:, 0]
-        args = ['depthwise-i8', *image[::-1], outputs, *spatial[::-1], stride, pads[1], pads[0]]
+    if side in (3, 5):
+        # A DP16 holds four 3-tap rows or two 5-tap rows.
+        width = 4 if side == 3 else 8
+        table[:, :padded].reshape(outputs, -1, width)[:, :side, :side] = weights[:, 0]
+        command = 'depthwise-i8' if side == 3 else 'depthwise5-i8'
+        args = [command, *image[::-1], outputs, *spatial[::-1], stride, pads[1], pads[0]]
     else:
         table[:, :taps] = w if signed else (w ^ 128).view('i1')
         args = ['dot-i8' if signed else 'dot-u8', *spatial[::-1], taps, outputs, groups]
@@ -489,9 +493,10 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, pac
         groups = attrs['group']
         if exact:
             pointwise = groups in (1, outputs) and not channels % groups and (k, pads, stride) == (1, [0]*4, 1)
-            direct = dtype == TensorProto.INT8 and k == 3 and groups == channels == outputs and width >= 4
+            direct = (dtype == TensorProto.INT8 and groups == channels == outputs
+                      and k in (3, 5) and width >= 4)
             if not pointwise and not direct:
-                raise ValueError('expected packed Q31 groups or a direct depthwise 3x3')
+                raise ValueError('expected packed Q31 groups or a direct depthwise 3x3 or 5x5')
         elif groups != 1 and (groups != channels or outputs != channels or count != 1):
             raise ValueError('expected a single depthwise Conv with one filter per channel')
         if (attrs.pop('kernel_shape', [k]*2) != [k]*2

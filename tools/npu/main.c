@@ -266,10 +266,12 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     if (reference) return 0;
     if ((n == 4 || n == 5) && !strcmp(a[0], "glu"))
         return npu_glu(b, number(a[1]), number(a[2]), n == 5 ? number(a[3]) : 13, number(a[n-1]));
-    int dw3 = n == 13 && !strcmp(a[0], "depthwise-i8");
-    if (dw3 || (n == 10 && (!strcmp(a[0], "dot-i8") || !strcmp(a[0], "dot-u8")))) {
+    int dw5 = n == 13 && !strcmp(a[0], "depthwise5-i8");
+    int spatial = dw5 || (n == 13 && !strcmp(a[0], "depthwise-i8"));
+    if (spatial || (n == 10 && (!strcmp(a[0], "dot-i8") || !strcmp(a[0], "dot-u8")))) {
         int sign = a[0][4] == 'i';
-        unsigned k = dw3 ? 12 : number(a[3]), channels = number(a[dw3 ? 3 : 4]), pitch = dot_pitch(k);
+        unsigned k = spatial ? (dw5 ? 40 : 12) : number(a[3]);
+        unsigned channels = number(a[spatial ? 3 : 4]), pitch = dot_pitch(k);
         if (!pitch || !channels || channels > UINT16_MAX) return 0;
         size_t bytes = pitch * channels;
         void *table = malloc(bytes);
@@ -279,10 +281,10 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
                 out->bytes = bytes + NPU_SMALL_BYTES;
                 out->words = malloc(out->bytes);
             }
-            if (dw3 && out->words) {
-                struct npu_dw3 s = {number(a[1]), number(a[2]), channels, number(a[4]), number(a[5]),
+            if (spatial && out->words) {
+                struct npu_dw_i8 s = {number(a[1]), number(a[2]), channels, number(a[4]), number(a[5]),
                                     number(a[6]), number(a[7]), number(a[8])};
-                size = npu_dw3(*out, s, affine(a+9, 1), affine(a+11, 1), table);
+                size = npu_dw_i8(*out, s, affine(a+9, 1), affine(a+11, 1), table, dw5 ? 5 : 3);
             } else if (out->words)
                 size = npu_dot_bytes(*out, number(a[1]), number(a[2]), k, channels, number(a[5]),
                                      sign, affine(a+6, sign), affine(a+8, sign), table);
@@ -1436,7 +1438,7 @@ int main(int argc, char **argv)
               "npucc compile convert|relu DIMS... IN_FORMAT OUT_FORMAT\n"
               "npucc compile convert DIMS... u8|i8 SCALE ZERO qF (or qF u8|i8 SCALE ZERO)\n"
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"
-              "npucc compile depthwise-i8 W H C OW OH STRIDE LEFT TOP XS XZ YS YZ\n"
+              "npucc compile depthwise-i8|depthwise5-i8 W H C OW OH STRIDE LEFT TOP XS XZ YS YZ\n"
               "npucc compile dot-i8|dot-u8 W H K OUT GROUPS XS XZ YS YZ\n"
               "npucc compile mul-{u8|i8}[-q31] W H C AS AZ BS BZ YS YZ [channel]\n"
               "npucc compile add-{u8|i8}[-q31] W H C AS AZ BS BZ YS YZ\n"

@@ -1174,6 +1174,21 @@ and scores, with corner errors below 0.000001. On the photo, native and
 TFLite chose class 16 at 0.73828125. A separate SDK compilation changed
 the quantization and scored it at 0.7421875.
 
+With the default two-stage INT8 rounding, [3-1](evidence/npu.jsonl)
+(`1798633335744471400-31379fe8`) matched LiteRT `BUILTIN_REF` on all
+14,442,912 bytes from tensors 596 and 593 across [COCO8](sources.md#image-classifier-references).
+The decoder matched all 200 classes and scores, with corner errors below
+0.000001. Resize RGB directly to 320×320 with Pillow bilinear interpolation.
+The separately compiled SDK simulator output differed in 371,156 of 614,592
+box codes and 149,724 of 13,828,320 score codes on the same inputs.
+
+Using the same LiteRT decoder, take scores ≥ 0.5 in descending order.
+Match each box to the unused same-class label with highest intersection
+over union, requiring at least 0.5. LiteRT and native each returned 11
+matches out of 30 labels. The SDK returned 12, including one more on
+image 9. None had false positives at this threshold. Eight training images
+cannot establish general accuracy or a performance advantage.
+
 ## Encoder layout
 
 A 1×1 projection has no spatial dependencies. Viewing a channel of 128

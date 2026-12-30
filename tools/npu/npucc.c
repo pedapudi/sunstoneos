@@ -2885,30 +2885,40 @@ static int valid_dot_rows(const void *table, u32 outputs, u32 k, u32 pitch, int 
     return 1;
 }
 
-/* There can be zero or one trailing pad cell. The last window must
- * fit with it and the next window must not fit without it. */
-static int dw3_axis(u32 n, u32 count, u32 stride, u32 pad)
+/* There can be at most k/2 trailing pad cells. The last window must
+ * fit with them and the next window must not fit without them. */
+static int dw_axis(u32 n, u32 count, u32 stride, u32 pad, u32 k)
 {
-    return n && n <= UINT16_MAX && count && count <= UINT16_MAX && pad <= 1 &&
-           (count-1)*stride+3 <= n+pad+1 && count*stride+3 > n+pad;
+    u32 half = k / 2;
+    return n && n <= UINT16_MAX && count && count <= UINT16_MAX && pad <= half &&
+           (count-1)*stride + k <= n + pad + half && count*stride + k > n + pad;
 }
 
-size_t npu_dw3(struct npu_buffer out, struct npu_dw3 s, struct npu_affine x, struct npu_affine y,
-               const void *table)
+size_t npu_dw_i8(struct npu_buffer out, struct npu_dw_i8 s, struct npu_affine x, struct npu_affine y,
+                     const void *table, u32 k)
 {
+    if (k != 3 && k != 5) return 0;
+    u32 row_stride = k == 3 ? 4 : 8, pitch = dot_pitch(k * row_stride);
+    u32 program_bytes = k == 3 ? DW3_PROGRAM_BYTES : DW5_PROGRAM_BYTES;
     if (!table || !s.c || s.c > UINT16_MAX || s.w < 4 || (s.stride != 1 && s.stride != 2) ||
-        !dw3_axis(s.w, s.ow, s.stride, s.left) || !dw3_axis(s.h, s.oh, s.stride, s.top) ||
-        s.c > UINT32_MAX/s.w/s.h || !byte_affine(x, 1) || !byte_affine(y, 1) ||
-        !valid_dot_rows(table, s.c, 12, 32, 0)) return 0;
+        !dw_axis(s.w, s.ow, s.stride, s.left, k) || !dw_axis(s.h, s.oh, s.stride, s.top, k) ||
+        s.c > UINT32_MAX/s.w/s.h || !byte_affine(x, 1) || !byte_affine(y, 1)) return 0;
     for (u32 i = 0; i < s.c; ++i) {
-        const int8_t *row = (const int8_t *)table + i*32;
-        if (row[3] || row[7] || row[11]) return 0;
+        const int8_t *row = (const int8_t *)table + (size_t)i * pitch;
+        for (u32 r = 0; r < k; ++r)
+            for (u32 c = k; c < row_stride; ++c)
+                if (row[r * row_stride + c]) return 0;
     }
+    if (!valid_dot_rows(table, s.c, k * row_stride, pitch, 0)) return 0;
     struct graph g = {0};
-    u32 *state = shader_graph(&g, out, "Depthwise3", 1, DOT_STATE_BYTES, DW3_PROGRAM_BYTES,
-                              DOT_PATCH_PROGRAM, &(struct nbg_span){table, s.c*32}, 1, 0, 0, 0, 1);
+    u32 *state = shader_graph(&g, out, k == 3 ? "Depthwise3" : "Depthwise5", 1, DOT_STATE_BYTES,
+                              program_bytes, DOT_PATCH_PROGRAM,
+                              &(struct nbg_span){table, (size_t)s.c * pitch}, 1, 0, 0, 0, 1);
     if (!state) return 0;
-    g.shader_range[1] = shader_dw3(s, x.zero, y.zero, g.coeff, state);
+    u32 code = k == 3 ? shader_dw3(s, x.zero, y.zero, g.coeff, state)
+                      : shader_dw5(s, x.zero, y.zero, g.coeff, state);
+    if (!code || code > program_bytes) return 0;
+    g.shader_range[1] = code;
     tensor(g.input, s.w, s.h, s.c, 3, 2, bits(x.scale), x.zero, "input/output[0]");
     tensor(g.output, s.ow, s.oh, s.c, 3, 2, bits(y.scale), y.zero, "uid_1_out_0");
     return seal(&g);

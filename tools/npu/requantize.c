@@ -565,7 +565,7 @@ static u32 *clamp_lanes(u32 *p, u32 dst, u32 src, u32 limit)
 /* One thread computes four neighboring 3x3 dots. The low three bytes of
  * each word in t2..t5 hold one row. The fourth byte and last word have
  * zero weights, so no filter tap crosses a packed word boundary. */
-u32 shader_dw3(struct npu_dw3 s, int input_zero, int output_zero, u32 *code, u32 *state)
+u32 shader_dw3(struct npu_dw_i8 s, int input_zero, int output_zero, u32 *code, u32 *state)
 {
     enum { RIGHT = 7, LEFT, COL, ADDR, RAW };
     memset(code, 0, DW3_PROGRAM_BYTES);
@@ -682,4 +682,170 @@ u32 shader_dw3(struct npu_dw3 s, int input_zero, int output_zero, u32 *code, u32
     u32 y = shader_group(s.oh), z = shader_group(s.c);
     shader_dispatch_group(shader_setup(p), instructions, RAW+1, 4, y, z, (s.ow+15)/16, s.oh/y, s.c/z);
     return instructions*16;
+}
+
+static u32 *shift_lanes(u32 *p, u32 op, u32 dst, u32 mask, u32 rhs, u32 swizzle)
+{
+    shader_instruction(p, op, U32, dst, mask);
+    shader_source(p, 0, TEMP, dst, XYZW);
+    shader_source(p, 2, TEMP, rhs, swizzle);
+    return p + 4;
+}
+
+/* One thread computes four neighboring 5x5 signed depthwise dots in three
+ * DP16 groups: rows (0,1), (2,3) and (4,zeros). Each row is packed into
+ * two words (taps 0..3 in .x/.z, tap 4 in byte 0 of .y/.w) via two clamped
+ * 4-byte loads, using XOR-shift-XOR to fill out-of-bounds taps with
+ * input_zero while keeping all loads in [0,w-4] and all shifts < 32. */
+u32 shader_dw5(struct npu_dw_i8 s, int input_zero, int output_zero, u32 *code, u32 *state)
+{
+    enum { CMP = 0x31, ACC = 7, COL0, COL1, RIGHT0, RIGHT1, ADDR, RIGHT2 };
+    memset(code, 0, DW5_PROGRAM_BYTES);
+    /* Skip whole surplus threads before loading any rows. */
+    u32 *p = skip_edge(code, 0, X, OUTPUT);
+    plane(p, INPUT, ADDR);
+    shader_instruction(p + 4, LSHIFT, S32, ADDR, 3);
+    shader_source(p + 4, 0, TEMP, 0, XYZW);
+    immediate(p + 4, s.stride - 1);
+    shader_instruction(p + 8, ADD, S32, ADDR, 2);
+    shader_source(p + 8, 0, TEMP, ADDR, Y);
+    shader_source(p + 8, 2, UNIFORM, STEP, W);
+    shader_instruction(p + 12, ADD, S32, 2, 15);
+    shader_source(p + 12, 0, TEMP, ADDR, X);
+    shader_source(p + 12, 2, UNIFORM, LANES, XYZW);
+    p += 16;
+
+    /* For desired start x = ox*stride - left (w >= 4, pads <= 2):
+     *   c0 = clamp(x, 0, w-4)   fetches taps 0..3 (shifted by left0 / right0)
+     *   c1 = clamp(x+4, 0, w-4) fetches tap 4 into byte 0 (shifted right by
+     *   right1 <= 24, then right2 = 8 when x+4 >= w to zero for pad fill). */
+    p = clamp_lanes(p, COL0, 2, X);
+    p = vector(p, ADD, S32, RIGHT0, 2, TEMP, COL0, XYZW);
+    p[-1] |= 1u << 22;
+    p = clamp_lanes(p, RIGHT0, RIGHT0, W);
+    p = vector(p, LSHIFT, U32, RIGHT0, RIGHT0, IMMEDIATE, 3, 0);
+
+    p = vector(p, ADD, S32, 3, 2, IMMEDIATE, 4, 0);
+    p = clamp_lanes(p, COL1, 3, X);
+    p = vector(p, ADD, S32, RIGHT1, 3, TEMP, COL1, XYZW);
+    p[-1] |= 1u << 22;
+    p = vector(p, ADD, S32, RIGHT2, RIGHT1, UNIFORM, STRIDE, W);
+    p[-1] |= 1u << 22;
+    shader_instruction(p, CLAMP, S32, RIGHT2, 15);
+    p[1] |= 1u << 10;
+    shader_source(p, 0, TEMP, RIGHT2, XYZW);
+    shader_source(p, 1, UNIFORM, STEP, Y); /* 1 */
+    p = vector(p + 4, LSHIFT, U32, RIGHT2, RIGHT2, IMMEDIATE, 3, 0);
+    p = clamp_lanes(p, RIGHT1, RIGHT1, W);
+    p = vector(p, LSHIFT, U32, RIGHT1, RIGHT1, IMMEDIATE, 3, 0);
+
+    /* Only t0.x == 0 can see left padding (lanes 0, and lane 1 if left=2, stride=1). */
+    if (s.left) {
+        shader_instruction(p, CMP, U32, 0, 8);
+        p[0] |= 5u << 6; /* EQ */
+        shader_source(p, 0, TEMP, 0, X);
+        shader_source(p, 1, UNIFORM, STEP, Z); /* 0 */
+        immediate(p, s.left == 2 && s.stride == 2 ? 16 : 8);
+        p += 4;
+    }
+
+    for (u32 g = 0; g < 3; ++g) {
+        u32 rows = g < 2 ? 2 : 1;
+        for (u32 r = 0; r < rows; ++r) {
+            u32 row = 2 * g + r;
+            u32 *skip = NULL;
+            if (row < s.top || (s.oh - 1) * s.stride + row >= s.h + s.top) {
+                for (u32 i = 0; i < 4; ++i, p += 4) {
+                    shader_instruction(p, MOV, U32, 2 + i, r ? 12 : 3);
+                    shader_source(p, 2, UNIFORM, STRIDE, Z);
+                }
+                skip = p;
+                p = skip_edge(p, ADDR, Y, STRIDE);
+            }
+            for (u32 i = 0; i < 4; ++i) {
+                shader_instruction(p, MOV, U32, ADDR, 1);
+                shader_source(p, 2, TEMP, COL0, i * Y);
+                shader_instruction(p + 4, MOV, U32, ADDR, 4);
+                shader_source(p + 4, 2, TEMP, COL1, i * Y);
+                for (u32 j = 0; j < 2; ++j) {
+                    u32 *q = p + 8 + 4 * j;
+                    shader_instruction(q, LOAD, U8, j ? 6 : 1, 0);
+                    q[0] |= 3u << 27;
+                    shader_source(q, 0, UNIFORM, INPUT, XYZW);
+                    shader_source(q, 1, TEMP, ADDR, j ? 0xf6 : XYWW);
+                    immediate(q, 0);
+                }
+                shader_instruction(p + 16, MOV, U32, 2 + i, r ? 4 : 1);
+                shader_source(p + 16, 2, TEMP, 1, X);
+                shader_instruction(p + 20, MOV, U32, 2 + i, r ? 8 : 2);
+                shader_source(p + 20, 2, TEMP, 6, X);
+                p += 24;
+            }
+            if (skip) skip[3] |= ((p - code) / 4) << 7;
+            if (row < 4) {
+                shader_instruction(p, ADD, S32, ADDR, 2);
+                shader_source(p, 0, TEMP, ADDR, Y);
+                immediate(p, 1);
+                p += 4;
+            }
+        }
+
+        u32 m0 = rows == 2 ? 5 : 1, m1 = rows == 2 ? 10 : 2, mall = m0 | m1;
+        for (u32 i = 0; i < 4; ++i) {
+            if (input_zero) {
+                shader_instruction(p, XOR, U32, 2 + i, mall);
+                shader_source(p, 0, TEMP, 2 + i, XYZW);
+                shader_source(p, 2, UNIFORM, STRIDE, Z);
+                p += 4;
+            }
+            if (s.left && (!i || (i == 1 && s.left == 2 && s.stride == 1))) {
+                p = shift_lanes(p, LSHIFT, 2 + i, m0, 0, W);
+                if (!i && s.left == 2 && s.stride == 1)
+                    p = shift_lanes(p, LSHIFT, 2 + i, m0, 0, W);
+            }
+            p = shift_lanes(p, RSHIFT, 2 + i, m0, RIGHT0, i * Y);
+            p = shift_lanes(p, RSHIFT, 2 + i, m1, RIGHT1, i * Y);
+            p = shift_lanes(p, RSHIFT, 2 + i, m1, RIGHT2, i * Y);
+            if (input_zero) {
+                shader_instruction(p, XOR, U32, 2 + i, mall);
+                shader_source(p, 0, TEMP, 2 + i, XYZW);
+                shader_source(p, 2, UNIFORM, STRIDE, Z);
+                p += 4;
+            }
+        }
+
+        shader_instruction(p, MOV, S32, 1, 2);
+        shader_source(p, 2, TEMP, 0, Z);
+        shader_instruction(p + 4, MOV, S32, 1, 4);
+        immediate(p + 4, 16 * g);
+        dot_load(p + 8, 6, 4, 16);
+        p += 12;
+        if (!g) p = dot_products(p, ACC, 6);
+        else {
+            p = dot_products(p, 1, 6);
+            p = vector(p, ADD, S32, ACC, ACC, TEMP, 1, XYZW);
+        }
+    }
+
+    shader_instruction(p, MOV, S32, 1, 2);
+    shader_source(p, 2, TEMP, 0, Z);
+    shader_instruction(p + 4, MOV, S32, 1, 4);
+    immediate(p + 4, 48);
+    dot_load(p + 8, 1, 4, 16);
+    p = dot_store(p + 12, ACC);
+    u32 instructions = (p - code) / 4;
+    if (instructions > DW5_PROGRAM_BYTES / 16) return 0;
+    code[3] |= instructions << 7;
+    p = dot_image(shader_prologue(state), INPUT, s.w, s.h, s.c);
+    p = dot_image(p, TABLE, 64, s.c, 1);
+    p = dot_image(p, OUTPUT, s.ow, s.oh, s.c);
+    p = dot_params(p, 1, output_zero, -s.top);
+    u32 pad = (uint8_t)input_zero * 0x01010101u;
+    p = shader_uniform(p, 4 * STRIDE, (u32[]){s.w - 4, s.h, pad, 3});
+    p = shader_uniform(p, 4 * LANES, (u32[]){-s.left, s.stride - s.left,
+                                             2 * s.stride - s.left, 3 * s.stride - s.left});
+    u32 y = shader_group(s.oh), z = shader_group(s.c);
+    shader_dispatch_group(shader_setup(p), instructions, RIGHT2 + 1, 4, y, z,
+                          (s.ow + 15) / 16, s.oh / y, s.c / z);
+    return instructions * 16;
 }
