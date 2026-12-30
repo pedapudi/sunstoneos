@@ -600,11 +600,13 @@ uint32_t npu_conv_resident(const struct npu_conv *c, uint32_t d[48], uint32_t by
         ((d[8] & 4) && bytes > cache - 3*BLOCK)) return 0;
 
     /* Refill the external input if the complete image would crowd out
-     * the result. Preserve the tile geometry of the encoded bank. */
+     * the result. Only the kernel grouping affects the encoded bank.
+     * As in npu_conv_layout, the input cache may shorten spatial tiles. */
     unsigned x = d[4] >> 18 & 127, y = d[4] >> 25;
     struct tile tile = {x, y, 0};
     unsigned image = input_cache(c, &tile, d[0] >> 2 & 15, CACHE - BASE - cache - output);
-    if (!image || tile.x != x || tile.y != y) return 0;
+    if (!image) return 0;
+    d[4] = (d[4] & 0x3ffffu) | tile.x << 18 | tile.y << 25;
     d[11] = d[14] = BASE + image;
     d[12] = d[11] + cache;
     *sram = d[12] + output;
