@@ -24,6 +24,8 @@ struct kernel {
     uint8_t present[UNIFORMS];
     unsigned temps, group_width, group_height;
     const struct sh_view *image[UNIFORMS];
+    /* Direct branches have a 15-bit target. Collect them once per dispatch. */
+    uint32_t targets[(1u << 15) / 32];
 };
 
 /* Mesa etnaviv.xml splits each source into register, swizzle, negate,
@@ -73,8 +75,10 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
                    slot + 1 < UNIFORMS && k->present[slot + 1] == 0xf &&
                    k->uniform[slot + 1][2] == 0x10d810b0u;
     /* A scalar FP32 image has a single word per texel. A packed
-     * RGBA32F image can end with a partial texel (e.g. bias length 2). */
+     * RGBA32F image can end with a partial texel (e.g. bias length 2).
+     * Scalar S32 images use R32I (0x444040b2) alongside gather's RGBA32I. */
     if (type == F32 && raw_format == 0x44404002 && explicit_base) format = raw_format;
+    if (type == S32 && raw_format == 0x444040b2u && !explicit_base) format = raw_format;
     if (type == F32 && raw_format == 0x32100034 && !explicit_base) {
         if (!width || !height || desc[1] % 4 || desc[1] <= (width-1)*16 ||
             desc[1] > width*16 || (height != 1 && !(desc[3] & 0x1000)) ||
@@ -107,9 +111,7 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
     if (!width || y >= height || pitch < width*cell || pitch % cell || base % cell ||
         base < v->base || base - v->base >= v->bytes || (explicit_base && coord[2] != coord[3])) return 0;
     if (pitch != width*cell && !(explicit_base && cell == 4 && desc[2] == 0x10001)) return 0;
-    /* A signed index load writes X only. Wide Gather keeps the column
-     * in Z of the same register across the high-word load. */
-    if (!store) memset(data, 0, type == S32 ? sizeof(u32) : sizeof(vec));
+    if (!store) memset(data, 0, sizeof(vec));
     /* Explicit 16-bit sampler loads clamp singleton axes and padded tail
      * lanes to the valid row edge, matching division.c broadcasts. */
     if (clamp16) {
@@ -124,13 +126,15 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
         }
         return 1;
     }
-    /* Narrow images and implicit images rely on horizontal clipping.
-     * Explicit word kernels branch around padded threads before access. */
+    /* Padded threads may clip explicit word accesses only when the
+     * complete row fits. A pointer into a wider row is not an image. */
     if (x >= width) {
         /* GatherElements reads two adjacent index words per INT64
          * coordinate. Padded threads can read either word of that cell. */
-        u32 group = k->group_width * (type == S32 ? 2 : 1);
-        if ((!explicit_base || cell < 4) && x / group == (width-1) / group) {
+        u32 group = k->group_width * (raw_format == 0x321000b2 ? 2 : 1);
+        if ((!explicit_base || cell < 4 ||
+             (pitch == width * cell && (base - v->base) + y * pitch + (uint64_t)width * cell <= v->bytes)) &&
+            x / group == (width-1) / group) {
             if (store && *clip == REQUIRE_CLIP) *clip = CLIPPED;
             return 1;
         }
@@ -183,6 +187,8 @@ static double number(u32 type, u32 word)
 
 static int predicate(u32 cond, u32 type, u32 x, u32 y)
 {
+    /* Mesa etnaviv.xml cond 22 (.selmsb) tests bit 31 of the raw source word. */
+    if (cond == 22) return x >> 31;
     double a = number(type, x), b = number(type, y);
     switch (cond) {
     case 1: return a > b;
@@ -193,6 +199,9 @@ static int predicate(u32 cond, u32 type, u32 x, u32 y)
     case 6: return a != b;
     case 10: return a == 0;
     case 11: return a != 0;
+    case 12: return a >= 0;
+    case 13: return a > 0;
+    case 14: return a <= 0;
     case 15: return a < 0;
     default: return 0;
     }
@@ -223,15 +232,19 @@ static int f32_to_half(u32 word, uint16_t *out)
     return 1;
 }
 
-static u32 add_rtz(float a, float b)
+static u32 arithmetic_rtz(float a, float b, int multiply)
 {
-    if (!isfinite(a) || !isfinite(b)) return flush(bits(a + b));
-    double sum = (double)a + (double)b;
-    float s = (float)sum;
+    if (!isfinite(a) || !isfinite(b)) return flush(bits(multiply ? a * b : a + b));
+    /* A binary32 product fits exactly in binary64. For an addition a
+     * small operand can disappear even at the wider precision. */
+    double exact = multiply ? (double)a * b : (double)a + b;
+    float s = (float)exact;
     if (!isfinite(s)) return bits(s) - 1u;
-    double diff = sum - (double)s;
-    if (diff == 0.0 && b != 0.f && fabsf(a) > fabsf(b) && (double)a == sum) diff = b;
-    else if (diff == 0.0 && a != 0.f && fabsf(b) > fabsf(a) && (double)b == sum) diff = a;
+    double diff = exact - s;
+    if (!multiply && !diff) {
+        if (a == exact) diff = b;
+        else if (b == exact) diff = a;
+    }
     u32 w = bits(s);
     if (s > 0.f ? diff < 0.0 : s < 0.f ? diff > 0.0 : 0) --w;
     return flush(w);
@@ -348,10 +361,13 @@ static int floating(u32 op, u32 l, u32 m, u32 r, int test, int rtz, u32 *out)
     case SELECT: *out = test ? m : r; return 1;
     case SET: value = test; break;
     case ADD:
-        if (rtz) { *out = add_rtz(x, z); return 1; }
+        if (rtz) { *out = arithmetic_rtz(x, z, 0); return 1; }
         value = x + z;
         break;
-    case MUL: value = x * y; break;
+    case MUL:
+        if (rtz) { *out = arithmetic_rtz(x, y, 1); return 1; }
+        value = x * y;
+        break;
     case MAD: value = fmaf(x, y, z); break;
     case RCP: value = 1.f/z; break;
     case RSQ: value = 1.f/sqrtf(z); break;
@@ -370,7 +386,8 @@ static unsigned sources(u32 op, u32 cond)
 {
     switch (op) {
     case I2F: case F2I: case F2IRND: return X;
-    case BRANCH: case SET: case MUL: case DP4: case MULLO: case MULHI: case CLAMP: case CONVERT:
+    case BRANCH: return cond >= 10 ? X : cond ? X | Y : 0;
+    case SET: case MUL: case DP4: case MULLO: case MULHI: case CLAMP: case CONVERT:
     case MEM_LOAD: return X | Y;
     case MOV: return cond ? X | Y | Z : Z;
     case SIGN: case ABS: case NOT: case RCP: case RSQ: case SQRT: case SIN: case EXP2: case LOG2:
@@ -500,13 +517,21 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
         u32 dst = a >> 16 & 63, mask = a >> 23 & 15, cond = a >> 6 & 31;
         u32 first = b >> 12 & 511, group = c >> 3 & 7;
         u32 write = op != BRANCH && op != STORE && op != WRITE;
-        unsigned use = op == BRANCH && cond == 10 ? X : sources(op, cond);
-        if (!use || (a >> 12 & 1) != write || dst >= k->temps || (!write && dst) ||
-            (a & (op == DOT ? 0x00400000u : 0x0040e000u)) || (op != BRANCH && (d & 0x81002000))) return 0;
         int compare = op == BRANCH || op == CMP || op == SELECT || op == SET;
-        if ((compare && !cond) || (cond && !compare && op != MOV) ||
-            (cond > 6 && !(op == BRANCH && cond == 10) && !(op == SELECT && cond == 11) &&
-             !(op == MOV && type == S32 && cond == 15))) return 0;
+        /* SDK shaders can set bit 8 just before the start of a basic
+         * block. Preserve the predicate on instructions that use it. */
+        if (cond == 4 && !compare && op != MOV && op != DOT && pc < (1u << 15) &&
+            (k->targets[pc / 32] & (1u << (pc % 32))))
+            cond = 0;
+        unsigned use = sources(op, cond);
+        int imm_store = (op == STORE || op == WRITE) && type == F32 && (d >> 28) == 7;
+        if ((!use && op != BRANCH) || dst >= k->temps ||
+            (!imm_store && ((a >> 12 & 1) != write || (!write && dst))) ||
+            (imm_store && !(a & 4096) && dst) ||
+            (a & (op == DOT ? 0x00400000u : 0x0040e000u)) || (op != BRANCH && (d & 0x81002000))) return 0;
+        if ((compare && !cond && op != BRANCH) || (cond && !compare && op != MOV) ||
+            (cond > 6 && !((op == BRANCH || op == MOV) && cond >= 10 && cond <= 15) &&
+             !(op == SELECT && (cond == 11 || cond == 22)))) return 0;
         /* Snapshot all operands before any masked writeback. The branch
          * target and the DP16 control map occupy the third source. */
         vec x = {0}, y = {0}, z = {0};
@@ -524,8 +549,8 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
         if (op == BRANCH) {
             u32 target = d >> 7;
             if (a >> 11 || mode != 4 || (d & 0xffc00078) || target > count ||
-                (type != U32 && type != S32)) return 0;
-            if (predicate(cond, type, x[0], y[0])) pc = target;
+                (cond ? type != U32 && type != S32 : type != F32)) return 0;
+            if (!cond || predicate(cond, type, x[0], y[0])) pc = target;
             continue;
         }
         if (op == DOT) {
@@ -567,11 +592,15 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
              * Narrow byte reads can encode a small row offset (0..3) in
              * bits 6:5 of the unsigned immediate (bits 10:9 of word d). */
             if (type == S32) {
-                /* Direct gather indices use the X lane of a signed word image. */
-                if (op != TABLE || mode != 1024 || mask != 1 || a >> 27 || (a & 2048) ||
-                    first + 1 >= UNIFORMS || k->uniform[first+1][2] != 0x10d910b0) return 0;
+                /* Direct gather indices use RGBA32I (0x321000b2) with sampler 0x10d910b0;
+                 * scalar S32 images use R32I (0x444040b2) with zero sampler state. */
+                u32 rf = x[3] & ~0x1000u;
+                int ok_s32 = first + 1 < UNIFORMS && k->present[first + 1] == 0xf &&
+                             ((rf == 0x321000b2u && k->uniform[first + 1][2] == 0x10d910b0u) ||
+                              (rf == 0x444040b2u && !k->uniform[first + 1][2]));
+                if (op != TABLE || mode != 1024 || mask != 1 || a >> 27 || (a & 2048) || !ok_s32) return 0;
             } else if (type == F32) {
-                if (mode != 1024 || mask != 15 || a >> 27 || (a & 2048)) return 0;
+                if (mode != 1024 || (mask != 15 && !(write && mask == 1)) || a >> 27 || (a & 2048)) return 0;
             } else if ((type != U8 && type != S8 && type != S16) || mode != 4 ||
                        mask || (a >> 11 & 1) == write) return 0;
             u32 y_off = 0;
@@ -580,10 +609,15 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
                     y_off = d >> 9 & 3u;
                     if (y_off && type != S8 && type != U8) return 0;
                 } else if (d != 0x74000008u) return 0;
-            } else if (d & 0xffc00000u) return 0;
+            } else if (!imm_store && (d & 0xffc00000u)) return 0;
+            /* Single-lane F32/S32 loads write X only, preserving other lanes
+             * (e.g. wide Gather keeps the column in Z across high-word load). */
+            int scalar = (type == F32 || type == S32) && mask == 1;
             if (group != 2 || sw0 != 0xe4 || (d & 7) || sw1 > 255 ||
-                !transfer(k, first, op, type, (a >> 27)+1, y_off, x, y, write ? t[dst] : z,
-                          &clip)) return 0;
+                (scalar && type == F32 && (x[3] & ~0x1000u) == 0x32100034u) ||
+                !transfer(k, first, op, type, (a >> 27)+1, y_off, x, y,
+                          write && !scalar ? t[dst] : z, &clip)) return 0;
+            if (scalar) t[dst][0] = z[0];
             continue;
         }
         if ((a & 2048) || !mask || a >> 27) return 0;
@@ -618,10 +652,11 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
         }
         if (op == MOV && (mode == 0x44 || mode == 6)) mode = 4;
         if (op == SELECT && mode == 0x444) mode = 1028;
-        if (type == F32 && mode == 1028) mode = 4; /* Denormal request. */
-        int rtz = type == F32 && op == ADD && mode == 5;
+        if ((type == F32 || op == SELECT || op == CMP) && mode == 1028) mode = 4; /* Denormal/select bit. */
+        int rtz = type == F32 && (op == ADD || op == MUL) && mode == 5;
         if (rtz) mode = 4;
-        if (op == F2IRND && (type == S32 || type == U32) && mode == 6) mode = 4;
+        if ((op == F2IRND || op == I2F) && (type == S32 || type == U32) && mode == 6) mode = 4;
+        if (op == F2I && (type == S32 || type == U32) && mode == 5) mode = 4;
         if (mode != (op == CLAMP ? 1028u : 4u)) return 0;
         if (op == SWIZZLE) {
             if (type != U8 || mask != 15 || y[0] != 0xc840 || d != 0x780000fa ||
@@ -651,7 +686,8 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             u32 l = x[i], m = y[i], r = z[i], value;
             int test = cond && predicate(cond, type, l, m);
             if (type == F32) {
-                if ((op == MOV && cond) || !floating(op, l, m, r, test, rtz, &t[dst][i])) return 0;
+                if (op == MOV && cond && !test) continue;
+                if (!floating(op, l, m, r, test, rtz, &t[dst][i])) return 0;
                 continue;
             }
             int32_t s = l;
@@ -734,8 +770,8 @@ int sh_run(const u32 *code, size_t instructions, const u32 *state, size_t words,
         }
         if ((p[0] & 0xfffffc00u) == 0x0804d800u && d - p >= 6) {
             u32 index = p[0] - 0x0804d800u;
-            /* The loader replaces the final resize packet's pad with a NOP. */
-            int late = seen_setup && d - p == 6 && p[5] == 0xdeadbeef;
+            /* SDK uniform packets after setup can each carry a padding sentinel. */
+            int late = seen_setup && p[5] == 0xdeadbeef;
             if (index % 4 || index / 4 >= UNIFORMS ||
                 (!late && p[5] != 0x18000000u) || k.present[index / 4])
                 return 0;
@@ -776,6 +812,8 @@ int sh_run(const u32 *code, size_t instructions, const u32 *state, size_t words,
         const u32 *p = code + 4*i;
         if (((p[0] & 63) | ((p[2] >> 16 & 1) << 6)) == BRANCH) {
             u32 target = p[3] >> 7;
+            if (target >= (1u << 15) || target > instructions) return 0;
+            k.targets[target / 32] |= 1u << (target % 32);
             if (target && target < instructions && pair_op(code + 4*(target - 1))) return 0;
         }
     }

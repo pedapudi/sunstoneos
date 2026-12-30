@@ -746,6 +746,118 @@ def unquantized(t):
     return not (q and (q.DetailsType() or q.ScaleLength() or q.ZeroPointLength()))
 
 
+def sparse_vector(table, kind):
+    types = {tf.SparseIndexVector.Int32Vector: tf.Int32Vector,
+             tf.SparseIndexVector.Uint16Vector: tf.Uint16Vector,
+             tf.SparseIndexVector.Uint8Vector: tf.Uint8Vector}
+    if kind not in types or table is None:
+        raise ValueError('expected a sparse index vector')
+    v = types[kind]()
+    v.Init(table.Bytes, table.Pos)
+    return v.ValuesAsNumpy() if v.ValuesLength() else np.empty(0, 'i4')
+
+
+def densify_tensor(model, source, index):
+    """Expand constant weights in traversal order, retaining dense trailing blocks."""
+    g = model.Subgraphs(0)
+    if not 0 <= source < g.TensorsLength():
+        raise ValueError('invalid Densify input')
+    x = g.Tensors(source)
+    y = dense(model, index, x.Type())
+    dims, sp = shape(x), x.Sparsity()
+    if (not sp or x.IsVariable() or dims != shape(y) or x.Type() not in PLAIN
+            or x.Type() == getattr(tf.TensorType, 'INT4', -1)
+            or x.ShapeSignatureLength() and tuple(x.ShapeSignatureAsNumpy()) != dims
+            or x.Buffer() >= model.BuffersLength() or model.Buffers(y.Buffer()).DataLength()):
+        raise ValueError('expected matching static sparse and dense tensors')
+    buf = model.Buffers(x.Buffer())
+    dtype = np.dtype(PLAIN[x.Type()])
+    if buf.Offset() or buf.Size() or math.prod(dims) * dtype.itemsize >= 2**32:
+        raise ValueError('Densify requires an inline tensor within device addressing')
+    if not (unquantized(x) and unquantized(y)):
+        axis = x.Quantization().QuantizedDimension() if x.Quantization() else -1
+        if (x.Type() not in BYTES or not 0 <= axis < len(dims) or not y.Quantization()
+                or axis != y.Quantization().QuantizedDimension()
+                or not all(np.array_equal(a, b) for a, b in zip(affine(x, axis), affine(y, axis)))
+                or x.Type() == tf.TensorType.UINT8 and np.any(affine(x, axis)[1])):
+            raise ValueError('Densify must preserve quantization')
+
+    rank = len(dims)
+    blocks = [sp.BlockMap(i) for i in range(sp.BlockMapLength())]
+    order = [sp.TraversalOrder(i) for i in range(sp.TraversalOrderLength())]
+    if (len(set(blocks)) != len(blocks) or any(not 0 <= i < rank for i in blocks)
+            or sorted(order[:rank]) != list(range(rank))
+            or sorted(order[rank:]) != list(range(rank, rank + len(blocks)))
+            or sp.DimMetadataLength() != len(order)):
+        raise ValueError('invalid Densify block map or traversal order')
+    meta = [sp.DimMetadata(i) for i in range(len(order))]
+    shape_by_axis = list(dims) + [0] * len(blocks)
+    for i, m in enumerate(meta[rank:], rank):
+        size, axis = m.DenseSize(), blocks[order[i] - rank]
+        if m.Format() != tf.DimensionType.DENSE or size <= 0 or dims[axis] % size:
+            raise ValueError('expected whole dense blocks in Densify')
+        shape_by_axis[order[i]] = size
+        shape_by_axis[axis] //= size
+
+    # A CSR level has one segment for each active parent. Validate the full
+    # hierarchy before allocating the dense output or expanding any indices.
+    count, levels = 1, []
+    for m, axis in zip(meta, order):
+        size = shape_by_axis[axis]
+        if m.Format() == tf.DimensionType.DENSE:
+            if (m.DenseSize() != size or m.ArraySegmentsType() or m.ArrayIndicesType()
+                    or m.ArraySegments() is not None or m.ArrayIndices() is not None):
+                raise ValueError('invalid dense dimension in Densify')
+            count *= size
+            levels.append(None)
+        elif m.Format() == tf.DimensionType.SPARSE_CSR:
+            seg = sparse_vector(m.ArraySegments(), m.ArraySegmentsType())
+            idx = sparse_vector(m.ArrayIndices(), m.ArrayIndicesType())
+            if (seg.size != count + 1 or seg[0] or seg[-1] != idx.size
+                    or np.any(seg[1:] < seg[:-1]) or np.any(idx < 0) or np.any(idx >= size)):
+                raise ValueError('invalid Densify CSR offsets or indices')
+            # Each segment is sorted independently, including empty rows.
+            if idx.size:
+                bad = idx[1:] <= idx[:-1]
+                bad = np.flatnonzero(bad) + 1
+                if bad.size and not np.isin(bad, seg).all():
+                    raise ValueError('expected increasing indices in each Densify segment')
+            count = idx.size
+            levels.append((seg, idx))
+        else:
+            raise ValueError('unknown Densify dimension format')
+    if buf.DataLength() != count * dtype.itemsize:
+        raise ValueError('Densify payload length disagrees with sparse dimensions')
+
+    ordered = [shape_by_axis[i] for i in order]
+    values = buf.DataAsNumpy().view(dtype) if count else np.empty(0, dtype=dtype)
+    i = max((i for i, level in enumerate(levels) if level is not None), default=-1)
+    if i >= 0:
+        # Work back from stored entries, skipping unoccupied parents. Inner
+        # dense axes form one contiguous block for each sparse index.
+        offsets = np.arange(levels[i][1].size)
+        flat = np.zeros_like(offsets)
+        stride = 1
+        for j in range(i, -1, -1):
+            if levels[j] is None:
+                offsets, col = np.divmod(offsets, ordered[j])
+            else:
+                seg, idx = levels[j]
+                col = idx[offsets]
+                offsets = np.searchsorted(seg, offsets, side='right') - 1
+            flat += col.astype(np.int64) * stride
+            stride *= ordered[j]
+        data = np.zeros((math.prod(ordered[:i+1]), *ordered[i+1:]), dtype=dtype)
+        data[flat] = values.reshape((len(flat), *ordered[i+1:]))
+        values = data
+    axes = []
+    for i in range(rank):
+        axes.append(order.index(i))
+        if i in blocks:
+            axes.append(order.index(rank + blocks.index(i)))
+    return values.reshape(ordered).transpose(axes).reshape(dims)
+
+
 RECURRENT = {OP.SVDF: (tf.SVDFOptions, (4,)),
              OP.LSTM: (tf.LSTMOptions, (18, 19)),
              OP.UNIDIRECTIONAL_SEQUENCE_LSTM: (tf.UnidirectionalSequenceLSTMOptions, (18, 19))}
@@ -826,6 +938,8 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
                 xs.append(states.get(k, f'state{k}_in'))
             elif slot == 0:
                 xs.append(name(k))
+            elif name(k) in constants:
+                xs.append(constants[name(k)])
             elif buf.DataLength():
                 xs.append(buf.DataAsNumpy().view('<f4').reshape(shape(t)))
             else:
@@ -1852,7 +1966,11 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     # Byte intermediates use operator numbers, plain ones use tensor numbers.
     # Keep the original names at both homogeneous interfaces.
     states = {}
-    define, emit = typed_ops(model, inputs, names, nodes, constants, plain, 't' if byte_ports else 'v', states)
+    prefix = 't' if byte_ports else 'v'
+    define, emit = typed_ops(model, inputs, names, nodes, constants, plain, prefix, states)
+
+    def typed_name(j):
+        return names.get(j, f'{prefix}{j}')
 
     def byte_name(index, i):
         return names.get(index, f'v{i}' if byte_ports else f'b{i}')
@@ -1952,6 +2070,8 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         if dtype not in (tf.TensorType.INT32, tf.TensorType.INT64):
             raise ValueError(f'expected an INT32 or INT64 control tensor at {j}')
         t = dense(model, j, dtype, scalar=True)
+        if j in folded:
+            return folded[j].astype('i8')
         buf = model.Buffers(t.Buffer())
         if not buf.DataLength():
             raise ValueError('expected an inline constant')
@@ -2158,6 +2278,33 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         if not op.InputsLength() or not op.OutputsLength() or not 0 <= op.Outputs(0) < g.TensorsLength():
             raise ValueError(f'invalid operands at operator {i}')
         source, index = op.Inputs(0), op.Outputs(0)
+        if kind == OP.DENSIFY:
+            options(op, tf.DensifyOptions, i, optional=True)
+            if (code.Version() != 1 or op.InputsLength() != 1 or op.OutputsLength() != 1
+                    or source in inputs or source in runtime or source in plain
+                    or source in folded or source in casts
+                    or index in inputs or index in runtime or index in plain
+                    or index in folded or index in casts or typed_name(index) in constants):
+                raise ValueError(f'invalid Densify operands at operator {i}')
+            arr = densify_tensor(model, source, index)
+            folded[index] = arr
+            if unquantized(g.Tensors(index)):
+                if index in names:
+                    define(index)
+                    y = plain[index].name
+                    constants[y + '_dense'] = arr
+                    nodes.append(helper.make_node('Identity', [y + '_dense'], [y]))
+                else:
+                    constants[typed_name(index)] = arr
+            elif index in names:
+                dst = names[index]
+                y = runtime_value(index, dst, boundary=True)
+                params = pair(dst, affine(y), y.Type())
+                runtime[index] = y, dst, params
+                annotated.add(index)
+                data = arr if index in rows else arr.transpose(0, 3, 1, 2)
+                nodes.append(helper.make_node('Identity', [store(dst + '_dense', data)], [dst]))
+            continue
         encode = kind == OP.QUANTIZE and source in plain
         decode = kind == OP.DEQUANTIZE and source in runtime
         if encode or decode:
@@ -2378,7 +2525,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             else:
                 requantize(src, xq, dst, yq)
         elif kind == OP.TRANSPOSE:
-            perm = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
+            perm = codes(op.Inputs(1), tensor(op.Inputs(1), tf.TensorType.INT32))
             if (perm.shape != (len(before),) or sorted(perm) != list(range(len(before)))
                     or tuple(before[a] for a in perm) != after):
                 raise ValueError('expected a constant permutation matching the output')
@@ -2392,7 +2539,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         elif kind in (OP.STRIDED_SLICE, OP.REVERSE_V2):
             emit_slice(src, dst, after, layout, plan, nodes, store, logical=logical)
         elif kind in (OP.RESIZE_NEAREST_NEIGHBOR, OP.RESIZE_BILINEAR):
-            size = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
+            size = codes(op.Inputs(1), tensor(op.Inputs(1), tf.TensorType.INT32))
             linear = kind == OP.RESIZE_BILINEAR
             if (size.shape != (2,) or tuple(size) != after[1:3] or before[::3] != after[::3]
                     or opts.AlignCorners() or opts.HalfPixelCenters() != linear):
@@ -2419,7 +2566,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                                               mode='nearest', coordinate_transformation_mode='asymmetric',
                                               nearest_mode='floor'))
         elif kind == OP.PAD:
-            pads = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
+            pads = codes(op.Inputs(1), tensor(op.Inputs(1), tf.TensorType.INT32))
             if (len(before) != 4 or pads.shape != (4, 2) or (pads < 0).any()
                     or tuple(pads.sum(axis=1) + before) != after):
                 raise ValueError('expected static image padding')
@@ -2427,7 +2574,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             widths = pads[[0, 3, 1, 2]].T.flatten().astype('i8')
             nodes.append(helper.make_node('Pad', [src, store(dst + '_pads', widths), xq[1]], [dst]))
         elif kind == OP.SCATTER_ND:
-            indices, dims = [constant(tensor(op.Inputs(j), tf.TensorType.INT32)) for j in (0, 2)]
+            indices, dims = [codes(op.Inputs(j), tensor(op.Inputs(j), tf.TensorType.INT32)) for j in (0, 2)]
             if dims.shape != (len(after),) or tuple(dims) != after:
                 raise ValueError('expected a constant scatter output shape')
             axis, start, end = scatter_span(indices, before, after)
@@ -2478,7 +2625,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                               helper.make_node('DequantizeLinear', [other, *oq], [right]),
                               join, helper.make_node('QuantizeLinear', [total, *yq], [dst])])
         elif kind == OP.RESHAPE:
-            dims = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
+            dims = codes(op.Inputs(1), tensor(op.Inputs(1), tf.TensorType.INT32))
             check_reshape(before, after, dims)
             if not logical and before[1:3] == (1, 1) and after == (1, before[-1]):
                 nodes.append(helper.make_node('Flatten', [src], [dst], axis=1))
@@ -2563,7 +2710,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 kernel, offset = tensor(op.Inputs(1), x.Type()), tensor(op.Inputs(2), tf.TensorType.INT32)
                 if not projection and (opts.DilationHFactor(), opts.DilationWFactor()) != (1, 1):
                     padding['dilations'] = [opts.DilationHFactor(), opts.DilationWFactor()]
-                weights, bias = constant(kernel).transpose(axes), constant(offset)
+                weights, bias = codes(op.Inputs(1), kernel).transpose(axes), codes(op.Inputs(2), offset)
                 if projection:
                     weights = weights[:, :, None, None]
                 wparams = affine(kernel, axes[0] if signed else None)

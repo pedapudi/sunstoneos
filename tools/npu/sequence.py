@@ -330,7 +330,7 @@ def _split_joins(graph, constants, values, formats):
             graph.node.insert(i, part)
 
 
-def _code_ranges(graph, constants, values):
+def _code_ranges(graph, constants, values, literals):
     """A code-preserving operation unifies the affines on all its edges."""
     from conv_onnx import scalar_affine
     from onnx import TensorProto
@@ -358,6 +358,12 @@ def _code_ranges(graph, constants, values):
             for x in n.input if n.op_type == 'Concat' else n.input[:1]:
                 links.setdefault(x, []).append(n.output[0])
                 links.setdefault(n.output[0], []).append(x)
+    # A constant can be both an embedded operand and a public byte port.
+    # Its original name carries the annotation after folding Identity.
+    for port, t in literals.items():
+        if t.data_type in (TensorProto.INT8, TensorProto.UINT8):
+            links.setdefault(t.name, []).append(port)
+            links.setdefault(port, []).append(t.name)
     for a in graph.quantization_annotation:
         params = {e.key: e.value for e in a.quant_parameter_tensor_names}
         if (a.tensor_name not in links or len(a.quant_parameter_tensor_names) != 2
@@ -1287,8 +1293,7 @@ def _empty_outputs(model):
         return da is not None and da == db and bool(a.elem_type) and a.elem_type == b.elem_type
 
     g = model.graph
-    if not any(d.HasField('dim_value') and not d.dim_value for v in g.output
-               for d in v.type.tensor_type.shape.dim):
+    if all((dims := static_dims(v.type.tensor_type)) is not None and 0 not in dims for v in g.output):
         return model, {}
     supported = TYPES.keys() | CODES
     if (model.training_info or model.functions or g.sparse_initializer or g.quantization_annotation
@@ -1310,23 +1315,89 @@ def _empty_outputs(model):
     for v in proof.graph.output:
         v.ClearField('type')
     proof = shape_inference.infer_shapes(proof, check_type=True, strict_mode=True, data_prop=True)
-    inferred = {v.name: v.type.tensor_type for v in
-                (*proof.graph.input, *proof.graph.value_info, *proof.graph.output)}
+    inferred = {v.name: v.type.tensor_type for v in (*proof.graph.value_info, *proof.graph.output)
+                if v.type.HasField('tensor_type') and v.type.tensor_type.HasField('shape')}
+    graph_inputs = set()
+    for v in proof.graph.input:
+        graph_inputs.add(v.name)
+        if v.type.HasField('tensor_type'):
+            inferred.setdefault(v.name, v.type.tensor_type)
+    initializers = {}
     for t in proof.graph.initializer:
+        initializers[t.name] = t
         inferred.setdefault(t.name, helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type)
     declared = {v.name: v.type.tensor_type for v in g.output}
-    consumed = {x for n in g.node for x in n.input}
+    consumed = {x for n in proof.graph.node for x in n.input if x}
+    producers = {y: n for n in proof.graph.node for y in n.output if y}
+
+    def const_bool(name):
+        if name in graph_inputs:
+            return None
+        t = initializers.get(name)
+        if t is None:
+            p = producers.get(name)
+            if p is not None and p.op_type == 'Constant':
+                t = next((a.t for a in p.attribute if a.name == 'value'), None)
+        if t is None or t.data_location or t.external_data or t.HasField('segment'):
+            return None
+        from onnx import numpy_helper
+        return numpy_helper.to_array(t)
+
+    def terminal_empty(name):
+        n = producers.get(name)
+        if n is None or n.op_type not in ('NonZero', 'Compress', 'Unique'):
+            return None
+        if any(y in consumed for y in n.output if y):
+            return None
+        xt = inferred.get(n.input[0])
+        xd = static_dims(xt)
+        if xd is None:
+            return None
+        if n.op_type == 'NonZero':
+            return (TensorProto.INT64, [len(xd), 0]) if xd and 0 in xd and xt.elem_type in supported else None
+        if xt.elem_type not in TYPES:
+            return None
+        axis = next((a.i for a in n.attribute if a.name == 'axis'), None)
+        if axis is not None and not (-len(xd) if version >= 11 else 0) <= axis < len(xd):
+            return None
+        if n.op_type == 'Compress':
+            cd = static_dims(inferred.get(n.input[1]))
+            if cd is None or len(cd) != 1:
+                return None
+            if axis is None:
+                limit, out_dims = math.prod(xd), [0]
+            else:
+                axis %= len(xd)
+                limit, out_dims = xd[axis], [*xd[:axis], 0, *xd[axis+1:]]
+            if limit == 0 or cd[0] == 0:
+                return xt.elem_type, out_dims
+            mask = const_bool(n.input[1])
+            if mask is not None and not mask[:limit].any():
+                return xt.elem_type, out_dims
+            return None
+        if (axis is None and 0 in xd) or (axis is not None and xd[axis] == 0):
+            slot = list(n.output).index(name)
+            return (TensorProto.INT64 if slot else xt.elem_type), ([0] if slot or axis is None else list(xd))
+        return None
     empty = {}
     for v in proof.graph.output:
-        t = v.type.tensor_type
+        t = inferred.get(v.name)
         dims = static_dims(t)
-        if v.name in consumed or t.elem_type not in TYPES or dims is None or 0 not in dims:
-            continue
+        if t is not None and t.elem_type in TYPES and dims is not None and 0 in dims:
+            elem_type = t.elem_type
+        else:
+            derived = terminal_empty(v.name)
+            if derived is None:
+                continue
+            elem_type, dims = derived
         orig = declared[v.name]
-        orig_dims = static_dims(orig)
-        if orig_dims is not None and (orig.elem_type != t.elem_type or orig_dims != dims):
+        if ((orig.elem_type and orig.elem_type != elem_type)
+                or (orig.HasField('shape') and (
+                    len(orig.shape.dim) != len(dims)
+                    or any(d.HasField('dim_value') and d.dim_value != size
+                           for d, size in zip(orig.shape.dim, dims))))):
             return model, {}
-        empty[v.name] = dict(shape=dims, onnx_type=TensorProto.DataType.Name(t.elem_type))
+        empty[v.name] = dict(shape=dims, onnx_type=TensorProto.DataType.Name(elem_type))
     if not empty:
         return model, {}
     result = specialized if fixed else deepcopy(model)
@@ -1334,10 +1405,13 @@ def _empty_outputs(model):
     from import_onnx import _new_nodes
     nodes, _, literal, emit = _new_nodes(g)
     live = {v.name for v in g.output if v.name not in empty}
+    dead_ok = set(empty)
     for i in reversed(range(len(g.node))):
         n = g.node[i]
         if live.isdisjoint(n.output):
-            del g.node[i]
+            if not dead_ok.isdisjoint(n.output):
+                dead_ok.update(x for x in n.input if x)
+                del g.node[i]
             continue
         if n.op_type == 'Split' and any(y in empty for y in n.output):
             # A zero-length interval consumes no input. Retain all other
@@ -1367,6 +1441,7 @@ def _empty_outputs(model):
                     and live.isdisjoint(n.output[2:])
                     and x_dims is not None and len(x_dims) == 3 and x_dims[length] == 0
                     and same_tensor(inferred.get(state), inferred.get(n.input[3]))):
+                dead_ok.update(x for x in n.input if x and x != n.input[3])
                 n.CopyFrom(helper.make_node('Identity', [n.input[3]], [state]))
             elif (n.op_type == 'CausalConvWithState' and out in live and state not in live
                   and live.isdisjoint(n.output[2:])):
@@ -1386,6 +1461,7 @@ def _empty_outputs(model):
                 if activation != b'none':
                     emit('Mul', z, emit('Sigmoid', z))
                 nodes[-1].output[0] = out
+                dead_ok.update(x for x in n.input[3:] if x)
                 live.update(x for x in n.input[:3] if x)
                 del g.node[i]
                 for node in reversed(nodes):
@@ -1393,11 +1469,21 @@ def _empty_outputs(model):
                 nodes.clear()
                 continue
         live.update(x for x in n.input if x)
+    existing = {v.name for v in g.value_info}
+    produced = {y for n in g.node for y in n.output if y}
     for i in reversed(range(len(g.output))):
-        if g.output[i].name in empty:
-            if any(g.output[i].name in n.output for n in g.node):
-                g.value_info.append(g.output[i])
+        name = g.output[i].name
+        if name in empty:
+            if name in produced and name not in live:
+                del empty[name]
+                continue
+            if name in produced and name not in existing:
+                dtype = TensorProto.DataType.Value(empty[name]['onnx_type'])
+                g.value_info.append(helper.make_tensor_value_info(name, dtype, empty[name]['shape']))
+                existing.add(name)
             del g.output[i]
+    if not empty or (not g.output and g.node):
+        return model, {}
     return result, empty
 
 
@@ -1555,7 +1641,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         slices(graph, constants, values)
     if dtype is None and calibration is None:
         logical = pack_ranks(graph, values, constants)
-        ranges = _code_ranges(graph, constants, values)
+        ranges = _code_ranges(graph, constants, values, literals)
         if ranges:
             _fold_image_padding(graph, constants, values, ranges)
         if fuse:
@@ -1716,6 +1802,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             spec = tensors.get(x, {})
             if 'scale' in spec:
                 cmd.extend(['affine', spec['scale'], spec['zero']])
+            elif x in ranges:
+                cmd.extend(['affine', *map(str, ranges[x])])
             copies.append(subprocess.check_output(cmd, input=numpy_helper.to_array(t).tobytes()))
             names.append([x])
         if copies:
@@ -1891,7 +1979,7 @@ def emulate(directory, compiler, inputs, *, steps=None):
         rows, capacity = spec['outer'], spec['capacity']
         data = outputs[name]
         width, rest = divmod(len(data), rows * capacity)
-        if not width or rest or count > capacity:
+        if not width or rest or count > capacity or count != spec.get('expected', count):
             raise ValueError(f'invalid bounded result for {name!r}')
         stride = capacity * width
         if count < capacity:

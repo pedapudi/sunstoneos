@@ -67,25 +67,30 @@ static u32 *scale_q31(u32 *p, u32 group, u32 slot, int right_only)
 
 static u32 *shader_scale_q31(u32 *p, int sign, int right_only)
 {
-    if (right_only) return scale_q31(p, TEMP, 1, 1);
-    /* Bias is consumed. Form t1.yz = max(s,0), max(-s,0).
-     * Signed rows already carry -s in Z and the rounding offset in W. */
+    if (sign && right_only) return scale_q31(p, TEMP, 1, 1);
+    /* Bias is consumed. Form t1.yz = max(s,0), max(-s,0), skipping
+     * the clamp when unsigned rows only shift right. Signed rows
+     * already carry -s in Z and the rounding offset in W. */
     shader_instruction(p, ADD, S32, 1, sign ? 2 : 4);
     shader_source(p, 0, UNIFORM, STEP, Z);
     shader_source(p, 2, TEMP, 1, sign ? Z : Y);
     p[3] |= 1u << 22;
-    shader_instruction(p + 4, CLAMP, S32, 1, 6);
-    p[5] |= 1u << 10;
-    shader_source(p + 4, 0, TEMP, 1, XYZW);
-    shader_source(p + 4, 1, UNIFORM, STEP, X);
-    if (sign) return scale_q31(p + 8, TEMP, 1, 0);
-    shader_instruction(p + 8, LSHIFT, U32, 1, 8);
-    shader_source(p + 8, 0, UNIFORM, STEP, Y);
-    shader_source(p + 8, 2, TEMP, 1, Z);
-    shader_instruction(p + 12, RSHIFT, U32, 1, 8);
-    shader_source(p + 12, 0, TEMP, 1, W);
-    immediate(p + 12, 1);
-    return scale_q31(p + 16, TEMP, 1, 0);
+    p += 4;
+    if (!right_only) {
+        shader_instruction(p, CLAMP, S32, 1, 6);
+        p[1] |= 1u << 10;
+        shader_source(p, 0, TEMP, 1, XYZW);
+        shader_source(p, 1, UNIFORM, STEP, X);
+        p += 4;
+    }
+    if (sign) return scale_q31(p, TEMP, 1, 0);
+    shader_instruction(p, LSHIFT, U32, 1, 8);
+    shader_source(p, 0, UNIFORM, STEP, Y);
+    shader_source(p, 2, TEMP, 1, Z);
+    shader_instruction(p + 4, RSHIFT, U32, 1, 8);
+    shader_source(p + 4, 0, TEMP, 1, W);
+    immediate(p + 4, 1);
+    return scale_q31(p + 8, TEMP, 1, right_only);
 }
 
 static u32 *shader_pack_i8(u32 *p, u32 limit)

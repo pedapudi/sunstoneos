@@ -42,31 +42,48 @@ def _bits(dtype):
     return {T.FLOAT: T.UINT32, T.DOUBLE: T.UINT64, T.FLOAT16: T.UINT16, T.BFLOAT16: T.UINT16}.get(dtype, T.UINT8)
 
 
-def _scale(x, encode, emit, u, saturate, rounding):
-    # E8M0 has the binary32 exponent bias. Code zero denotes 2^-127
-    # (a binary32 subnormal), and 255 denotes NaN.
+def _scale(x, peer, encode, emit, lit, saturate, rounding):
+    # E8M0 uses the binary32 exponent bias: code 0 denotes 2^-127 (subnormal
+    # in binary32, normal in binary64), and code 255 denotes NaN.
+    e, m, bias, _ = FORMATS[peer]
+    word = _bits(peer)
+    delta = bias - 127
+    inf = ((1 << e) - 1) << m
+    lo = (delta << m) if delta else (1 << (m - 1))
+    hi = (delta + 254) << m
+
+    def u(v):
+        return lit(v, word)
+
     if not encode:
-        exp = emit('Cast', x, to=T.UINT32)
-        bits = emit('BitShift', exp, u(23), direction='LEFT')
-        bits = emit('Where', emit('Equal', exp, u(0)), u(1 << 22), bits)
-        bits = emit('Where', emit('Equal', exp, u(255)), u(0x7fc00000), bits)
-        return emit('BitCast', bits, to=T.FLOAT)
-    bits = emit('BitwiseAnd', emit('BitCast', x, to=T.UINT32), u(0x7fffffff))
-    exp = emit('BitShift', bits, u(23), direction='RIGHT')
+        exp = emit('Cast', x, to=word)
+        biased = emit('Add', exp, u(delta)) if delta else exp
+        bits = emit('BitShift', biased, u(m), direction='LEFT')
+        if not delta:
+            bits = emit('Where', emit('Equal', exp, u(0)), u(lo), bits)
+        bits = emit('Where', emit('Equal', exp, u(255)), u(inf | (1 << (m - 1))), bits)
+        return emit('BitCast', bits, to=peer)
+    bits = emit('BitwiseAnd', emit('BitCast', x, to=word), u((1 << (e + m)) - 1))
+    exp = emit('BitShift', bits, u(m), direction='RIGHT')
     if rounding != b'down':
         if rounding not in (b'nearest', b'up'):
             raise ValueError('invalid E8M0 rounding mode')
-        # Between 2^-127 and 2^-126 the fraction itself is the significand.
-        threshold = (1 << 22) if rounding == b'nearest' else 1
-        sub = (3 << 21) if rounding == b'nearest' else (1 << 22) + 1
-        bound = emit('Where', emit('Equal', exp, u(0)), u(sub), u(threshold))
-        inc = emit('GreaterOrEqual', emit('BitwiseAnd', bits, u(0x7fffff)), bound)
+        threshold = (1 << (m - 1)) if rounding == b'nearest' else 1
+        if delta:
+            bound = u(threshold)
+        else:
+            # Between 2^-127 and 2^-126 the binary32 fraction itself is the significand.
+            sub = (3 << (m - 2)) if rounding == b'nearest' else lo + 1
+            bound = emit('Where', emit('Equal', exp, u(0)), u(sub), u(threshold))
+        inc = emit('GreaterOrEqual', emit('BitwiseAnd', bits, u((1 << m) - 1)), bound)
         exp = emit('Where', inc, emit('Add', exp, u(1)), exp)
+    if delta:
+        exp = emit('Where', emit('Less', exp, u(delta)), u(0), emit('Sub', exp, u(delta)))
     code = emit('Min', exp, u(254 if saturate else 255))
     # Check the unrounded input. With saturation disabled, even a value
     # just outside the representable interval must map to NaN.
-    special = (emit('Greater', bits, u(0x7f800000)) if saturate else
-               emit('Or', emit('Less', bits, u(1 << 22)), emit('Greater', bits, u(254 << 23))))
+    special = (emit('Greater', bits, u(inf)) if saturate else
+               emit('Or', emit('Less', bits, u(lo)), emit('Greater', bits, u(hi))))
     return emit('Cast', emit('Where', special, u(255), code), to=T.UINT8)
 
 
@@ -125,16 +142,21 @@ def floating(x, src, dst, emit, lit, saturate=1, rounding=b'up'):
         raise ValueError('saturate must be 0 or 1')
     if src == dst:
         return emit('Identity', x)
-    if T.FLOAT16 in (src, dst) and (src in SMALL or dst in SMALL):
-        # E8M0 shares the binary32 exponent bias.
-        if src == T.FLOAT16:
-            return floating(emit('Cast', x, to=T.FLOAT), T.FLOAT, dst, emit, lit, saturate, rounding)
+    if src in SMALL and dst in SMALL:
+        # Every small format (including E8M0) widens losslessly to binary32.
+        return floating(floating(x, src, T.FLOAT, emit, lit), T.FLOAT, dst, emit, lit, saturate, rounding)
+    if src in (T.FLOAT16, T.BFLOAT16) and dst in SMALL:
+        return floating(emit('Cast', x, to=T.FLOAT), T.FLOAT, dst, emit, lit, saturate, rounding)
+    if dst in (T.FLOAT16, T.BFLOAT16) and src in SMALL:
         return emit('Cast', floating(x, src, T.FLOAT, emit, lit), to=dst)
+    if {src, dst} == {T.FLOAT16, T.BFLOAT16}:
+        return emit('Cast', emit('Cast', x, to=T.FLOAT), to=dst)
     if E8 in (src, dst):
-        if T.FLOAT not in (src, dst):
-            raise ValueError('E8M0 requires a binary32 or binary16 peer')
-        return _scale(x, dst == E8, emit, lambda v: lit(v, T.UINT32), saturate, rounding)
-    if src not in FORMATS or dst not in FORMATS or (src in SMALL and dst in SMALL):
+        peer = src if dst == E8 else dst
+        if peer not in (T.FLOAT, T.DOUBLE):
+            raise ValueError('unsupported E8M0 peer')
+        return _scale(x, peer, dst == E8, emit, lit, saturate, rounding)
+    if src not in FORMATS or dst not in FORMATS:
         raise ValueError('unsupported floating conversion')
     small, large = sorted((src, dst), key=lambda t: FORMATS[t][1])
     e, m, bias, kind = FORMATS[small]
@@ -201,33 +223,57 @@ def floating(x, src, dst, emit, lit, saturate=1, rounding=b'up'):
 
 
 _WIDE = {T.INT64, T.UINT64}
-_INTS = _WIDE | {T.INT32, T.UINT32, T.INT16, T.UINT16, T.INT8, T.UINT8, T.BOOL}
+_INT_SPEC = {
+    T.INT8: (8, True), T.UINT8: (8, False),
+    T.INT16: (16, True), T.UINT16: (16, False),
+    T.INT32: (32, True), T.UINT32: (32, False),
+    T.INT64: (64, True), T.UINT64: (64, False),
+}
+_INTS = _INT_SPEC.keys() | {T.BOOL}
 
 
 def wide_cast(src, dst):
     return ((src in _WIDE and dst in (T.FLOAT, T.FLOAT16, T.BFLOAT16)) or
-            (dst in _WIDE and src in (T.FLOAT, T.FLOAT16, T.BFLOAT16)))
+            (dst in _WIDE and src in (T.FLOAT, T.FLOAT16, T.BFLOAT16)) or
+            (src in (T.INT32, T.UINT32) and dst == T.BFLOAT16))
 
 
-def _integer_float(x, src, dst, emit, lit):
+def _integer_float(x, src, dst, emit, lit, saturate=1, rounding=b'up'):
     """Normalize a magnitude once. Round before dropping any low bits."""
+    if saturate not in (0, 1):
+        raise ValueError('saturate must be 0 or 1')
+
     def u(v):
         return lit(v, T.UINT64)
 
     def shift(v, k):
         return emit('BitShift', v, u(k), direction='RIGHT')
 
-    e, m, bias, _ = FORMATS[dst]
+    signed = src in (T.INT64, T.INT32, T.INT16, T.INT8)
     if src not in _WIDE:
-        x = emit('Cast', x, to=T.INT64)
-        src = T.INT64
+        src = T.INT64 if signed else T.UINT64
+        x = emit('Cast', x, to=src)
     mag = x
-    if src == T.INT64:
+    if signed:
         mag = emit('Cast', x, to=T.UINT64)
         negative = emit('Less', x, lit(0, src))
         mag = emit('Where', negative, emit('Sub', u(0), mag), mag)
     zeros = emit('Clz', mag)
     norm = emit('BitShift', mag, zeros, direction='LEFT')
+    if dst == E8:
+        # Nonzero 64-bit integers lie in [1, 2^64-1], so floor exponent 63-zeros
+        # maps to E8M0 codes [127, 190] without underflow or overflow.
+        exp = emit('Sub', u(190), zeros)
+        if rounding != b'down':
+            if rounding not in (b'nearest', b'up'):
+                raise ValueError('invalid E8M0 rounding mode')
+            bound = u(1 << 62 if rounding == b'nearest' else 1)
+            inc = emit('GreaterOrEqual', emit('BitwiseAnd', norm, u((1 << 63) - 1)), bound)
+            exp = emit('Where', inc, emit('Add', exp, u(1)), exp)
+        code = emit('Where', emit('Equal', mag, u(0)), u(0 if saturate else 255), exp)
+        return emit('Cast', code, to=T.UINT8)
+
+    e, m, bias, kind = FORMATS[dst]
     cut = 63 - m
     top = shift(norm, cut)
     tail = emit('BitwiseAnd', norm, u((1 << cut) - 1))
@@ -238,24 +284,38 @@ def _integer_float(x, src, dst, emit, lit):
     exp = emit('Sub', u(bias + 62), zeros)
     exp = emit('BitShift', exp, u(m), direction='LEFT')
     bits = emit('Add', exp, emit('Add', top, increment))
+    bits = emit('Where', emit('Equal', mag, u(0)), u(0), bits)
+    over = None
     if dst == T.FLOAT16:
         bits = emit('Min', bits, u(31 << m))
-    bits = emit('Where', emit('Equal', mag, u(0)), u(0), bits)
-    if src == T.INT64:
+    elif dst in SMALL:
+        magbits = e + m
+        inf = ((1 << e) - 1) << m
+        maximum = inf - 1 if kind == 'ieee' else (1 << magbits) - 1 - (kind == 'fn')
+        nan = inf + (1 << (m - 1)) if kind == 'ieee' else (1 << magbits) - 1
+        overflow = maximum if (kind == 'finite' or saturate) else (inf if kind == 'ieee' else nan)
+        over = emit('Greater', bits, u(maximum))
+        bits = emit('Where', over, u(overflow), bits)
+    if signed:
         bits = emit('Where', negative, emit('BitwiseOr', bits, u(1 << (e+m))), bits)
+    if over is not None and kind == 'fnuz' and not saturate:
+        bits = emit('Where', over, u(1 << (e+m)), bits)
     if dst != T.DOUBLE:
         bits = emit('Cast', bits, to=_bits(dst))
-    return emit('BitCast', bits, to=dst)
+    return bits if dst in SMALL else emit('BitCast', bits, to=dst)
 
 
 def _float_integer(x, src, dst, emit, lit):
     """Shift the normalized significand to integer units, truncating toward zero."""
+    if dst not in _INT_SPEC:
+        raise ValueError('unsupported float-to-integer destination')
     if src in (T.FLOAT16, T.BFLOAT16):
         src, x = T.FLOAT, emit('Cast', x, to=T.FLOAT)
     def u(v):
         return lit(v, T.UINT64)
 
     e, m, bias, _ = FORMATS[src]
+    width, signed = _INT_SPEC[dst]
     bits = emit('BitCast', x, to=_bits(src))
     if src != T.DOUBLE:
         bits = emit('Cast', bits, to=T.UINT64)
@@ -266,9 +326,8 @@ def _float_integer(x, src, dst, emit, lit):
     norm = emit('BitShift', sig, u(63-m), direction='LEFT')
     count = emit('Sub', u(bias+63), emit('Min', exp, u(bias+63)))
     value = emit('BitShift', norm, count, direction='RIGHT')
-    signed = dst in (T.INT64, T.INT32, T.INT16, T.INT8)
-    limit = 1 << (63 if signed else 64)
-    over = emit('Greater', exp, u(bias + (62 if signed else 63)))
+    limit = 1 << (width - 1 if signed else width)
+    over = emit('Greater', exp, u(bias + (width - 2 if signed else width - 1)))
     value = emit('Where', over, u(limit-1), value)
     if signed:
         neg = emit('Where', over, u(limit), emit('Sub', u(0), value))
@@ -285,26 +344,34 @@ def cast(x, src, dst, attrs, emit, lit):
     if src in INTEGER:
         x = integer(x, src, False, emit, lit)
         src = T.INT8 if INTEGER[src][1] else T.UINT8
-    if src in _INTS and (dst == T.DOUBLE or wide_cast(src, dst)):
-        return _integer_float(x, src, dst, emit, lit)
+    if src in SMALL and dst in (_INTS | INTEGER.keys()):
+        # Every small format widens losslessly to binary32.
+        return cast(floating(x, src, T.FLOAT, emit, lit), T.FLOAT, dst, attrs, emit, lit)
+    if src in _INTS and (dst == T.DOUBLE or dst in SMALL or wide_cast(src, dst)):
+        return _integer_float(x, src, dst, emit, lit, attrs.get('saturate', 1), attrs.get('round_mode', b'up'))
     if src == T.DOUBLE and dst == T.BOOL:
         bits = emit('BitCast', x, to=T.UINT64)
         return emit('Greater', emit('BitwiseAnd', bits, lit((1 << 63)-1, T.UINT64)), lit(0, T.UINT64))
     if dst in _INTS and (src == T.DOUBLE or wide_cast(src, dst)):
         return _float_integer(x, src, dst, emit, lit)
     if dst in INTEGER:
-        if src in SMALL or src == T.DOUBLE:
-            raise ValueError('unsupported narrow integer source')
         if src in (T.INT64, T.UINT64, T.UINT32):
             return emit('Cast', emit('BitwiseAnd', x, lit((1 << INTEGER[dst][0]) - 1, src)), to=T.UINT8)
-        if src in (T.FLOAT, T.FLOAT16, T.BFLOAT16):
+        if src in (T.DOUBLE, T.FLOAT, T.FLOAT16, T.BFLOAT16):
             # A float outside the destination range after truncation has
             # undefined Cast semantics. Choose zero, as in the ONNX evaluator.
-            if src != T.FLOAT:
-                x = emit('Cast', x, to=T.FLOAT)
             bits, signed = INTEGER[dst]
             bound = 1 << (bits - signed)
             lo = -bound if signed else 0
+            if src == T.DOUBLE:
+                valid = emit('And',
+                             double('Greater', (x, lit(float(lo - 1), T.DOUBLE)), {}, emit, lit),
+                             double('Less', (x, lit(float(bound), T.DOUBLE)), {}, emit, lit))
+                x = emit('Where', valid, _float_integer(x, T.DOUBLE, T.INT32, emit, lit), lit(0, T.INT32))
+                return integer(x, dst, True, emit, lit)
+            if src != T.FLOAT:
+                x = emit('Cast', x, to=T.FLOAT)
+            x = emit('Where', emit('IsNaN', x), lit(0), x)
             valid = emit('And', emit('Greater', x, lit(lo - 1)), emit('Less', x, lit(bound)))
             x = emit('Where', valid, x, lit(0))
         if src != T.INT32:

@@ -408,7 +408,18 @@ int softmax_sdk(const struct nbg_model *m, u32 first, u32 src, u32 cols, float s
     if (!__builtin_isnormal(scale) || scale <= 0 || !__builtin_isfinite(scale * 255) ||
         !softmax_lower(1, cols, scale, zero, 0, 1, *d, *p, coeff, &sram)) return 0;
     u32 ring = (cols + 255) & ~255u, end = src + ring;
-    if ((src & 255) || end > m->header.vip_sram_bytes || src < d[EXP_SUM][13]) return 0;
+    /* The SDK can place the exponential ring on either side of the
+     * live logits. Require both passes to use the same disjoint span. */
+    struct nbg_operation exp;
+    struct nbg_patch dst;
+    u32 span = d[EXP_SUM][13] - BASE, limit = m->header.vip_sram_bytes;
+    if (!nbg_model_operation(m, first + EXP_SUM, &exp) || exp.patch_count != 6 ||
+        !nbg_model_patch(m, exp.first_patch + 3, &dst)) return 0;
+    u32 base = dst.source_offset;
+    if (((src | base) & 255) || src < BASE || base < BASE || src > limit || ring > limit - src ||
+        base > limit || span > limit - base || (src < base + span && base < end)) return 0;
+    p[6][4] = p[12][4] = base;
+    p[7][4] = p[13][4] = base + span;
     tables(coeff, 1, 0);
     u32 banks = m->sections[NBG_COEFF_TABLE].bytes / 8;
     if (banks < 3) return 0;

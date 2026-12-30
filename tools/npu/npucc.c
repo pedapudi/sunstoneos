@@ -2868,7 +2868,7 @@ static int valid_dot_rows(const void *table, u32 outputs, u32 k, u32 pitch, int 
                           int *right_only)
 {
     const int8_t *row = table;
-    *right_only = sign;
+    *right_only = 1;
     for (u32 i = 0; i < outputs; ++i, row += pitch) {
         int32_t params[4];
         memcpy(params, row + pitch - 16, 16);

@@ -1528,6 +1528,15 @@ else:
                              None, work / 'npucc', path, fuse=True)
             assert emulate(path, work / 'npucc', dict(x=x), steps=100000)['y'] == x.astype('<f4').tobytes()
 
+            # Binary32 would round these endpoints out of the signed 4-bit range.
+            x = np.array([-9., np.nextafter(-9., 0.), -0., np.nextafter(8., 0.), 8., np.nan], '<f8')
+            g = helper.make_graph([node('Cast', ['x'], ['y'], to=T.INT4)], 'narrow int',
+                                  [info('x', T.DOUBLE, x.shape)], [info('y', T.INT4, x.shape)])
+            path = d / 'double-int4'
+            compile_sequence(helper.make_model(g, opset_imports=[helper.make_opsetid('', 24)]),
+                             None, work / 'npucc', path, fuse=True)
+            assert emulate(path, work / 'npucc', dict(x=x), steps=200000)['y'] == bytes([0, 8, 0, 7, 0, 0])
+
         # Preserve the high word across integer casts. Divisors and
         # comparisons straddle the sign bit, and prefix sums can wrap.
         x = np.array([2**63-1, -1, -2**63, 2**32+2, -3, 2**31], '<i8')

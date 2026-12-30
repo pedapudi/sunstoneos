@@ -1,4 +1,4 @@
-"""Lower terminal unknown-count NonZero, Compress and Unique outputs to bounded static tensors."""
+"""Lower terminal NonZero, Compress and Unique outputs to bounded static tensors."""
 from copy import deepcopy
 import math
 
@@ -17,28 +17,31 @@ def _static_dims(tensor_type):
     return tuple(dims)
 
 
-def _is_dynamic_output(value_info, expected_rank, dyn_axis, fixed_dims, expected_type):
+def _output_length(value_info, expected_rank, dyn_axis, fixed_dims, expected_type, capacity):
+    """Validate a bounded output tensor type and return (ok, expected_length_or_None)."""
     if not value_info.type.HasField('tensor_type'):
-        return False
+        return False, None
     tt = value_info.type.tensor_type
     if tt.elem_type not in (0, expected_type):
-        return False
+        return False, None
     if not tt.HasField('shape'):
-        return True
+        return True, None
     dims = tt.shape.dim
-    if len(dims) != expected_rank or dims[dyn_axis].HasField('dim_value'):
-        return False
+    if len(dims) != expected_rank:
+        return False, None
     for axis, size in fixed_dims.items():
         if dims[axis].HasField('dim_value') and dims[axis].dim_value != size:
-            return False
-    return True
+            return False, None
+    if dims[dyn_axis].HasField('dim_value'):
+        declared = dims[dyn_axis].dim_value
+        if not 0 <= declared <= capacity:
+            return False, None
+        return True, declared
+    return True, None
 
 
-def _is_inverse_output(value_info, length):
-    if not value_info.type.HasField('tensor_type'):
-        return False
-    tt = value_info.type.tensor_type
-    if tt.elem_type not in (0, T.INT64):
+def _is_inverse_type(tt, length):
+    if tt is None or tt.elem_type not in (0, T.INT64):
         return False
     if not tt.HasField('shape'):
         return True
@@ -47,10 +50,11 @@ def _is_inverse_output(value_info, length):
 
 
 def lower(model, private_ops):
-    """Rewrite terminal dynamic-axis NonZero, Compress and Unique outputs to upper-bounded
+    """Rewrite terminal NonZero, Compress and Unique outputs to upper-bounded
     static outputs paired with hidden UINT32 scalar counts.
 
-    Returns (model, bounded_outputs), leaving static exact-count outputs untouched.
+    Returns (model, bounded_outputs), recording declared static lengths as
+    'expected' while preserving symbolic outputs without 'expected'.
     """
     g = model.graph
     if not any(not n.domain and n.op_type in ('NonZero', 'Compress', 'Unique') for n in g.node):
@@ -108,21 +112,31 @@ def lower(model, private_ops):
             if math.prod(shape) * 8 >= 2**32:
                 raise ValueError('selection exceeds the 32-bit device address space')
             outs = tuple(n.output) + ('',) * (4 - len(n.output))
+            expected = None
             for slot, name in enumerate(outs):
                 if not name:
                     continue
                 if slot == 2:  # The inverse always has the original axis length.
-                    if name in outputs and not _is_inverse_output(outputs[name], total):
+                    if name in outputs:
+                        tt = outputs[name].type.tensor_type if outputs[name].type.HasField('tensor_type') else None
+                        if name in annotated or not _is_inverse_type(tt, total):
+                            break
+                    elif name in values and not _is_inverse_type(values[name], total):
                         break
                     continue
                 if name not in outputs or name in annotated or name in consumers:
                     break
                 fixed = {} if slot else {i: d for i, d in enumerate(shape) if i != pos}
-                if not _is_dynamic_output(outputs[name], len(fixed)+1, 0 if slot else pos,
-                                          fixed, T.INT64 if slot else x_type):
+                ok, declared = _output_length(outputs[name], len(fixed)+1, 0 if slot else pos,
+                                              fixed, T.INT64 if slot else x_type, total)
+                if not ok:
                     break
+                if declared is not None:
+                    if expected is not None and expected != declared:
+                        break
+                    expected = declared
             else:
-                targets[idx] = ('Unique', x, x_type, shape, axis, is_sorted, total, outs)
+                targets[idx] = ('Unique', x, x_type, shape, axis, is_sorted, total, outs, expected)
             continue
         if len(n.output) != 1:
             continue
@@ -157,13 +171,15 @@ def lower(model, private_ops):
             if rank * total * 8 >= 2**32:
                 continue
             dyn_axis = int(target == idx)
-            if not _is_dynamic_output(outputs[y], 2, dyn_axis, {1-dyn_axis: rank}, T.INT64):
+            ok, expected = _output_length(outputs[y], 2, dyn_axis, {1-dyn_axis: rank}, T.INT64, total)
+            if not ok:
                 continue
             if target != idx:
                 drop.add(idx)
             outer, inner = (rank, 1) if dyn_axis else (1, rank)
             out_shape = [rank, total] if dyn_axis else [total, rank]
-            targets[target] = ('NonZero', x, x_type, dims, None, total, outer, inner, out_shape, T.INT64)
+            targets[target] = ('NonZero', x, x_type, dims, None, total, outer, inner,
+                               out_shape, T.INT64, expected)
         else:
             if len(n.input) != 2 or not n.input[0] or not n.input[1] or set(attrs) - {'axis'}:
                 continue
@@ -195,11 +211,12 @@ def lower(model, private_ops):
             # Compaction stores a 32-bit index per candidate in one image.
             if max(4, outer * inner * itemsize) * capacity >= 2**32:
                 raise ValueError('selection exceeds the 32-bit device address space')
-            if not _is_dynamic_output(outputs[y], expected_rank, dyn_axis, fixed, x_type):
+            ok, expected = _output_length(outputs[y], expected_rank, dyn_axis, fixed, x_type, capacity)
+            if not ok:
                 continue
             out_shape = [capacity] if axis is None else [*dims[:axis], capacity, *dims[axis + 1:]]
             targets[idx] = ('Compress', x, x_type, dims, axis, capacity, outer, inner,
-                            out_shape, x_type)
+                            out_shape, x_type, expected)
 
     if not targets:
         return model, {}
@@ -250,7 +267,7 @@ def lower(model, private_ops):
             nodes.append(n)
             continue
         if targets[idx][0] == 'Unique':
-            _, x, x_type, dims, axis, is_sorted, total, outs = targets[idx]
+            _, x, x_type, dims, axis, is_sorted, total, outs, expected = targets[idx]
             out_y, out_idx, out_inv, out_cnt = outs
             pos = axis or 0
             outer, inner = math.prod(dims[:pos]), math.prod(dims[pos+1:])
@@ -267,8 +284,11 @@ def lower(model, private_ops):
                 if not count_name:
                     count_name = fresh()
                     rg.output.append(helper.make_tensor_value_info(count_name, T.UINT32, []))
-                bounded_outputs[name] = dict(count=count_name, outer=1 if slot else outer,
-                                             capacity=total, inner=1 if slot else inner)
+                spec = dict(count=count_name, outer=1 if slot else outer,
+                            capacity=total, inner=1 if slot else inner)
+                if expected is not None:
+                    spec['expected'] = expected
+                bounded_outputs[name] = spec
 
             x_1d = x if axis is not None else emit('Reshape', x, vector(dims))
             if total == 1:
@@ -378,13 +398,16 @@ def lower(model, private_ops):
                     emit('Gather', group_unsorted, inv_order, axis=0, dst=out_inv)
             continue
 
-        op, x, x_type, dims, axis, capacity, outer, inner, out_shape, out_dtype = targets[idx]
+        op, x, x_type, dims, axis, capacity, outer, inner, out_shape, out_dtype, expected = targets[idx]
         y = n.output[0]
         count_name = fresh()
         rewritten_outputs.add(y)
         out_map[y].CopyFrom(helper.make_tensor_value_info(y, out_dtype, out_shape))
         rg.output.append(helper.make_tensor_value_info(count_name, T.UINT32, []))
-        bounded_outputs[y] = dict(count=count_name, outer=outer, capacity=capacity, inner=inner)
+        spec = dict(count=count_name, outer=outer, capacity=capacity, inner=inner)
+        if expected is not None:
+            spec['expected'] = expected
+        bounded_outputs[y] = spec
 
         if op == 'NonZero':
             if x_type == T.BOOL:

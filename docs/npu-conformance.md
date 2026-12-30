@@ -102,7 +102,8 @@ NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
 for floats. Refreshing the affected cases raised matches from 1,173 to
-1,475. The compiler rejected 94 cases. For variable outputs compare
+1,476. The compiler rejected 93 cases. All ten original `Unique` cases
+passed, including declared output lengths. For variable outputs compare
 the returned shape and values, allowing spare capacity in the device
 buffer. All 11 NonMaxSuppression cases matched through both emulators.
 All eleven LogCumSumExp cases passed, including NaN prefixes. Four BF16
@@ -1083,6 +1084,45 @@ Earlier [runs](evidence/npu.jsonl) timed out. A prefix completed the
 first filter and stalled after adding the first pool. The working version
 respects the [spatial and reduction tile limits](vendor-firmware/data/npu-image-schedule.json)
 and drains the final pool. The run did not isolate which change was necessary.
+
+### Sustained classification
+
+[Run 1798641023184374143-32e0c376](evidence/npu.jsonl) used the eight
+[COCO8 photos](sources.md#image-classifier-references) in numeric order,
+converted to RGB and resized to 224 × 224 with Pillow 12.1.1 bilinear
+interpolation. On the host the default compiler matched all 8,008 LiteRT
+2.14 reference codes. With `--keep-rgb --single-round` it matched all
+8,008 SDK codes. The two rounding modes differed at 79 positions by at
+most eight codes and agreed on every top class. These comparisons measure
+agreement between implementations. The inputs have no ImageNet labels.
+
+The independent host emulator replayed the original SDK binary on seven
+of these images and MobileNet V1 on one input. All 8,008 codes matched
+the SDK. A separate negative check rejected a gap in the input rows and
+overlap between live logits and the Softmax scratch buffer.
+
+For the default two-round path, [run 1798643161966654348-fc6a9ec9](evidence/npu.jsonl)
+compared two packs with the same 142 graphs. When no unsigned filter
+shifts left, the compiler can omit the clamp and left shift. After eight
+warmup frames per pack, two cycles of baseline, revised, revised, baseline
+ran eight images per block. Submission through release fell from 415.241
+to 413.545 ms per frame (0.41%). All 80,080 codes matched LiteRT.
+The single-round schedule below uses the convolution engine directly.
+
+On 3-1, CPU image preparation and 3,219,194 verified GPU jobs overlapped
+419 seconds of inference. After six minutes of warmup, two cycles of
+SDK, native, native, SDK ran 2,880 frames per block. Every frame matched
+all 1,001 SDK codes. Mean wall time was 2.531 ms native and 2.577 ms SDK,
+a 1.79% reduction. Device busy times were 2.488 and 2.534 ms. Free memory
+was unchanged across block boundaries. Peak temperature was 55.986 °C
+with no throttling. The largest change in a sensor's mean between halves
+of the measured interval was 0.219 °C, below the 0.5 °C criterion.
+
+Each [fresh host build](#interleaved-rgb) reproduced the timed binaries.
+The native single-round build took 0.965 s and 142,376 KiB peak child RSS.
+The SDK took 12.210 s and 4,362,572 KiB. Both used the same input model
+and fresh tmpfs directories. The measured native pack starts with SHA-256
+`fd4457bff1554a03`. The SDK hash appears above.
 
 ### Host checks for larger working sets
 

@@ -57,6 +57,8 @@ def header(directory):
 
     bounded_rows = []
     hidden = set()
+    count_expected = {}
+    has_any_expected = False
     for name, spec in bounded.items():
         if (not isinstance(name, str) or '\0' in name or not isinstance(spec, dict)
                 or name not in plan['outputs'] or name not in plan['output_formats']
@@ -77,8 +79,18 @@ def header(directory):
         outer = positive(spec.get('outer'), f'outer for {name!r}')
         capacity = positive(spec.get('capacity'), f'capacity for {name!r}')
         inner = positive(spec.get('inner'), f'inner for {name!r}')
-        if capacity > 0xffffffff:
-            raise ValueError(f'bounded capacity exceeds UINT32 for {name!r}')
+        if capacity >= 0xffffffff:
+            raise ValueError(f'bounded capacity exceeds UINT32 limit for {name!r}')
+        if 'expected' in spec:
+            expected = spec['expected']
+            if isinstance(expected, bool) or not isinstance(expected, int) or not 0 <= expected <= capacity:
+                raise ValueError(f'invalid expected count for {name!r}')
+            has_any_expected = True
+        else:
+            expected = 0xffffffff
+        if count_name in count_expected and count_expected[count_name] != expected:
+            raise ValueError(f'conflicting expected counts for {count_name!r}')
+        count_expected[count_name] = expected
         dfmt = plan['output_formats'][name]
         size = int(dfmt['bytes'])
         itemsize, remainder = divmod(size, outer * capacity * inner)
@@ -91,7 +103,7 @@ def header(directory):
         hidden.add(count_name)
         bounded_rows.append(
             f'    {{"{escaped(name)}", {slot}, {port}, {cslot}, {cport}, '
-            f'{size}, {outer}, {capacity}, {item_bytes}, {stride_bytes}}},')
+            f'{size}, {outer}, {capacity}, {item_bytes}, {stride_bytes}, {expected}u}},')
 
     excluded = bounded.keys() | hidden
     rows = [binding(k, addr, plan['input_bytes'][k], 'INPUT')
@@ -125,7 +137,23 @@ def header(directory):
     }}
 ''')
     extra = ''
+    expected_guard = ''
     if bounded_rows:
+        expected_fn = ''
+        if has_any_expected:
+            expected_fn = """
+static inline int npu_model_expected_ok(struct ss_npu_queue *q, const ss_npu_handle *parts)
+{
+    if (!parts) return 0;
+    for (size_t i = 0; i < sizeof npu_model_bounded / sizeof *npu_model_bounded; ++i) {
+        const struct npu_model_bounded *b = &npu_model_bounded[i];
+        uint32_t valid = 0;
+        if (b->expected != 0xffffffffu && !npu_model_count(q, parts, b, &valid)) return 0;
+    }
+    return 1;
+}
+"""
+            expected_guard = '    if (!npu_model_expected_ok(q, parts)) return 0;\n'
         extra = """
 struct npu_model_rows {
     const void *data;
@@ -136,26 +164,34 @@ static const struct npu_model_bounded {
     const char *name;
     unsigned slot, port, count_slot, count_port;
     size_t bytes, rows, capacity, item_bytes, stride_bytes;
+    uint32_t expected;
 } npu_model_bounded[] = {
 %s
 };
 
+static inline int npu_model_count(struct ss_npu_queue *q, const ss_npu_handle *parts,
+                                  const struct npu_model_bounded *b, uint32_t *valid)
+{
+    struct ss_npu_tensor count;
+    if (!ss_npu_queue_tensor(q, parts[b->count_slot], SS_NPU_OUTPUT, b->count_port, &count)
+        || count.bytes != 4 || !count.data) return 0;
+    memcpy(valid, count.data, sizeof *valid);
+    return *valid <= b->capacity && (b->expected == 0xffffffffu || *valid == b->expected);
+}
+%s
 /* Borrow a bounded output after acquisition; each row holds count valid items. */
 static inline int npu_model_rows(struct ss_npu_queue *q, const ss_npu_handle *parts,
                                  const char *name, struct npu_model_rows *out)
 {
     if (!name || !parts || !out) return 0;
-    for (size_t i = 0; i < sizeof npu_model_bounded / sizeof *npu_model_bounded; ++i) {
+%s    for (size_t i = 0; i < sizeof npu_model_bounded / sizeof *npu_model_bounded; ++i) {
         const struct npu_model_bounded *b = &npu_model_bounded[i];
         if (strcmp(name, b->name)) continue;
-        struct ss_npu_tensor data, count;
+        struct ss_npu_tensor data;
+        uint32_t valid = 0;
         if (!ss_npu_queue_tensor(q, parts[b->slot], SS_NPU_OUTPUT, b->port, &data)
             || data.bytes != b->bytes || !data.data
-            || !ss_npu_queue_tensor(q, parts[b->count_slot], SS_NPU_OUTPUT, b->count_port, &count)
-            || count.bytes != 4 || !count.data) return 0;
-        uint32_t valid = 0;
-        memcpy(&valid, count.data, sizeof valid);
-        if (valid > b->capacity) return 0;
+            || !npu_model_count(q, parts, b, &valid)) return 0;
         out->data = data.data;
         out->rows = b->rows;
         out->count = valid;
@@ -165,7 +201,7 @@ static inline int npu_model_rows(struct ss_npu_queue *q, const ss_npu_handle *pa
     }
     return 0;
 }
-""" % '\n'.join(bounded_rows)
+""" % ('\n'.join(bounded_rows), expected_fn, expected_guard)
     return """/* Generated from plan.json. Link the pack's edges.c once if present. */
 #pragma once
 #include "sunstone_npu_queue.h"
@@ -180,7 +216,7 @@ static const struct npu_model_binding {
 } npu_model_bindings[] = {
 %s
 };
-
+%s
 /* Supply every input before submission. A shared input can occupy several ports. */
 static inline int npu_model_input(struct ss_npu_queue *q, const ss_npu_handle *parts,
                                   const char *name, const void *data, size_t bytes)
@@ -205,7 +241,7 @@ static inline int npu_model_output(struct ss_npu_queue *q, const ss_npu_handle *
                                    const char *name, struct ss_npu_tensor *result)
 {
     if (!name || !result) return 0;
-    for (size_t i = 0; i < sizeof npu_model_bindings / sizeof *npu_model_bindings; ++i) {
+%s    for (size_t i = 0; i < sizeof npu_model_bindings / sizeof *npu_model_bindings; ++i) {
         const struct npu_model_binding *b = &npu_model_bindings[i];
         if (%sb->kind != SS_NPU_OUTPUT || strcmp(name, b->name)) continue;
         if (!b->bytes) {
@@ -217,7 +253,7 @@ static inline int npu_model_output(struct ss_npu_queue *q, const ss_npu_handle *
     }
     return 0;
 }
-%s""" % (slots, '\n'.join(rows), ''.join(checks), null_guard, null_guard, extra)
+""" % (slots, '\n'.join(rows), extra, ''.join(checks), null_guard, expected_guard, null_guard)
 
 
 if __name__ == '__main__':

@@ -278,6 +278,198 @@ static int packed_half_elementwise(void)
     return 1;
 }
 
+/* The two short test programs use the same image coordinates (t0.xy). */
+static void scalar_load(uint32_t *p, unsigned type, unsigned dst, unsigned image)
+{
+    shader_instruction(p, 0x79, type, dst, 1);
+    p[1] = 1024;
+    shader_source(p, 0, 2, image, 0xe4);
+    shader_source(p, 1, 0, 0, 0x54);
+    shader_source(p, 2, 7, 0, 0);
+    p[3] |= 1u << 27;
+}
+
+static void vector_store(uint32_t *p, unsigned image, unsigned src)
+{
+    shader_instruction(p, 0x7a, 0, UINT32_MAX, 15);
+    p[1] = 1024;
+    shader_source(p, 0, 2, image, 0xe4);
+    shader_source(p, 1, 0, 0, 0x54);
+    shader_source(p, 2, 0, src, 0xe4);
+}
+
+static void branch(uint32_t *p, unsigned condition, unsigned target)
+{
+    shader_instruction(p, 0x16, !!condition, UINT32_MAX, 0);
+    p[0] |= condition << 6;
+    if (condition) shader_source(p, 0, 0, 2, 0);
+    p[3] = target << 7;
+}
+
+/* Exercise unconditional and unary branches (EZ/LZ), scalar mask=1 F32
+ * TABLE preserving other lanes, immediate F32 WRITE, F2I mode 5 (RTZ),
+ * I2F mode 6 (RTNE), integer SELECT mode 0x404, and EOBB bit 8 before a
+ * branch target, plus negative checks against stray/unsupported encodings. */
+static int branch_and_sdk_modes(void)
+{
+    uint32_t code[12*4] = {0}, state[6 + 4*6 + 8 + 74] = {0};
+    uint32_t *p = code;
+    /* pc 0: MOV.S32 t1.y <= 42 (canary lane preserved by mask=1 TABLE) */
+    shader_instruction(p, 9, 1, 1, 2);
+    shader_source(p, 2, 7, 42, 0);
+    p[3] |= 1u << 26;
+    p = code + 1*4; /* TABLE.F32 t1.x <= u0[t0.x, t0.y] (mask=1) */
+    scalar_load(p, 0, 1, 0);
+    p = code + 2*4; /* F2I.S32 t2.x <= t1.x (mode=5 RTZ) */
+    shader_instruction(p, 0x2e, 1, 2, 1);
+    p[1] |= 1;
+    shader_source(p, 0, 0, 1, 0);
+    p = code + 3*4; /* BRANCH.S32 EZ t2.x -> 7 */
+    branch(p, 10, 7);
+    p = code + 4*4; /* BRANCH.S32 LZ t2.x -> 9 */
+    branch(p, 15, 9);
+    p = code + 5*4; /* I2F.S32 t2.x <= t2.x (mode=6 RTNE) */
+    shader_instruction(p, 0x2d, 1, 2, 1);
+    p[1] |= 2;
+    shader_source(p, 0, 0, 2, 0);
+    p = code + 6*4; /* BRANCH.F32 unconditional -> 11 */
+    branch(p, 0, 11);
+    p = code + 7*4; /* WRITE.F32 u2[t0.x, t0.y] <= immF(0.0f) (dummy dst t3) */
+    shader_instruction(p, 0x7a, 0, 3, 15);
+    p[1] = 1024;
+    shader_source(p, 0, 2, 2, 0xe4);
+    shader_source(p, 1, 0, 0, 0x54);
+    shader_source(p, 2, 7, 0, 0);
+    p = code + 8*4; /* BRANCH.F32 unconditional -> 12 */
+    branch(p, 0, 12);
+    p = code + 9*4; /* SELECT.S32 LE t2.x <= t2.x, t1.y, t2.x (mode=0x404) */
+    shader_instruction(p, 15, 1, 2, 1);
+    p[0] |= 4u << 6;
+    p[1] |= 1024;
+    shader_source(p, 0, 0, 2, 0);
+    shader_source(p, 1, 0, 1, 0x55);
+    shader_source(p, 2, 0, 2, 0);
+    p = code + 10*4; /* I2F.S32 t2.x <= t2.x (mode=6 RTNE, EOBB bit 8 before tgt=11) */
+    shader_instruction(p, 0x2d, 1, 2, 1);
+    p[0] |= 4u << 6;
+    p[1] |= 2;
+    shader_source(p, 0, 0, 2, 0);
+    p = code + 11*4; /* WRITE.F32 u2[t0.x, t0.y] <= t2 */
+    vector_store(p, 2, 2);
+
+    uint32_t *s = shader_prologue(state);
+    s = shader_uniform(s, 0, (uint32_t[]){0, 16, (1u << 16) | 4u, 0x44405032u});
+    s = shader_uniform(s, 4, (uint32_t[]){16, 1, 0, 0});
+    s = shader_uniform(s, 8, (uint32_t[]){0, 16, (1u << 16) | 4u, 0x44405032u});
+    s = shader_uniform(s, 12, (uint32_t[]){16, 1, 0, 0});
+    shader_dispatch_group(shader_setup(s), 12, 4, 1, 1, 1, 1, 1, 1);
+
+    float in[4] = {-3.7f, 0.0f, 2.6f, -0.25f}, out[4];
+    const float expected[4] = {42.0f, 0.0f, 2.0f, 0.0f};
+    memset(out, 0xff, sizeof out);
+    struct sh_view views[] = {
+        {0, 0x80000000, (uint8_t *)in, sizeof in, 0},
+        {2, 0x90000000, (uint8_t *)out, sizeof out, 1}
+    };
+    if (!run(code, 12, state, sizeof state/4, views, 2, 64) ||
+        memcmp(out, expected, sizeof out)) return 0;
+
+    /* Negative checks: stray EOBB not before a branch target, wrong F2I
+     * rounding mode, unsupported SELECT cond 18, non-F32 unconditional branch. */
+    uint32_t bad[12*4];
+    memcpy(bad, code, sizeof bad);
+    bad[2*4] |= 4u << 6;
+    if (run(bad, 12, state, sizeof state/4, views, 2, 64)) return 0;
+    memcpy(bad, code, sizeof bad);
+    bad[2*4 + 1] = (bad[2*4 + 1] & ~7u) | 6u;
+    if (run(bad, 12, state, sizeof state/4, views, 2, 64)) return 0;
+    memcpy(bad, code, sizeof bad);
+    bad[9*4] = (bad[9*4] & ~(31u << 6)) | (18u << 6);
+    if (run(bad, 12, state, sizeof state/4, views, 2, 64)) return 0;
+    memcpy(bad, code, sizeof bad);
+    bad[6*4 + 2] |= 1u << 30;
+    return !run(bad, 12, state, sizeof state/4, views, 2, 64);
+}
+
+/* Exercise Mesa etnaviv.xml cond 22 (.selmsb) on SELECT, scalar R32I TABLE
+ * (0x444050b2), and MUL.F32 .rtz (mode 5) with discriminating vectors that
+ * separate .selmsb from NZ/NE/LZ and RTZ from RTNE, plus negative guards. */
+static int selmsb_and_mul_rtz(void)
+{
+    uint32_t code[8*4] = {0}, state[6 + 7*6 + 8 + 74] = {0};
+    uint32_t *p = code;
+    /* pc 0: TABLE.S32 t1.x <= u0[t0.x, 0] (scalar R32I 0x444050b2) */
+    scalar_load(p, 1, 1, 0);
+    p = code + 1*4; /* SELECT.F32 .selmsb (cond=22) t2.x <= t1.x, u6.x (-2.0f), u6.y (3.0f) */
+    shader_instruction(p, 15, 0, 2, 1);
+    p[0] |= 22u << 6;
+    p[1] |= 1024;
+    shader_source(p, 0, 0, 1, 0);
+    shader_source(p, 1, 2, 6, 0);
+    shader_source(p, 2, 2, 6, 0x55);
+    p = code + 2*4; /* WRITE.F32 u4[t0.x, 0] <= t2 */
+    vector_store(p, 4, 2);
+    p = code + 3*4; /* TABLE.F32 t1.x <= u2[t0.x, 0] (mask=1) */
+    scalar_load(p, 0, 1, 2);
+    p = code + 4*4; /* MOV.S32 t0.y <= 1 */
+    shader_instruction(p, 9, 1, 0, 2);
+    shader_source(p, 2, 7, 1, 0);
+    p[3] |= 1u << 26;
+    p = code + 5*4; /* TABLE.F32 t2.x <= u2[t0.x, 1] (mask=1) */
+    scalar_load(p, 0, 2, 2);
+    p = code + 6*4; /* MUL.F32 .rtz (mode=5) t3.x <= t1.x, t2.x */
+    shader_instruction(p, 3, 0, 3, 1);
+    p[1] |= 1;
+    shader_source(p, 0, 0, 1, 0);
+    shader_source(p, 1, 0, 2, 0);
+    p = code + 7*4; /* WRITE.F32 u4[t0.x, 1] <= t3 */
+    vector_store(p, 4, 3);
+
+    uint32_t *s = shader_prologue(state);
+    s = shader_uniform(s, 0, (uint32_t[]){0, 16, (1u << 16) | 4u, 0x444050b2u});
+    s = shader_uniform(s, 4, (uint32_t[]){16, 1, 0, 0});
+    s = shader_uniform(s, 8, (uint32_t[]){0, 16, (2u << 16) | 4u, 0x44405032u});
+    s = shader_uniform(s, 12, (uint32_t[]){32, 1, 0, 0});
+    s = shader_uniform(s, 16, (uint32_t[]){0, 16, (2u << 16) | 4u, 0x44405032u});
+    s = shader_uniform(s, 20, (uint32_t[]){32, 1, 0, 0});
+    s = shader_uniform(s, 24, (uint32_t[]){0xc0000000u, 0x40400000u, 0, 0}); /* -2.0f, 3.0f */
+    shader_dispatch_group(shader_setup(s), 8, 4, 1, 1, 1, 1, 1, 1);
+
+    /* Row 0 probes -0.0f (MSB=1, val=0), +1.0f (MSB=0, nonzero), -1/NaN (MSB=1), +0.0f (MSB=0).
+     * Row 1 probes RTZ vs RTNE: +(1.5+2^-23)^2, -(1.5+2^-23)^2, FLT_MAX*2, (2-2^-23)*2^-127. */
+    uint32_t masks[4] = {0x80000000u, 0x3f800000u, 0xffffffffu, 0x00000000u};
+    uint32_t pairs[8] = {
+        0x3fc00001u, 0xbfc00001u, 0x7f7fffffu, 0x1fffffffu,
+        0x3fc00001u, 0x3fc00001u, 0x40000000u, 0x20000000u
+    };
+    uint32_t out[8];
+    const uint32_t expected[8] = {
+        0xc0000000u, 0x40400000u, 0xc0000000u, 0x40400000u,
+        0x40100001u, 0xc0100001u, 0x7f7fffffu, 0x00000000u
+    };
+    memset(out, 0xff, sizeof out);
+    struct sh_view views[] = {
+        {0, 0x80000000, (uint8_t *)masks, sizeof masks, 0},
+        {2, 0x90000000, (uint8_t *)pairs, sizeof pairs, 0},
+        {4, 0xa0000000, (uint8_t *)out, sizeof out, 1}
+    };
+    if (!run(code, 8, state, sizeof state/4, views, 3, 64) ||
+        memcmp(out, expected, sizeof out)) return 0;
+
+    /* Negative checks: mismatched R32I sampler, .selmsb on MOV, MUL.F32 mode 6. */
+    uint32_t bad_state[6 + 7*6 + 8 + 74];
+    memcpy(bad_state, state, sizeof bad_state);
+    bad_state[6 + 6 + 3] = 0x10d910b0u;
+    if (run(code, 8, bad_state, sizeof state/4, views, 3, 64)) return 0;
+    uint32_t bad_code[8*4];
+    memcpy(bad_code, code, sizeof bad_code);
+    bad_code[1*4] = (bad_code[1*4] & ~63u) | 9u; /* MOV with cond 22 */
+    if (run(bad_code, 8, state, sizeof state/4, views, 3, 64)) return 0;
+    memcpy(bad_code, code, sizeof bad_code);
+    bad_code[6*4 + 1] = (bad_code[6*4 + 1] & ~7u) | 6u;
+    return !run(bad_code, 8, state, sizeof state/4, views, 3, 64);
+}
+
 int main(void)
 {
     if (!projection()) return 2;
@@ -286,6 +478,8 @@ int main(void)
     if (!paired_math()) return 5;
     if (!packed_half_expression()) return 6;
     if (!packed_half_elementwise()) return 7;
+    if (!branch_and_sdk_modes()) return 8;
+    if (!selmsb_and_mul_rtz()) return 9;
     /* A reverse slice reads rows 5, 3 and 1 in each batch. An odd
      * width leaves padded threads that must exit before loading. */
     uint32_t slice_code[32*4] = {0}, slice_state[SCAN_STATE_WORDS];

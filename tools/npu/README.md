@@ -139,9 +139,10 @@ projects all input steps together and unrolls state updates. FP16 and
 FP32 inputs use FP32 states internally. Scheduled work grows with the
 declared step count. Runtime-dependent termination needs another path.
 
-For terminal `Compress` and `NonZero` results, leave the selected dimension
-symbolic to let the NPU determine its length. The pack allocates for the
-largest possible result and returns a count. The host emulator compacts
+For terminal `Compress`, `NonZero` and `Unique`, leave the selected dimension
+symbolic if its length can change. If you declare a length, the host emulator
+and generated C accessors reject a different count. The pack reserves space
+for the largest possible result and returns a count. The emulator compacts
 the valid rows. In C, call `npu_model_rows` after acquiring the fence.
 Each row starts `stride_bytes` after the previous one and contains `count`
 items of `item_bytes` each. Zero items is valid. The view borrows output
@@ -152,7 +153,7 @@ INT64 coordinates per match. In the borrowed view, each item contains all
 coordinates of one match. The count can vary between submissions.
 
 Terminal ONNX `Unique` shares one length across values, first positions
-and counts. Leave that dimension symbolic. Inverse indices keep the
+and counts. Inverse indices keep the
 original length. LiteRT `UNIQUE` preserves first occurrence order.
 LiteRT `NON_MAX_SUPPRESSION_V4` and `NON_MAX_SUPPRESSION_V5` take a
 constant limit and return zero-padded indices and a scalar valid count.
@@ -255,6 +256,10 @@ Feed NHWC bytes when the input dimensions in `plan.json` start with
 `3,width,height` (fastest first). Omit `--keep-rgb` for planar affine input.
 Plain UINT8 pixels that enter a typed graph through Cast keep LiteRT order.
 See [device measurements](../../docs/npu-conformance.md#interleaved-rgb).
+
+The importer expands constant LiteRT `DENSIFY` tensors at compile time.
+It follows the stored traversal order, including blocked sparse dimensions.
+Omitted entries have code zero. The dense tensor retains its quantization.
 
 The LiteRT importer defaults to integer rescaling for INT8 and UINT8
 filters, Add, Mul, byte Softmax and same-type Quantize. Use `--single-round` to allow
@@ -1034,7 +1039,8 @@ actual coefficients and descriptors, checks the order of reads and writes
 in the memory pool and circular SRAM, then evaluates the graph using the
 same workspace. It polls for cancellation between operations and output
 channels. The host build also emulates the pinned [LeNet classifier](../../docs/npu-conformance.md#lenet).
-The host CLI also emulates the [two SDK classifiers](../../docs/npu-conformance.md#mobilenet)
+The host CLI also emulates the [MobileNet](../../docs/npu-conformance.md#mobilenet)
+and [Inception](../../docs/npu-conformance.md#inception) SDK classifiers
 and planar UINT8 filter chains that keep each complete intermediate in
 SRAM. These can include depthwise pooling and a dense projection encoded
 as a square filter. Each pass must consume the preceding tensor in full.
