@@ -287,11 +287,24 @@ reduced to 0.125 to exercise saturation.
 
 The 40 distinct nonempty SDK exports include 38 with retained ONNX
 or LiteRT sources. The native compiler built all 38 inference graphs.
-Two detectors leave postprocessing on the CPU. For the two missing
-sources, native mean and resize operations reconstructed from the
-parameters matched 1,532 independently calculated bytes. This checks
-a sample of reference coverage. Compilation alone cannot verify every
-result, device placement or parameter combination.
+The operation tables in both sets contain only NPU work. Both compilers
+stop at box and score tensors for MobileDet and EfficientDet. The
+application decodes detections on the CPU. For the two missing sources,
+native mean and resize operations reconstructed from the parameters
+matched 1,532 independently calculated bytes.
+
+Compare the ordered input and output formats in the native `plan.json`
+with `npucc inspect` on the SDK exports. At `c066473eb`, use default
+precision with `--fuse`. Keep interleaved RGB for Inception, MobileNet V1,
+the residual graph and MobileDet. Use planar RGB for EfficientDet.
+Across the 38 pairs, 21 matched in
+type, size, quantization and dimensions padded to six axes. Six differed
+in axis order, and
+two LSTMs exposed state ports in the native plan. For six floating-point
+models the SDK used quantized bytes. For three 64-bit models it narrowed
+at least one port. The native compiler retained the source types. These
+distinctions matter when preparing inputs and comparing timings. This
+sample checks placement in the binaries, not every device result.
 
 The loader accepts 36 of these 40 binaries
 directly. The other four require [scalar store conversion](../tools/npu/README.md).
