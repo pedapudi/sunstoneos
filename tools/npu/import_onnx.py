@@ -302,7 +302,7 @@ def _fold_shapes(model, graph):
     foldable = expressions | coefficients | pointwise | quantization
     constants = {t.name: t for t in graph.initializer}
     integers = {x for x, t in constants.items() if t.data_type in signed}
-    if version < 7 or not any(n.op_type in views | {'Shape', 'Size'}
+    if version < 7 or not any(n.op_type in views | {'Shape', 'Size', 'OptionalHasElement'}
                               or (n.op_type in foldable and n.input[0] in constants)
                               for n in graph.node):
         return graph
@@ -398,6 +398,11 @@ def _fold_shapes(model, graph):
                 raise ValueError('index expression exceeds the supplied shape data')
             dtype = helper.tensor_dtype_to_np_dtype(constants[x].data_type)
             result = np.fromiter(range(begin, end, step), dtype, count=count)
+        elif op == 'OptionalHasElement' and (not args or x in types and types[x].HasField('tensor_type')):
+            # Omitted arguments (including "") are absent. A required tensor
+            # is present even when it has zero elements. A live optional
+            # needs its own presence flag and cannot be folded here.
+            result = np.asarray(bool(args))
         elif metadata:
             source = shape(x)
             if source is None:

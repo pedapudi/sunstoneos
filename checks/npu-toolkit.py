@@ -441,6 +441,17 @@ y = left*w[:, 0, None, None] + x*w[:, 1, None, None] + bias[:, None, None]
 assert run('emulate', graph, data=x.tobytes()) == y.tobytes()
 # Two dilated taps straddle the single input without selecting it.
 run('compile', 'spatial-f32', 'avg', 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 2, 0, 1, 1, reject=True)
+
+# Two groups with two output channels each. Fold adjacent rows so a
+# four-pixel vector never crosses a channel or batch boundary.
+x = np.arange(96, dtype='<f4').reshape(2, 4, 2, 6)
+w = np.arange(8, dtype='<f4').reshape(2, 2, 2)
+graph.write_bytes(run('compile', 'spatial-f32', 'filter', 2, 4, 2, 6, 4, 2, 6,
+                      1, 1, 1, 1, 1, 1, 0, 0, 2, data=w.tobytes()))
+assert run('emulate', graph, data=x.tobytes()) == (w @ x.reshape(2, 2, 2, 12)).tobytes()
+graph.write_bytes(run('compile', 'slice', 'f32', 1, 3, 2, -2, *x.shape))
+assert run('emulate', graph, data=x.tobytes()) == x[:, 3::-2].tobytes()
+run('compile', 'slice', 'f32', 1, 3, 3, -2, *x.shape, reject=True)
 run('compile', 'matmul-f32', 3, 5, 'x', 4, 7, reject=True)
 
 nb = run('compile', 'matmul', 2, 5, 7, 11, 13, 13, 12)
@@ -1375,6 +1386,13 @@ else:
         from onnx.reference import ReferenceEvaluator
         from import_onnx import bind_inputs, checked_graph
         node, info = helper.make_node, helper.make_tensor_value_info
+
+        # A missing optional input has no buffer or graph name.
+        has = node('OptionalHasElement', [''], ['y'])
+        g = helper.make_graph([has], 'absent', [], [info('y', T.BOOL, [])])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        compile_sequence(model, None, work / 'npucc', d / 'absent')
+        assert emulate(d / 'absent', work / 'npucc', {})['y'] == bytes([0])
 
         # Only inference makes Dropout independent of a live ratio.
         x = np.array([0x8000, 0x7e16, 0x3c00, 0], '<u2').view('<f2')

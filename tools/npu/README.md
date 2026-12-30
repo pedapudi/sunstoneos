@@ -41,7 +41,7 @@ python3 tools/npu/import_tflite.py model.tflite --sequence lite
 Without precision flags the importer keeps the declared storage. It can
 inline local ONNX functions and use standard definitions at the model's
 opset. The [typed lowering](tensor_ops.py) handles scalar results, packed
-views, permutations, joins, positive-stride slices, Split, runtime Gather, GatherElements and GatherND,
+views, permutations, joins, signed-stride slices, Split, runtime Gather, GatherElements and GatherND,
 casts, reductions, floating-point and integer expressions and [matrix products and
 image windows](../../docs/npu-compiler.md#matrix-products-and-windows). A split or normalization
 can expose several results. Inference Dropout preserves the input and returns
@@ -355,7 +355,7 @@ A failed wait or acquisition leaves ownership with the queue.
 | `reduce-TYPE sum DIMS... to OUT_DIMS...` | Contiguous rows of `i32`, `u32`, `i64` or `u64` | One wrapping sum per row of the same type |
 | `reduce-f32 OP DIMS... to OUT_DIMS...` | Contiguous rows, `sum`, `mean`, `max` or `min` | One binary32 value per row. Use `reduce` for binary16 |
 | `expand TYPE RANK DIMS... OUT_DIMS...` | Packed tensor | Broadcast to the target shape |
-| `slice TYPE AXIS START COUNT STEP DIMS...` | Packed tensor with a positive step | Selected elements of one axis |
+| `slice TYPE AXIS START COUNT STEP DIMS...` | Packed tensor with a nonzero signed step | Selected elements of one axis |
 | `softmax DIMS... [cols=N\|row]` | Binary16 rows | Binary16 probabilities |
 | `softmax-f32 DIMS... [cols=N]` | Binary32 rows with optional negative infinity masks | Binary32 probabilities, zero for a fully masked row |
 | `softmax-u8 DIMS... XS XZ [cols=N\|row] [u8 [q31]]` | Affine UINT8 rows | Binary16 or UINT8 probabilities (scale 1/256, zero point 0) |

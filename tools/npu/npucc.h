@@ -111,10 +111,10 @@ size_t npu_softmax_bytes(struct npu_buffer, unsigned rank, const uint32_t *sizes
  * Shapes and axis count from the fastest dimension. */
 size_t npu_concat_affine(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
                          const uint32_t *shapes, const struct npu_affine *q, int sign);
-/* Select count blocks starting at first, with a positive step. Axis
+/* Select count blocks starting at first, with a nonzero signed step. Axis
  * and extents count from the fastest dimension. Format as for transpose. */
 size_t npu_slice_axis(struct npu_buffer, unsigned rank, const uint32_t *shape, unsigned axis,
-                      uint32_t first, uint32_t count, uint32_t step, unsigned format, const struct npu_affine *q);
+                      uint32_t first, uint32_t count, int32_t step, unsigned format, const struct npu_affine *q);
 /* Exchange rows and columns of [planes, rows, cols, cell]. Cell counts
  * elements of the NBG wire format. Infer rows from the tensor shape.
  * Only the byte formats accept an optional affine. */

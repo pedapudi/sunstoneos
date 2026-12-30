@@ -140,6 +140,8 @@ enum { SCATTER_STATE_WORDS = 6 + 16*6 + 8 + 74 };
 uint32_t shader_scatter(struct npu_scatter, uint32_t *code, uint32_t *state);
 
 enum { SCAN_STATE_WORDS = 6 + 6*6 + 8 + 74 };
+uint32_t shader_slice(uint32_t cell, uint32_t inner, uint32_t length, uint32_t outer, unsigned axis,
+                      uint32_t first, uint32_t count, int32_t step, uint32_t *code, uint32_t *state);
 uint32_t shader_scan(unsigned format, uint32_t count, const uint32_t *sizes, unsigned axis,
                      unsigned reverse, unsigned exclusive, uint32_t rows, uint32_t *code, uint32_t *state);
 

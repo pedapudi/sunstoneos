@@ -35,7 +35,8 @@ static int transfer(const struct sh_view *v, u32 op, u32 bytes, const vec desc, 
                     vec data)
 {
     int store = op == STORE || op == WRITE;
-    if (!v || store != v->writable || bytes > 16 || desc[3] != 0x444051f0) return 0;
+    if (!v || store != v->writable || bytes > 16) return 0;
+    if (desc[3] != 0x444051f0 && !(desc[3] == 0x444041f0 && desc[2] >> 16 == 1)) return 0;
     u32 x = coord[0], y = coord[1], width = desc[2] & 65535;
     if (y >= desc[2] >> 16 || width != desc[1]) return 0;
     /* LOAD and STORE use a computed plane pointer. TABLE and WRITE

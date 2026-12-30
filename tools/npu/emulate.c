@@ -1476,6 +1476,28 @@ static int windows_bytes(const struct run *r)
     return copy_tiles(r, row.data);
 }
 
+static int reverse_slice(const struct run *r)
+{
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    struct nbg_span state;
+    if (!nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
+        state.bytes != SCAN_STATE_WORDS*4) return 0;
+    uint32_t params[3];
+    memcpy(params, state.data + (6 + 5*6 + 1)*4, sizeof params);
+    unsigned axis = params[0], first = params[1];
+    int32_t step = params[2];
+    struct npu_affine q = affine(x);
+    if (axis >= y->dimensions || !matches(r, npu_slice_axis(r->canonical, x->dimensions, x->sizes,
+            axis, first, y->sizes[axis], step, x->format, x->quantization ? &q : NULL))) return 0;
+    size_t cell = nbg_format_bits(x->format)/8;
+    for (unsigned i = 0; i < axis; ++i) cell *= x->sizes[i];
+    uint8_t *dst = r->output;
+    for (size_t b = 0; b < x->logical_bytes; b += cell*x->sizes[axis])
+        for (unsigned i = 0; i < y->sizes[axis]; ++i, dst += cell)
+            memcpy(dst, r->input + b + (first + i*step)*cell, cell);
+    return 1;
+}
+
 static int slice_axis(const struct run *r)
 {
     const struct nbg_tensor *x = r->x, *y = r->y;
@@ -1971,6 +1993,7 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
             if (!memcmp(layer.data, "ProductBias", sizeof "ProductBias")) return product(&r, 1);
             if (!memcmp(layer.data, "SoftmaxQ31", sizeof "SoftmaxQ31")) return softmax_q31(&r);
             if (!memcmp(layer.data, "TopK", sizeof "TopK")) return topk(&r);
+            if (!memcmp(layer.data, "Slice", sizeof "Slice")) return reverse_slice(&r);
             if (!memcmp(layer.data, "CumSum", sizeof "CumSum")) return scan(&r, 0);
             if (!memcmp(layer.data, "ReduceSum", sizeof "ReduceSum")) return scan(&r, 1);
             if (!memcmp(layer.data, "Expression", sizeof "Expression")) return expression(&r);

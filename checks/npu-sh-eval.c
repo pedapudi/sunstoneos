@@ -5,6 +5,17 @@
 
 int main(void)
 {
+    /* A reverse slice reads rows 5, 3 and 1 in each batch. An odd
+     * width leaves padded threads that must exit before loading. */
+    uint32_t slice_code[32*4] = {0}, slice_state[SCAN_STATE_WORDS];
+    unsigned bytes = shader_slice(1, 5, 6, 2, 1, 5, 3, -2, slice_code, slice_state);
+    uint8_t x[60], y[30] = {0};
+    for (unsigned i = 0; i < sizeof x; ++i) x[i] = i;
+    struct sh_view slice[] = {{0, 0x80000000, x, sizeof x, 0}, {2, 0x90000000, y, sizeof y, 1}};
+    if (!sh_run(slice_code, bytes/16, slice_state, SCAN_STATE_WORDS, slice, 2, 8*3*2*bytes/16)) return 1;
+    for (unsigned i = 0; i < 6; ++i)
+        if (memcmp(y + i*5, x + (i/3*6 + 5 - i%3*2)*5, 5)) return 1;
+
     /* Two planes, two rows and an incomplete final vector. Channel
      * addition doubles the RHS contribution before saturation. */
     uint32_t size[] = {5,2,2}, code[BINARY_Q31_PROGRAM_BYTES/4], state[BINARY_Q31_STATE_BYTES/4];

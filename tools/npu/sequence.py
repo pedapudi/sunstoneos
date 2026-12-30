@@ -1168,7 +1168,7 @@ def _literal_ports(graph, constants, values):
                     n.input[i] = alias(x)
         elif ((n.op_type == 'Gather' and n.input[0] in constants
                and constants[n.input[0]].data_type not in (TensorProto.INT8, TensorProto.UINT8))
-              or all(x in constants for x in n.input if x)):
+              or (n.input[0] and all(x in constants for x in n.input if x))):
             i = 1 if n.op_type == 'Where' else 0
             n.input[i] = alias(n.input[i])
     inputs = {v.name: v for v in graph.input}

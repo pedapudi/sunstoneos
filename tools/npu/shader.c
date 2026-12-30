@@ -1821,8 +1821,109 @@ u32 shader_scatter(struct npu_scatter s, u32 *code, u32 *state)
     return count*16;
 }
 
+/* A 1x1 projection shares an input vector across adjacent filters in
+ * the same group. Broadcast OIHW weights, keeping the original order
+ * of separate FP32 products and sums, then add the bias once. */
+static u32 projection(struct npu_spatial s, u32 *code, u32 *state)
+{
+    enum { X, Y, Z, INPUT_PTR, FILTER, SECOND, END, NIL, RESULT, BIAS_ADDR, ORIGIN };
+    enum { SAMPLE = 3, PRODUCT, WEIGHT, SUM = WEIGHT+2 };
+    enum { WIDTH = SP_PARAM, FOUR, PLANE, GROUP_BYTES, KERNEL = SP_PARAM+10,
+           ONE, GROUP_RECIP, BATCH_RECIP, NEG_M, BIAS_OFFSET, CLEAR };
+    u32 channels = s.c/s.group, outputs = s.m/s.group;
+    u32 filters = outputs % 2 ? 1 : 2, planes = s.n*s.m/filters;
+    /* Fold consecutive rows into complete four-pixel vectors. */
+    while (s.w % 4) { s.w *= 2; s.h /= 2; }
+    int bias = s.mode == SP_FILTER_BIAS;
+    u32 *p = spatial_branch(code, GE, X, WIDTH, 0);
+    p = coordinate(p, MOV, ORIGIN, -1, -1, X);
+    if (filters == 2) p = coordinate(p, ADD, Z, Z, -1, Z);
+    p = coordinate(p, SP_MAD, RESULT, Z, PLANE, SP_BASE+16);
+    p = plane_index(p, INPUT_PTR, outputs, GROUP_RECIP);
+    p = coordinate(p, SP_MAD, INPUT_PTR, INPUT_PTR, GROUP_BYTES, SP_BASE);
+    p = coordinate(p, ADD, END, INPUT_PTR, -1, GROUP_BYTES);
+    p = coordinate(p, MOV, NIL, -1, -1, CLEAR);
+    p = plane_index(p, FILTER, s.m, BATCH_RECIP);
+    p = coordinate(p, SP_MAD, FILTER, FILTER, NEG_M, Z);
+    if (bias) {
+        p = coordinate(p, SP_MAD, BIAS_ADDR, FILTER, FOUR, SP_BASE+8);
+        p = coordinate(p, ADD, BIAS_ADDR, BIAS_ADDR, -1, BIAS_OFFSET);
+    }
+    p = coordinate(p, SP_MAD, FILTER, FILTER, KERNEL, SP_BASE+8);
+    if (filters == 2) p = coordinate(p, ADD, SECOND, FILTER, -1, KERNEL);
+    for (u32 f = 0; f < filters; ++f) p = vector(p, MOV, SUM+f, 0, 0, CLEAR-SP_BASE);
+
+    u32 loop = (p-code)/4;
+    for (u32 f = 0; f < filters; ++f)
+        p = word_io(p, 2, WEIGHT+f, 0, 1, f ? 0x5f : 0x0f); /* wwyy or wwxx */
+    p = word_io(p, 0, SAMPLE, 0, 0, 0xf4); /* xyww */
+    for (u32 i = 1; i < 4; ++i) {
+        p = coordinate(p, ADD, X, X, -1, ONE);
+        p = word_io(p, 0, PRODUCT, 0, 0, 0xf4);
+        p = coordinate(p, MOV, 4*SAMPLE+i, -1, -1, 4*PRODUCT);
+    }
+    p = coordinate(p, MOV, X, -1, -1, ORIGIN);
+    for (u32 f = 0; f < filters; ++f) {
+        shader_instruction(p, MUL, F32, PRODUCT, 15);
+        shader_source(p, 0, TEMP, SAMPLE, XYZW);
+        shader_source(p, 1, TEMP, WEIGHT+f, 0);
+        p = vector(p+4, ADD, SUM+f, SUM+f, 0, PRODUCT);
+    }
+    shader_instruction(p, ADD, U32, 1, (1u << filters)-1);
+    shader_source(p, 0, TEMP, 1, XYZW);
+    scalar(p, 2, FOUR-SP_BASE);
+    p = coordinate(p+4, ADD, INPUT_PTR, INPUT_PTR, -1, PLANE);
+    p = spatial_branch(p, NE, INPUT_PTR, END, loop);
+    if (bias) {
+        p = coordinate(p, MOV, FILTER, -1, -1, BIAS_ADDR);
+        for (u32 f = 0; f < filters; ++f) {
+            if (f) p = coordinate(p, ADD, FILTER, FILTER, -1, FOUR);
+            p = word_io(p, 2, WEIGHT, 0, 1, 0x0f);
+            shader_instruction(p, ADD, F32, SUM+f, 15);
+            shader_source(p, 0, TEMP, SUM+f, XYZW);
+            shader_source(p, 2, TEMP, WEIGHT, 0);
+            p += 4;
+        }
+    }
+    p = coordinate(p, MOV, INPUT_PTR, -1, -1, RESULT);
+    for (u32 f = 0; f < filters; ++f) {
+        if (f) p = coordinate(p, ADD, INPUT_PTR, INPUT_PTR, -1, PLANE);
+        if (f) p = coordinate(p, MOV, X, -1, -1, ORIGIN);
+        for (u32 i = 0; i < 4; ++i) {
+            if (i) p = coordinate(p, ADD, X, X, -1, ONE);
+            p = word_io(p, 4, SUM+f, 1, 0, 0xf4);
+            p[-1] = 0;
+            shader_source(p-4, 2, TEMP, SUM+f, i*0x55);
+        }
+    }
+    u32 count = (p-code)/4;
+    code[3] |= count << 7;
+
+    p = shader_prologue(state);
+    u32 plane = 4*s.w*s.h, kernel = 4*channels;
+    for (u32 i = 0; i < 3; ++i) {
+        u32 pitch = i == 1 ? 4*s.m : 4*s.w, rows = i == 1 ? 1 : s.h;
+        u32 depth = i == 0 ? s.n*s.c : i == 1 ? channels+bias : s.n*s.m;
+        p = shader_uniform(p, 8*i, (u32[]){0,pitch,rows << 16 | pitch/4,0x44405032});
+        p = shader_uniform(p, 8*i+4, (u32[]){pitch*rows,depth,0,0});
+    }
+    /* Keep spatial geometry in the same uniform slots for decoding. */
+    u32 params[28] = {s.w,4,plane,plane*channels,s.sw,s.sh,s.dw,s.dh,-s.left,-s.top,
+                      kernel,1,reciprocal(outputs),reciprocal(s.m),-s.m,kernel*s.m,
+                      0,0,0,0,s.kh,s.kw,s.group,s.mode};
+    for (u32 i = 0; i < 28; i += 4) p = shader_uniform(p, 24+i, params+i);
+    u32 y = shader_group(s.h), z = shader_group(planes);
+    shader_dispatch_group(shader_setup(p), count, SUM+filters, 4, y, z, (s.w+15)/16, s.h/y, planes/z);
+    return count*16;
+}
+
 u32 shader_spatial(struct npu_spatial s, u32 *code, u32 *state)
 {
+    if (s.mode <= SP_FILTER_BIAS && s.kw == 1 && s.kh == 1 && s.sw == 1 && s.sh == 1 &&
+        !s.top && !s.left && s.w == s.ow && s.h == s.oh &&
+        s.w/shader_group(s.w) <= UINT16_MAX/4 && s.w*s.h % 4 == 0)
+        return projection(s, code, state);
+
     /* t0.xy holds the origin. Once z has selected the group and
      * filter, t0.z holds the bottom edge. t1 and t3 each keep w zero
      * for explicit-address transfers. t2 tracks the nested loops. */
@@ -1944,6 +2045,59 @@ static u32 *scan_io(u32 *p, u32 port, u32 reg, int wide)
     p = coordinate(p, ADD, store, store, -1, -1);
     literal(p-4, 4); /* high word */
     return word_io(p, port, reg+PAIR, store, 0, coords);
+}
+
+/* NT copies require forward spans. For reverse reads one thread moves
+ * one raw element at (column, selected row, batch). The host checks both
+ * endpoints before forming the signed byte step modulo 2^32. */
+u32 shader_slice(u32 cell, u32 inner, u32 length, u32 outer, unsigned axis,
+                 u32 first, u32 count, int32_t step, u32 *code, u32 *state)
+{
+    enum { CELL = SP_BASE+1, INNER = SP_BASE+16, START, STEP, PITCH, OUTPUT_PITCH = SP_BASE+23 };
+    u32 grid[] = {inner, count, outer}, stride = inner*cell;
+    u32 *start = shader_grid(code, grid);
+    u32 *p = spatial_branch(start, GE, 0, INNER, 0);
+    p = coordinate(p, SP_MAD, 3, 1, STEP, START);
+    p = coordinate(p, SP_MAD, 3, 2, PITCH, 3);
+    p = coordinate(p, SP_MAD, 3, 0, CELL, 3);
+    p = coordinate(p, SP_MAD, 1, 1, INNER, 0);
+    p = coordinate(p, SP_MAD, 1, 1, CELL, SP_BASE+4*OUTPUT);
+    p = coordinate(p, SP_MAD, 1, 2, OUTPUT_PITCH, 1);
+    p = coordinate(p, ADD, 0, 3, -1, SP_BASE+4*INPUT);
+    p = word_imm(p, MOV, 2, -1, 0);
+    for (u32 port = INPUT; port <= OUTPUT; port += 2) {
+        if (cell >= 4) {
+            p = scan_io(p, port, 1, cell == 8);
+        } else {
+            int store = port == OUTPUT;
+            shader_instruction(p, store ? 0x35 : 0x34, cell == 1 ? U8 : I16, store ? UINT32_MAX : 1, 0);
+            shader_source(p, 0, UNIFORM, port, XYZW);
+            shader_source(p, 1, TEMP, 0, store ? 0x5a : 0x0a);
+            if (store) {
+                p[0] |= 1u << 11;
+                shader_source(p, 2, TEMP, 1, XYZW);
+            } else literal(p, 0);
+            p += 4;
+        }
+    }
+    u32 instructions = (p-code)/4;
+    shader_grid_end(code, start, instructions);
+    start[3] |= instructions << 7;
+
+    p = shader_prologue(state);
+    for (u32 port = INPUT; port <= OUTPUT; port += 2) {
+        u32 depth = inner*outer*(port == INPUT ? length : count);
+        u32 image = cell == 1 ? 0x444041f0 : cell == 2 ? 0x44404071 : 0x44405032;
+        u32 control = cell == 1 ? 0x10da10b0 : cell == 2 ? 0x10dd10b0 : 0;
+        p = shader_uniform(p, port*4, (u32[]){0,cell,0x10000 | (cell == 8 ? 2 : 1),image});
+        p = shader_uniform(p, port*4+4, (u32[]){cell,depth,control,0});
+    }
+    p = shader_uniform(p, 16, (u32[]){inner,first*stride,step*stride,length*stride});
+    p = shader_uniform(p, 20, (u32[]){axis,first,step,count*stride});
+    u32 y = shader_group(grid[1]), z = shader_group(grid[2]);
+    shader_dispatch_group(shader_setup(p), instructions, cell == 8 ? 2+PAIR : 2, 1, y, z,
+                          (grid[0]+3)/4, grid[1]/y, grid[2]/z);
+    return instructions*16;
 }
 
 u32 shader_scan(unsigned format, u32 count, const u32 *sizes, unsigned axis,

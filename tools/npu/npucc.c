@@ -2259,14 +2259,15 @@ size_t npu_bitcast(struct npu_buffer out, unsigned rank, const u32 *shape, unsig
 }
 
 size_t npu_slice_axis(struct npu_buffer out, unsigned rank, const u32 *shape, unsigned axis,
-                      u32 first, u32 count, u32 step, unsigned format, const struct npu_affine *q)
+                      u32 first, u32 count, int32_t step, unsigned format, const struct npu_affine *q)
 {
     u32 n = elements(rank, shape), unit = nbg_format_bits(format) / 8;
     if (!n || !unit || n > UINT32_MAX / unit || axis >= rank ||
-        !count || !step || step == UINT32_MAX || first >= shape[axis] ||
-        count-1 > (shape[axis]-1-first) / step) return 0;
+        !count || !step || first >= shape[axis]) return 0;
+    int64_t last = first + (int64_t)(count-1)*step;
+    if (last < 0 || last >= shape[axis]) return 0;
     if (count == 1) step = 1;
-    if (count == shape[axis]) { /* Canonical identity. */
+    if (step == 1 && count == shape[axis]) { /* Canonical identity. */
         axis = rank-1;
         count = shape[axis];
     }
@@ -2280,6 +2281,23 @@ size_t npu_slice_axis(struct npu_buffer out, unsigned rank, const u32 *shape, un
     u32 cell = unit * (axis ? elements(axis, shape) : 1);
     u32 src = shape[axis]*cell, dst = count*cell;
     u32 planes = n*unit / src, rows = step == 1 ? 1 : count;
+    if (step < 0) {
+        if (q && ((format != 2 && format != 3) || !byte_affine(*q, format == 3))) return 0;
+        struct graph g = {0};
+        u32 code[32*4] = {0}, setup[SCAN_STATE_WORDS];
+        u32 size = shader_slice(unit, cell/unit, shape[axis], planes, axis, first, count, step, code, setup);
+        u32 *state = shader_graph(&g, out, "Slice", 1, sizeof setup, size,
+                                  sizeof setup - (74-5)*4, NULL, 0, 0, 0, 0, 1);
+        if (!state) return 0;
+        memcpy(g.coeff, code, (size+255) & ~255u);
+        memcpy(state, setup, sizeof setup);
+        u32 scale = q ? bits(q->scale) : 0x3f800000, zero = q ? q->zero : 0;
+        tensor(g.input, 1, 1, 0, format, q ? 2 : 0, scale, zero, "input/output[0]");
+        tensor(g.output, 1, 1, 0, format, q ? 2 : 0, scale, zero, "uid_1_out_0");
+        extents(g.input, rank, shape);
+        extents(g.output, rank, result);
+        return seal(&g);
+    }
     u32 run = step == 1 ? dst : cell;
     if (src >= (1u << 28) || (step > 1 && step*cell >= (1u << 27))) return 0;
     /* Scratch pitches are 16 bits, row and plane counts 13 bits. */

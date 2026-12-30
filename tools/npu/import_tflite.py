@@ -59,7 +59,7 @@ OPTIONS = {
     OP.QUANTIZE: (tf.QuantizeOptions, 1),
     OP.RESHAPE: (tf.ReshapeOptions, 2),
     OP.SOFTMAX: (tf.SoftmaxOptions, 1),
-    OP.STRIDED_SLICE: (tf.StridedSliceOptions, 4),
+    OP.STRIDED_SLICE: (tf.StridedSliceOptions, 4), OP.REVERSE_V2: (tf.ReverseV2Options, 2),
     OP.TRANSPOSE: (tf.TransposeOptions, 2),
 }
 
@@ -443,13 +443,28 @@ def check_reshape(before, after, dims):
         raise ValueError('expected a constant reshape matching the output')
 
 
-def slice_bounds(before, start, end, step, opts):
-    if (start.ndim != 1 or start.size > len(before) or start.shape != end.shape or start.shape != step.shape
-            or (step <= 0).any() or opts.Offset() or opts.ShrinkAxisMask() or opts.NewAxisMask() or opts.EllipsisMask()):
-        raise ValueError('expected a rank-preserving positive-stride slice')
-    axes = np.arange(start.size)
-    return (np.where(opts.BeginMask() >> axes & 1, 0, start),
-            np.where(opts.EndMask() >> axes & 1, before[:end.size], end))
+def slice_args(kind, before, layout, controls, opts, store, name):
+    if kind == OP.REVERSE_V2:
+        axes, = controls
+        rank = len(before)
+        if (axes.ndim != 1 or not axes.size or (axes < -rank).any() or (axes >= rank).any()
+                or len(set(axes % rank)) != axes.size):
+            raise ValueError('expected distinct reverse axes within the input rank')
+        start = step = np.full(axes.shape, -1, dtype='i8')
+        end = -np.asarray(before)[axes] - 1
+    else:
+        start, end, step = controls
+        if (start.ndim != 1 or start.size > len(before) or start.shape != end.shape or start.shape != step.shape
+                or not step.all() or opts.Offset() or opts.ShrinkAxisMask() or opts.NewAxisMask() or opts.EllipsisMask()):
+            raise ValueError('expected a rank-preserving slice with nonzero strides')
+        axes = np.arange(start.size)
+        sizes = np.asarray(before[:start.size])
+        # With negative steps the masked stop precedes element zero.
+        # An explicit -1 instead excludes the last element.
+        start = np.where(opts.BeginMask() >> axes & 1, np.where(step < 0, -1, 0), start)
+        end = np.where(opts.EndMask() >> axes & 1, np.where(step < 0, -sizes-1, sizes), end)
+    return [store(name + key, a.astype('i8')) for key, a in
+            (('_starts', start), ('_ends', end), ('_axes', np.asarray(layout)[axes]), ('_steps', step))]
 
 
 def checked_model(graph):
@@ -504,6 +519,7 @@ FLOAT_OPS = {
     OP.EXPAND_DIMS: ('Unsqueeze', tf.ExpandDimsOptions, 2), OP.TRANSPOSE: ('Transpose', tf.TransposeOptions, 2),
     OP.GATHER: ('Gather', tf.GatherOptions, 2), OP.CONCATENATION: ('Concat', tf.ConcatenationOptions, None),
     OP.SPLIT: ('Split', tf.SplitOptions, 2), OP.SPLIT_V: ('Split', tf.SplitVOptions, 3),
+    OP.REVERSE_V2: ('Slice', tf.ReverseV2Options, 2),
     OP.SLICE: ('Slice', tf.SliceOptions, 3), OP.STRIDED_SLICE: ('Slice', tf.StridedSliceOptions, 4),
     OP.CAST: ('Cast', tf.CastOptions, 1), OP.DEQUANTIZE: ('Cast', tf.DequantizeOptions, 1),
 }
@@ -858,20 +874,17 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                     raise ValueError('expected split lengths covering the input')
             xs = [aliases.get(data, name(data)), store(y + '_sizes', sizes)]
         elif typ == 'Slice':
-            start, end = map(integers, args[1:3])
             if kind == OP.SLICE:
+                start, end = map(integers, args[1:3])
                 if (start.shape != (len(before),) or end.shape != start.shape or (start < 0).any()
                         or (end < -1).any()):
                     raise ValueError('expected one valid start and length per axis')
                 if (start >= before).any() or (end > before - start).any():
                     raise ValueError('slice exceeds the input')
                 end = np.where(end == -1, before, start + end)
+                xs = [x, store(y + '_start', start), store(y + '_end', end)]
             else:
-                step = integers(args[3])
-                start, end = slice_bounds(before, start, end, step, opts)
-            xs = [x, store(y + '_start', start), store(y + '_end', end)]
-            if kind == OP.STRIDED_SLICE:
-                xs.extend(['', store(y + '_steps', step)])
+                xs = [x, *slice_args(kind, before, range(len(before)), map(integers, args[1:]), opts, store, y)]
         elif typ == 'Cast':
             a, b = g.Tensors(args[0]).Type(), g.Tensors(results[0]).Type()
             if kind == OP.DEQUANTIZE and (a, b) != (tf.TensorType.FLOAT16, tf.TensorType.FLOAT32):
@@ -1339,10 +1352,10 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         elif kind in (OP.RELU, OP.GELU):
             version = 2  # Both byte types.
         elif signed and kind not in (OP.RESHAPE, OP.HARD_SWISH, OP.SCATTER_ND, OP.ELU,
-                                     OP.PRELU, OP.RELU_0_TO_1, OP.RELU_N1_TO_1):
+                                     OP.PRELU, OP.RELU_0_TO_1, OP.RELU_N1_TO_1, OP.REVERSE_V2):
             version = {OP.CONV_2D: 3, OP.DEPTHWISE_CONV_2D: 3, OP.FULLY_CONNECTED: 4}.get(kind, 2)
         versions = (1, version) if kind in (OP.QUANTIZE, OP.LEAKY_RELU) else (version,)
-        if kind in (OP.CONV_2D, OP.DEPTHWISE_CONV_2D):
+        if kind in (OP.CONV_2D, OP.DEPTHWISE_CONV_2D, OP.STRIDED_SLICE):
             versions += EXTRA_VERSIONS[kind]
         if kind == OP.SUB:
             versions += (3,)  # Broadcast across more than four dimensions.
@@ -1351,7 +1364,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         if op.OutputsLength() != 1 or op.Outputs(0) in runtime or op.Outputs(0) in folded or op.Outputs(0) in casts:
             raise ValueError(f'expected a distinct result at operator {i}')
         opts = options(op, cls, i, optional=kind in (
-            OP.CAST, OP.RESHAPE, OP.QUANTIZE, OP.ABS, OP.EXP, OP.HARD_SWISH, OP.TRANSPOSE))
+            OP.CAST, OP.RESHAPE, OP.QUANTIZE, OP.ABS, OP.EXP, OP.HARD_SWISH, OP.TRANSPOSE, OP.REVERSE_V2))
         if kind == OP.CAST:
             t = dense(model, index, tf.TensorType.FLOAT32, batch_one=True)
             if (sources[0] not in raw or shape(t) != shape(x) or model.Buffers(t.Buffer()).DataLength()
@@ -1392,7 +1405,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         elif (any((j in rows) != logical for j in sources)
                 or logical and not binary and kind not in UNARY and kind not in (
                     OP.RESHAPE, OP.CONCATENATION, OP.QUANTIZE, OP.SOFTMAX, OP.FULLY_CONNECTED,
-                    OP.SCATTER_ND, OP.STRIDED_SLICE, OP.TRANSPOSE)):
+                    OP.SCATTER_ND, OP.STRIDED_SLICE, OP.REVERSE_V2, OP.TRANSPOSE)):
             raise ValueError('incompatible image and reshaped tensor layouts')
         if logical or kind in (OP.RESHAPE, OP.TRANSPOSE, OP.FULLY_CONNECTED, OP.SOFTMAX):
             rows.add(index)
@@ -1408,7 +1421,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         if kind != OP.QUANTIZE and any(runtime[j][0].Type() != y.Type() for j in sources):
             raise ValueError('only Quantize may change the image code type')
         unchanged = kind in (OP.PAD, OP.RESHAPE, OP.MAX_POOL_2D, OP.RESIZE_BILINEAR,
-                             OP.RESIZE_NEAREST_NEIGHBOR, OP.SCATTER_ND, OP.STRIDED_SLICE, OP.TRANSPOSE)
+                             OP.RESIZE_NEAREST_NEIGHBOR, OP.SCATTER_ND, OP.STRIDED_SLICE, OP.REVERSE_V2, OP.TRANSPOSE)
         if unchanged and affine(x) != affine(y):
             raise ValueError('expected a code-preserving image operation')
         if sources:
@@ -1468,14 +1481,9 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 nodes.append(helper.make_node('Identity', [src], [dst]))
             else:
                 nodes.append(helper.make_node('Transpose', [src], [dst], perm=order))
-        elif kind == OP.STRIDED_SLICE:
-            start, end, step = (constant(tensor(op.Inputs(j), tf.TensorType.INT32)) for j in (1, 2, 3))
-            start, end = slice_bounds(before, start, end, step, opts)
-            if (step != 1).any():
-                raise ValueError('expected a unit-stride byte slice')
-            axes = np.asarray(layout[:start.size])
-            args = [store(dst + key, a.astype('i8')) for key, a in
-                    (('_starts', start), ('_ends', end), ('_axes', axes))]
+        elif kind in (OP.STRIDED_SLICE, OP.REVERSE_V2):
+            controls = (constant(tensor(j, tf.TensorType.INT32)) for j in op.InputsAsNumpy()[1:])
+            args = slice_args(kind, before, layout, controls, opts, store, dst)
             nodes.append(helper.make_node('Slice', [src, *args], [dst]))
         elif kind in (OP.RESIZE_NEAREST_NEIGHBOR, OP.RESIZE_BILINEAR):
             size = constant(tensor(op.Inputs(1), tf.TensorType.INT32))

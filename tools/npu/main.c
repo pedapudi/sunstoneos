@@ -401,8 +401,9 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         if (bitcast) return quant ? 0 : npu_bitcast(b, rank, shape, format, dst);
         if (cast) return npu_cast(b, rank, shape, format, dst, quant);
         unsigned axis = number(a[2]);
-        if (axis >= rank) return 0;
-        return npu_slice_axis(b, rank, shape, rank-1-axis, number(a[3]), number(a[4]), number(a[5]),
+        int step;
+        if (axis >= rank || !position(a[5], &step)) return 0;
+        return npu_slice_axis(b, rank, shape, rank-1-axis, number(a[3]), number(a[4]), step,
                               format, quant);
     }
     int typed = !strcmp(a[0], "transpose");

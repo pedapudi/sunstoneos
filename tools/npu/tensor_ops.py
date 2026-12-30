@@ -140,8 +140,8 @@ def slices(graph, constants, values):
         steps = attrs.get('steps', [1] * len(starts))
         if (not len(starts) == len(ends) == len(axes) == len(steps)
                 or any(not -rank <= a < rank for a in axes)
-                or len({a % rank for a in axes}) != len(axes) or any(s <= 0 for s in steps)):
-            raise ValueError('expected a positive-stride slice on distinct axes')
+                or len({a % rank for a in axes}) != len(axes) or 0 in steps):
+            raise ValueError('expected nonzero slice steps on distinct axes')
         indices = [range(d) for d in src]
         for a, lo, hi, step in zip(axes, starts, ends, steps):
             indices[a] = indices[a][lo:hi:step]
@@ -164,7 +164,7 @@ def slice_commands(graph, ranges, fmt):
     scale, zero = ranges.get(y.name, (1, 0))
     q = [format(scale, '.9g'), str(zero)]
     # The byte image sampler can crop both spatial axes with one transfer.
-    if byte and len(src) == 4 and src[0] == 1 and step[1] == 1:
+    if byte and len(src) == 4 and src[0] == 1 and step[1] == 1 and min(step) > 0:
         _, c, h, w = src
         _, count, oh, ow = dst
         if count != c or (h, w) == (oh, ow):
@@ -174,7 +174,7 @@ def slice_commands(graph, ranges, fmt):
             commands.append(['compile', 'windows-'+fmt, *map(str, args), *q, str(zero)])
         return commands
     # Shrink the largest fraction first, minimizing intermediate transfers.
-    axes = [i for i, d in enumerate(dst) if d != src[i]]
+    axes = [i for i, d in enumerate(dst) if d != src[i] or step[i] < 0]
     for i in sorted(axes or [0], key=lambda i: dst[i] / src[i]):
         cmd = ['compile', 'slice', fmt, *map(str, (i, start[i], dst[i], step[i], *src))]
         if byte:
