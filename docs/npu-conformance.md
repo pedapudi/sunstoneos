@@ -119,6 +119,16 @@ exactly and floats with absolute tolerance 10⁻⁶ and relative tolerance
 error was 4.77 × 10⁻⁷ in local response normalization. Three SDK binaries
 (multiple activations, TopK and the narrowed product) failed OS admission.
 
+On 3-1 the same twelve native builds ran together as 128 linked graphs.
+[Run 1798623509231288568-9cd4dd2f](evidence/npu.jsonl) returned
+`recognition-failed` because the application required byte equality with
+emulation. Two LogSoftmax values differed by one FP32 rounding step and
+twelve normalized values by at most two. The saved outputs met the
+independent tolerances above. [Run 1798623692535502163-4eb7861d](evidence/npu.jsonl)
+applied those criteria on the board. All 184 values passed in 429 µs
+with a maximum absolute error of 9.54 × 10⁻⁷. The compiled pack was
+unchanged and the two physical runs produced identical 760-byte results.
+
 For LiteRT `FLOOR_MOD` the SDK simulator returned +1.5 for +5.5 and −2.
 Floor division gives a quotient of −3 and a remainder of −0.5, as in
 the LiteRT interpreter and native implementation. The simulator's
