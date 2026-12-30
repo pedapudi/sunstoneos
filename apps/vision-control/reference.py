@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Prepare the vision-control model and optional replay inputs in a new directory.
 
-Use --model-only for CAM1. Replay requires the pinned NPU compiler image in Docker.
+Use --model-only for CAM1. The native compiler rebuilds the published filters.
+Replay emulates the rebuilt graph. Only --published replay needs Docker.
 The file refs holds both RGB tensors in
-frame order followed by both two-byte simulator outputs in the same order.
+frame order followed by both two-byte outputs in the same order.
 """
 import argparse
 import json
 from pathlib import Path
 import runpy
 import subprocess
+import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 NPU = runpy.run_path(str(ROOT / 'tools/npu-conformance.py'))
@@ -66,16 +69,48 @@ def simulate(work):
         print(result['outputs'][0].hex())
 
 
-def generate(out, model_only):
+def generate(out, model_only, published, compiler):
     out.mkdir(mode=0o700, parents=True)
-    model = out / 'inputs' / NAME / 'model.nb'
+    model = out / 'inputs' / (NAME if published else 'shufflenet-v2') / 'model.nb'
     model.parent.mkdir(parents=True)
-    model.write_bytes(NPU['pinned'](NPU['CACHE'] / ENTRY['nbg'], MODEL['model']['sha256'], NAME))
-    artifacts = {NAME: dict(model=str(model), inputs=[], references=[])}
+    source = NPU['CACHE'] / ENTRY['nbg']
+    if published:
+        model.write_bytes(NPU['pinned'](source, MODEL['model']['sha256'], NAME))
+    else:
+        sys.path.insert(0, str(ROOT / 'tools'))
+        from npu.graph_pack import native_compiler
+        compiler = native_compiler(compiler)
+        tool = [sys.executable, '-B', ROOT / 'tools/npu/shufflenet.py', '--compiler', compiler]
+        with tempfile.TemporaryDirectory(dir=out) as tmp:
+            archive, stages = Path(tmp) / 'filters.npz', Path(tmp) / 'stages'
+            subprocess.run([*tool, 'extract', source, archive], check=True)
+            subprocess.run([*tool, 'compile', archive, stages], check=True)
+            subprocess.run([*tool, 'fuse', stages, model], check=True)
+    artifacts = {'shufflenet-v2': dict(model=str(model), inputs=[], references=[])}
     (out / 'artifacts.json').write_text(json.dumps(artifacts))
     if model_only:
         return
     frames(out)
+    if published:
+        a, b = simulator_outputs(out)
+    else:
+        a, b = (subprocess.check_output([compiler, 'emulate', model],
+                                        input=(out / f'{i}.rgb').read_bytes()).hex() for i in range(2))
+    for i, value in enumerate((a, b)):
+        result = bytes.fromhex(value)
+        if len(result) != 2:
+            raise ValueError('expected two output bytes')
+        (out / f'{i}.out').write_bytes(result)
+        print(f'frame {i} output {result.hex()}')
+    if a == b:
+        raise ValueError('replay requires distinct outputs')
+    files = ['0.rgb', '1.rgb', '0.out', '1.out']
+    (out / 'refs').write_bytes(b''.join((out / f).read_bytes() for f in files))
+    for f in ['0.jpg', '1.jpg', *files, 'refs']:
+        print(NPU['sha256']((out / f).read_bytes()), f)
+
+
+def simulator_outputs(out):
     image = NPU['load']('tools/npu-compiler.lock.json')['loaded_image_id']
     # The pinned SDK lives under /root. Keep its compiler outputs inside the container.
     run = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--cap-drop', 'ALL',
@@ -85,19 +120,7 @@ def generate(out, model_only):
                     '--tmpfs', '/work/sim:exec',
                     image, 'python3', '-B', '/source/apps/vision-control/reference.py', '--simulate', '/work'],
                     check=True, stdout=subprocess.PIPE, text=True)
-    a, b = run.stdout.splitlines()
-    for i, value in enumerate((a, b)):
-        result = bytes.fromhex(value)
-        if len(result) != 2:
-            raise ValueError('expected two output bytes')
-        (out / f'{i}.out').write_bytes(result)
-        print(f'frame {i} output {result.hex()}')
-    if a == b:
-        raise ValueError('replay requires distinct simulator outputs')
-    files = ['0.rgb', '1.rgb', '0.out', '1.out']
-    (out / 'refs').write_bytes(b''.join((out / f).read_bytes() for f in files))
-    for f in ['0.jpg', '1.jpg', *files, 'refs']:
-        print(NPU['sha256']((out / f).read_bytes()), f)
+    return run.stdout.splitlines()
 
 
 if __name__ == '__main__':
@@ -105,8 +128,11 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--model-only', action='store_true', help='prepare CAM1 model without replay inputs')
     parser.add_argument('--simulate', action='store_true', help=argparse.SUPPRESS)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--compiler', type=Path, help='pin the native npucc executable')
+    mode.add_argument('--published', action='store_true', help='use the published graph and SDK simulator for comparison')
     args = parser.parse_args()
     if args.simulate:
         simulate(args.output.resolve())
     else:
-        generate(args.output.resolve(), args.model_only)
+        generate(args.output.resolve(), args.model_only, args.published, args.compiler)

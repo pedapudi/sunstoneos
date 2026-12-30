@@ -3,13 +3,18 @@
 Replay alternates a 1080p webcam view of a desk with the SDK dog photograph.
 [reference.py](reference.py) uses FFmpeg to encode the photograph as a
 1080p JPEG and decode its reference planes. For the desk it uses the
-archived JPEG and VE0 planes. The [pinned NPU simulator](../../docs/npu.md)
-must produce different outputs for the two processed images.
+archived JPEG and VE0 planes. The native compiler rebuilds ShuffleNetV2 from
+the pinned graph's filter banks. Its emulator must produce different outputs
+for the two processed images. The [original replay](../../docs/designs/concurrent-accel.md#vision-and-control)
+provides independent expected values (`ff00` and `00ff`).
 
-Set `B` to a build directory
-under `~/.cache/sunstoneos/build` and `R` to a new directory on tmpfs.
-For CAM1, add `--model-only` to the `reference.py` command to skip the
-saved images and Docker simulator.
+Use Python with NumPy and a C compiler. The script builds and reuses
+`npucc` unless you supply `--compiler PATH`. Use `--published` for the
+original graph and its Docker simulator. For CAM1, add `--model-only`
+to skip image processing and simulation.
+
+Set `B` to a build directory under `~/.cache/sunstoneos/build` and `R` to a
+new directory on tmpfs.
 
 ```sh
 A=apps/vision-control

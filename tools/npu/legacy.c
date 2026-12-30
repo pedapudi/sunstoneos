@@ -479,8 +479,10 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
             ((x.base < ye && y.base < stop) || (wrap && x.end - x.ring < ye && y.base < wrap))))
             return 0;
     }
-    if (check && !mem->sdk) {
-        /* A resident input must come from this suffix and must survive
+    if (check && !mem->sdk && model->header.version == NBG_MODEL_DIRECTORY_VERSION) {
+        /* Only native schedules mark a resident suffix by SRAM offset.
+         * Published graphs can place ordinary tiles at the same offsets.
+         * A resident input must come from this suffix and must survive
          * every intervening kernel cache refill. */
         if (resident_start(src, dst, op->index)) {
             mem->resident = 1;

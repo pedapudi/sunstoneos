@@ -11,21 +11,20 @@ static struct ss_npu_queue *queue;
 static ss_npu_handle graph;
 static uint8_t *output;
 
-/* The pack has one index page followed by the published ShuffleNetV2
- * graph. tools/npu-external-pack.py rounds its size to whole pages. */
-enum { PACK_BYTES = 4096 + ((964224 + 4095) / 4096) * 4096 };
-
 int infer_open(uint8_t **input)
 {
+    uint64_t bytes;
+    int directory;
+    if (ss_file_stat("/input/models", &bytes, &directory) || directory || !bytes) return -1;
     void *pack;
-    if (ss_memory_acquire(PACK_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY,
+    if (ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY,
                           &pack) != SS_MEMORY_OK) return -1;
     const struct ss_npu_config config = {
-        .slots = 1, .graphs = 1, .in_flight = DEPTH, .pack = pack, .pack_bytes = PACK_BYTES
+        .slots = 1, .graphs = 1, .in_flight = DEPTH, .pack = pack, .pack_bytes = bytes
     };
     const uint64_t deadline = ss_now_us() + 2000000;
     int rc = -1;
-    if (load_input("/input/models", pack, PACK_BYTES) == 1) {
+    if (load_input("/input/models", pack, bytes) == 1) {
         while (!(rc = ss_npu_open(&config))) {
             /* A pending open may still read the pack. */
             if (ss_now_us() >= deadline) return -2;
