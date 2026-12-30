@@ -76,7 +76,7 @@ struct npu_spatial {
 #define SP_STATE_WORDS(conv) (6 + (11 + 2*(conv))*6 + 8 + 74)
 uint32_t shader_spatial(struct npu_spatial, uint32_t *code, uint32_t *state);
 
-enum npu_reduction { REDUCE_SUM, REDUCE_MEAN, REDUCE_MAX, REDUCE_MIN,
+enum npu_reduction { REDUCE_SUM, REDUCE_MEAN, REDUCE_MAX, REDUCE_MIN, REDUCE_PROD,
                      REDUCE_ARGMAX, REDUCE_ARGMIN, REDUCE_ARGMAX_LAST, REDUCE_ARGMIN_LAST, ROW_SOFTMAX };
 enum { SHADER_REDUCE_STATE_BYTES = (6 + 5*6 + 8 + 74)*4 };
 enum { SHADER_PRODUCT_STATE_BYTES = (6 + 8*6 + 8 + 74)*4 };

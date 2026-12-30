@@ -89,10 +89,16 @@ to [2, 3, 5, 11]. Neither input is replicated six times.
 ONNX MatMul, Gemm and Einsum share this operation with LiteRT BatchMatMul
 and FullyConnected. With `--fuse` a private product can read a constant
 column bias as one extra row of its shared right matrix. Adding it after
-the last product preserves the order of rounding. Einsum handles distinct indices within each input.
-It currently rejects diagonals. A binary16 matrix product widens the
+the last product preserves the order of rounding. Einsum groups repeated
+indices within an input and reads their diagonal with one strided slice.
+A binary16 matrix product widens the
 operands and rounds once at the result. Explicit quantization and calibration
 retain their existing paths.
+
+ReduceProd multiplies in FP32 and rounds a half result once on output.
+The same row shader compares integer codes up to 16 bits exactly after
+widening to FP32. A length-zero axes vector needs no runtime data.
+For a nonempty axes input, use `--bind` only if the caller fixes its value.
 
 For FP32 Conv and pooling, [the window planner](../tools/npu/windows.py)
 reads 2D NCHW windows directly in one shader when the geometry and

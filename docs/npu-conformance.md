@@ -688,6 +688,15 @@ was 209.63 versus 147.77 µs. Native ran 81 operations across 34 jobs.
 The SDK ran 68 operations in one job. Raw read and write counters were
 38,164 and 10,900 per native frame versus 22,348 and 4 for the SDK.
 
+[Run 1798596595812719477-4ef0fe6e](evidence/npu.jsonl) repeated that
+comparison after sizing pointwise filter blocks by accumulator capacity
+and folding private zero borders into projections. The native pack fell
+to 22 jobs and 408 KiB. All 120,066 simulator bytes matched on the random
+input. Both compilers retained their own logits on every frame. Native
+wall time fell to 185.06 µs versus 160.46 µs for the SDK. Device time
+was 169.63 versus 145.85 µs. Native read and write counts fell to 34,624
+and 7,508 per frame.
+
 The first filter differed at column 20 on the random input. The
 accumulator was 3,180. A single scale and rounding step took 6.499562
 to 6. TFLite rounded the intermediate to 1,664, then divided by 256

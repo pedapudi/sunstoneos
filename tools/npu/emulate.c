@@ -446,7 +446,7 @@ static int spatial(const struct run *r)
             sum = arithmetic_operand(sum + arithmetic_operand(bias));
         }
         if (s.mode == SP_AVG || s.mode == SP_AVG_PAD)
-            sum = arithmetic_operand(sum / (s.mode == SP_AVG ? count : (float)(s.kh*s.kw)));
+            sum = arithmetic_operand(sum * (1.f / (s.mode == SP_AVG ? count : s.kh*s.kw)));
         if (s.mode != SP_MAX && !__builtin_isfinite(sum)) return 0;
         memcpy(r->output + 4*i, &sum, 4);
     }
@@ -1380,11 +1380,14 @@ static int reduce_f32(const struct run *r, enum npu_reduction op)
                 }
                 continue;
             }
-            if (op <= REDUCE_MEAN ? !__builtin_isfinite(input) : !score(input)) return 0;
+            if (op == REDUCE_MIN || op == REDUCE_MAX ? !score(input) : !__builtin_isfinite(input)) return 0;
             if (!i) { value = input; continue; }
             float a = arithmetic_operand(value), b = arithmetic_operand(input);
             if (op <= REDUCE_MEAN) {
                 value = add_compensated(a, b, &error);
+            } else if (op == REDUCE_PROD) {
+                value = arithmetic_operand(a * b);
+                if (!__builtin_isfinite(value)) return 0;
             } else if (op == REDUCE_MIN ? value > input : value < input) value = input;
         }
         if (cols > 1 && op <= REDUCE_MEAN) {

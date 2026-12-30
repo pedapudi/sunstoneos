@@ -300,8 +300,22 @@ def typed(graph, ranges, formats, conversions, operands, version):
         if types <= _INTEGER or types <= (_INTEGER - {'i64'}) | {'f16', 'f32', 'bf16'}:
             return [['compile', 'cast', fmt, out, *map(str, shape(x) or (1,))]], None
         return
-    if len(graph.node) == 1 and n.op_type in REDUCTIONS and fmt in ('f16', 'f32'):
-        if out == ('i64' if n.op_type in ('ArgMin', 'ArgMax') else fmt):
+    if len(graph.node) == 1 and n.op_type in REDUCTIONS:
+        index = n.op_type in ('ArgMin', 'ArgMax')
+        if out != ('i64' if index else fmt):
+            return
+        # FP32 exactly represents all codes up to 16 bits. Extrema only
+        # select existing codes, so the return cast is also exact. Half
+        # products accumulate in FP32 and round once at the output.
+        extrema = index or n.op_type in ('ReduceMax', 'ReduceMin')
+        if ((extrema and fmt in ('bool', 'u8', 'i8', 'u16', 'i16'))
+                or (n.op_type == 'ReduceProd' and fmt == 'f16')):
+            commands = [['compile', 'cast', fmt, 'f32', *map(str, shape(x) or (1,))]]
+            commands.extend(reduction(graph, 'f32'))
+            if not index:
+                commands.append(['compile', 'cast', 'f32', fmt, *map(str, shape(y) or (1,))])
+            return commands, None
+        if fmt in ('f16', 'f32'):
             return reduction(graph, fmt), None
         return
     if fmt != out:
@@ -374,7 +388,7 @@ def gather(graph, fmt):
     return ['compile', 'gather-' + kind, fmt, str(axis), str(len(src)), *map(str, src + idx)]
 
 
-REDUCTIONS = {'ReduceSum': 'sum', 'ReduceMean': 'mean', 'ReduceMax': 'max', 'ReduceMin': 'min',
+REDUCTIONS = {'ReduceSum': 'sum', 'ReduceProd': 'prod', 'ReduceMean': 'mean', 'ReduceMax': 'max', 'ReduceMin': 'min',
               'ArgMax': 'argmax', 'ArgMin': 'argmin'}
 
 
@@ -855,8 +869,20 @@ def lower_math(model):
 
         ports = []
         for x, axes, shape in zip(args, labels, dims):
-            if len(set(axes)) != len(axes):
-                raise ValueError('repeated axes in one operand require a diagonal')
+            local = dict(zip(axes, shape))
+            if len(local) != len(axes):
+                # Group equal labels and flatten each group. The diagonal
+                # spans the first and last element in d-1 equal steps.
+                if any(local[i] != d for i, d in zip(axes, shape)):
+                    raise ValueError('Einsum diagonal dimensions must agree')
+                order = tuple(j for i in local for j, a in enumerate(axes) if a == i)
+                x = reorder(x, tuple(range(len(axes))), order)
+                flat = tuple(d ** axes.count(i) for i, d in local.items())
+                x = reshape(x, shape, flat)
+                axes, shape = tuple(local), tuple(local.values())
+                if flat != shape:
+                    steps = [(n - 1) // (d - 1) if d > 1 else 1 for n, d in zip(flat, shape)]
+                    x = emit('Slice', x, vector([0] * len(flat)), vector(flat), '', vector(steps))
             # Singleton axes contribute no address term. Drop broadcast
             # singletons so one-sided batch axes become rows or columns.
             axes = tuple(i for i, d in zip(axes, shape) if d == extents[i])

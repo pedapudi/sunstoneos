@@ -135,6 +135,11 @@ assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == struct.pack('<5f
 run('compile', 'expression-f32', 2, 1, 8, 'add', 0, 1, 'where', 2, 0, 1, reject=True)
 run('compile', 'expression-f32', 1, 1, 2**30, 'neg', 0, reject=True)
 
+# At the predecessor of one, rounding LOG2 to nearest before
+# multiplying by ln(2) would make this result one ulp more negative.
+graph.write_bytes(run('compile', 'expression-f32', 1, 1, 1, 'log', 0))
+assert run('emulate', graph, data=struct.pack('<f', 1-2**-24)) == struct.pack('<f', -2**-24)
+
 # The mask tail starts after 65,536 bytes, while each input advances
 # by four times as many bytes. The last comparison is true.
 mask = run('compile', 'expression-f32-bool', 2, 1, 65537, 'lt', 0, 1)
@@ -1163,6 +1168,18 @@ else:
             expected, = ReferenceEvaluator(fixed).run(None, dict(x=x))
             assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.tobytes()
 
+        # An empty axes vector carries no runtime information. The same
+        # vector selects every axis or none according to the node attribute.
+        x = np.array([[2, -3, 4], [5, -2, 1]], '<f4')
+        inputs = [info('x', 1, x.shape), info('axes', 7, [0])]
+        nodes = [node('ReduceProd', ['x', 'axes'], ['p'], keepdims=0),
+                 node('ReduceSum', ['x', 'axes'], ['copy'], noop_with_empty_axes=1)]
+        g = helper.make_graph(nodes, 'empty_axes', inputs, [info('p', 1, []), info('copy', 1, x.shape)])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'empty_axes'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x)) == dict(p=x.prod().tobytes(), copy=x.tobytes())
+
         # Pack a non-final axis, keeping the first of two equal minima.
         x = np.array([[0, -1, -2], [-1, -1, -3], [-1, 0, -4]], '<f2')
         g = helper.make_graph([node('ArgMin', ['x'], ['y'], axis=-2, keepdims=0)],
@@ -1171,6 +1188,19 @@ else:
         path = d / 'indices'
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
         assert emulate(path, work / 'npucc', dict(x=x))['y'] == x.argmin(axis=0).astype('<i8').tobytes()
+
+        # Contract a nonadjacent triple diagonal against a constant diagonal.
+        x = np.arange(108, dtype='<f4').reshape(2, 3, 2, 3, 3)
+        w = np.arange(48, dtype='<f4').reshape(3, 4, 4)
+        equation = '...ijii,ikk->...jk'
+        expected = np.einsum(equation, x, w)
+        g = helper.make_graph([node('Einsum', ['x', 'w'], ['y'], equation=equation)],
+                              'diagonal', [info('x', 1, x.shape)], [info('y', 1, expected.shape)],
+                              [numpy_helper.from_array(w, 'w')])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'diagonal'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.tobytes()
 
         # Seeding the sum with the bias would lose it to cancellation.
         # Publishing the product must retain its unbiased value.

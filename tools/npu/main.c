@@ -1052,7 +1052,7 @@ int main(int argc, char **argv)
               "npucc compile glu ROWS COLS [INPUT_F] OUTPUT_F\n"
               "npucc compile reciprocal DIMS... f16|F\n"
               "npucc compile reduce[-f32] sum|mean|max|min DIMS... to DIMS...\n"
-              "npucc compile reduce-f32 argmax[-last]|argmin[-last] DIMS... to DIMS...\n"
+              "npucc compile reduce-f32 prod|argmax[-last]|argmin[-last] DIMS... to DIMS...\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
               "npucc compile softmax-f32 DIMS... [cols=N]\n"
               "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row] [u8]\n"

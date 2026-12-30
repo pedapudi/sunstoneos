@@ -285,8 +285,8 @@ def _fold_shapes(model, graph):
     signed = (TensorProto.INT32, TensorProto.INT64)
     indices = signed + (TensorProto.BOOL,)
     floats = (TensorProto.FLOAT, TensorProto.FLOAT16, TensorProto.DOUBLE)
-    coefficients = views | arithmetic.keys() | {'Cast', 'Neg', 'Abs', 'Sqrt', 'Div', 'Reciprocal', 'Transpose', 'Min', 'Max',
-                                              'ConstantOfShape', 'ReduceMax', 'ReduceMin', 'Where', 'Equal'}
+    coefficients = views | arithmetic.keys() | {'Cast', 'Neg', 'Abs', 'Sqrt', 'Div', 'Reciprocal', 'Transpose', 'Slice',
+                                              'Min', 'Max', 'ConstantOfShape', 'ReduceMax', 'ReduceMin', 'Where', 'Equal'}
     constants = {t.name: t for t in graph.initializer}
     integers = {x for x, t in constants.items() if t.data_type in signed}
     if version < 7 or not any(n.op_type in views | {'Shape', 'Size'}
@@ -332,7 +332,7 @@ def _fold_shapes(model, graph):
                        and y in types and types[y].tensor_type.elem_type in floats + (TensorProto.BOOL,)
                        and all(constants[k].data_type in floats + indices for k in args))
         metadata = op in ('Shape', 'Size') and y not in public
-        if op in views or (expression and op == 'Slice'):
+        if op in views or (op == 'Slice' and (expression or coefficient)):
             if shape(x) is None or any(k not in constants or len(constants[k].dims) != 1 for k in args[1:]):
                 raise ValueError(f'{op} requires static input dimensions and constant vectors')
             if op == 'Squeeze':
@@ -590,6 +590,18 @@ def expand_standard(model):
             return model
         if n.op_type == 'DequantizeLinear' or not dequantized.isdisjoint(n.input):
             dequantized.update(n.output)
+    # A length-zero index vector has exactly one possible value. Make it
+    # available to shape inference before inlining composite reductions.
+    empty = {}
+    for v in model.graph.input:
+        t = v.type.tensor_type
+        if (t.elem_type in (onnx.TensorProto.INT32, onnx.TensorProto.INT64) and len(t.shape.dim) == 1
+                and t.shape.dim[0].HasField('dim_value') and t.shape.dim[0].dim_value == 0):
+            import numpy as np
+            empty[v.name] = np.empty(0, dtype=onnx.helper.tensor_dtype_to_np_dtype(t.elem_type))
+    if empty:
+        onnx.checker.check_model(model)
+        model = bind_inputs(model, empty)
     lower = _PROMOTE | _QUANT
     preserve = lower | {'Range'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain

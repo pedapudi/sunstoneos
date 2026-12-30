@@ -1111,9 +1111,14 @@ u32 shader_spatial(struct npu_spatial s, u32 *code, u32 *state)
            ROW_BASE, SAMPLE, RIGHT, BLANK, BOTTOM = Z };
     enum { WIDTH = SP_PARAM, HEIGHT, OW, FOUR, SX, SY, DX, DY, X0, Y0, XSPAN, YSPAN,
            PLANE, GROUP_BYTES, OUT_PLANE, KERNEL, GROUP_RECIP, BATCH_RECIP, NEG_M, BIAS_OFFSET,
-           KH, KW, GROUP, MODE, INITIAL, DENOM, INCREMENT, CLEAR };
+           KH, KW, GROUP, MODE, INITIAL, GAIN, INCREMENT, CLEAR };
     int conv = s.mode <= SP_FILTER_BIAS;
     u32 channels = s.c/s.group, outputs = s.m/s.group, taps = s.kh*s.kw;
+    /* As in ReduceMean, round the reciprocal before multiplying.
+     * If both extreme windows fit, every window has the full area. */
+    if (s.mode == SP_AVG && !s.left && !s.top &&
+        (s.ow-1)*s.sw + (s.kw-1)*s.dw < s.w &&
+        (s.oh-1)*s.sh + (s.kh-1)*s.dh < s.h) s.mode = SP_AVG_PAD;
     u32 *p = spatial_branch(code, GE, X, OW, 0);
     p = coordinate(p, MOV, NIL, -1, -1, CLEAR);
     p = coordinate(p, MOV, BLANK, -1, -1, CLEAR);
@@ -1137,8 +1142,7 @@ u32 shader_spatial(struct npu_spatial s, u32 *code, u32 *state)
     p = coordinate(p, ADD, RIGHT, X, -1, XSPAN);
     p = coordinate(p, ADD, BOTTOM, Y, -1, YSPAN);
     p = cast_op(p, MOV, F32, 6, 0, 0, INITIAL-SP_BASE);
-    if (s.mode == SP_AVG || s.mode == SP_AVG_PAD)
-        p = cast_op(p, MOV, F32, 7, 0, 0, DENOM-SP_BASE);
+    if (s.mode == SP_AVG) p = cast_op(p, MOV, I32, 7, 0, 0, CLEAR-SP_BASE);
 
     /* Iterate in OIHW order. Unsigned bounds also reject negative
      * coordinates. A padded tap advances the filter without a load. */
@@ -1157,7 +1161,7 @@ u32 shader_spatial(struct npu_spatial s, u32 *code, u32 *state)
         p = vector(p, MUL, 4, 4, 5, 0);
     }
     if (s.mode == SP_MAX)
-        p = extreme(p, GT, 6, 4, 5, 7, DENOM-SP_BASE, CLEAR-SP_BASE);
+        p = extreme(p, GT, 6, 4, 5, 7, GAIN-SP_BASE, CLEAR-SP_BASE);
     else p = vector(p, ADD, 6, 6, 0, 4);
     if (s.mode == SP_AVG) p = cast_op(p, ADD, I32, 7, 7, 0, INCREMENT-SP_BASE);
     code[4*col+3] |= ((p-code)/4) << 7;
@@ -1178,8 +1182,11 @@ u32 shader_spatial(struct npu_spatial s, u32 *code, u32 *state)
     }
     /* The count fits signed 32 bits because each valid tap names a
      * distinct word in the input. Convert once after the reduction. */
-    if (s.mode == SP_AVG) p = cast_op(p, I2F, I32, 7, 7, 0, 0);
-    if (s.mode == SP_AVG || s.mode == SP_AVG_PAD) p = math_alu(p, EX_DIV, 6, 6, 7, 0);
+    if (s.mode == SP_AVG) {
+        p = cast_op(p, I2F, I32, 7, 7, 0, 0);
+        p = cast_op(p, RCP, F32, 7, 0, 0, 7);
+        p = cast_op(p, MUL, F32, 6, 6, 7, 0);
+    } else if (s.mode == SP_AVG_PAD) p = cast_op(p, MUL, F32, 6, 6, GAIN-SP_BASE, 0);
     p = matrix_io(p, 4, 6);
     u32 count = (p-code)/4;
     code[3] |= count << 7;
@@ -1193,12 +1200,12 @@ u32 shader_spatial(struct npu_spatial s, u32 *code, u32 *state)
         p = shader_uniform(p, 8*i, (u32[]){0,pitch,0x10001,0x44405032});
         p = shader_uniform(p, 8*i+4, (u32[]){pitch,rows,0,0});
     }
-    float divisor = s.mode == SP_AVG_PAD ? (float)taps : 0;
+    float gain = s.mode == SP_AVG_PAD ? 1.f/taps : 0;
     u32 params[] = {s.w,s.h,s.ow,4,s.sw,s.sh,s.dw,s.dh,-s.left,-s.top,s.kw*s.dw,s.kh*s.dh,
                     plane,plane*channels,4*s.ow*s.oh,kernel,reciprocal(outputs),reciprocal(s.m),-s.m,kernel*s.m,
                     s.kh,s.kw,s.group,s.mode,s.mode == SP_MAX ? 0xff800000 : 0,0,1,0};
-    if (s.mode == SP_MAX) params[DENOM-SP_PARAM] = 0x80000000;
-    else memcpy(params+(DENOM-SP_PARAM), &divisor, 4);
+    if (s.mode == SP_MAX) params[GAIN-SP_PARAM] = 0x80000000;
+    else memcpy(params+(GAIN-SP_PARAM), &gain, 4);
     for (u32 i = 0; i < 28; i += 4) p = shader_uniform(p, 24+i, params+i);
     u32 y = shader_group(s.oh), z = shader_group(planes);
     shader_dispatch_group(shader_setup(p), count, 8, 1, y, z, (s.ow+3)/4, s.oh/y, planes/z);
@@ -1320,6 +1327,8 @@ static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols)
         p = row_io(advance_word(p, 0), INPUT, 2);
         if (sum) {
             p = two_sum(p);
+        } else if (op == REDUCE_PROD) {
+            p = vector(p, MUL, 1, 1, 2, 0);
         } else if (index) {
             p = row_key(p, 2);
             p = cast_op(p, ADD, I32, 4, 4, 0, 0);
@@ -1356,8 +1365,8 @@ u32 shader_reduce_bytes(enum npu_reduction op, u32 cols)
     if (op == ROW_SOFTMAX) return 40*16; /* guard, maximum, sum and output */
     if (op >= REDUCE_ARGMAX) return (12 + (cols > 1 ? 9 : 0))*16;
     /* Guard and two addressed transfers. The loop adds four control
-     * instructions and five exact selection steps or ten compensated sum steps. */
-    u32 fold = op <= REDUCE_MEAN ? 10 + (op == REDUCE_MEAN) : 5;
+     * instructions to the compensated sum, product or exact selection. */
+    u32 fold = op <= REDUCE_MEAN ? 10 + (op == REDUCE_MEAN) : op == REDUCE_PROD ? 1 : 5;
     return (5 + (cols > 1 ? 4 + fold : 0))*16;
 }
 
@@ -1683,7 +1692,8 @@ float shader_expression_log(float x)
     if (m >= 1.5) { m *= 0.5; ++n; }
     double t = (m - 1) / (m + 1), y = 0;
     for (int i = 21; i > 0; i -= 2) y = 1.0/i + t*t*y;
-    float log2 = (float)(n + 2*t*y / ln2);
+    /* LOG2 requests round toward zero before the base conversion. */
+    float log2 = round_to_zero(n + 2*t*y / ln2);
     return log2 * from_bits(LN_2);
 }
 

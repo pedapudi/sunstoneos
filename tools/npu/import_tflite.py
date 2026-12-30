@@ -460,7 +460,8 @@ def checked_model(graph):
 PLAIN = {tf.TensorType.FLOAT32: '<f4', tf.TensorType.FLOAT16: '<f2', tf.TensorType.BOOL: '?',
          tf.TensorType.INT8: 'i1', tf.TensorType.INT16: '<i2', tf.TensorType.INT32: '<i4', tf.TensorType.INT64: '<i8',
          tf.TensorType.UINT8: 'u1', tf.TensorType.UINT16: '<u2', tf.TensorType.UINT32: '<u4'}
-REDUCE = {OP.MEAN: 'ReduceMean', OP.SUM: 'ReduceSum', OP.REDUCE_MAX: 'ReduceMax', OP.REDUCE_MIN: 'ReduceMin'}
+REDUCE = {OP.MEAN: 'ReduceMean', OP.SUM: 'ReduceSum', OP.REDUCE_PROD: 'ReduceProd',
+          OP.REDUCE_MAX: 'ReduceMax', OP.REDUCE_MIN: 'ReduceMin'}
 FLOAT_OPS = {
     OP.ADD: ('Add', tf.AddOptions, 2), OP.MUL: ('Mul', tf.MulOptions, 2), OP.SUB: ('Sub', tf.SubOptions, 2),
     OP.DIV: ('Div', tf.DivOptions, 2), OP.SQUARE: ('Mul', tf.SquareOptions, 1),

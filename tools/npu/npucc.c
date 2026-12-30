@@ -1135,7 +1135,7 @@ size_t npu_glu(struct npu_buffer out, u32 rows, u32 cols, unsigned input_fl, uns
 }
 
 const char npu_reductions[][sizeof "argmax-last"] = {
-    "sum", "mean", "max", "min", "argmax", "argmin", "argmax-last", "argmin-last"
+    "sum", "mean", "max", "min", "prod", "argmax", "argmin", "argmax-last", "argmin-last"
 };
 
 /* V11 holds 64 vectors of 16 plane results. A longer reduction pass
