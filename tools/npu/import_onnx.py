@@ -1678,12 +1678,15 @@ def checked_graph(model, infer=False, clz=None):
     onnx.checker.check_model(model, full_check=not infer)
     if infer:
         graph = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True).graph
+    graph = _fold_shapes(model, _canonical_graph(graph))
     if clz:
-        # Restore private, shape-preserving instructions before any folding.
+        # Keep the private instruction out of both ONNX inference passes.
         for node in graph.node:
             if node.output[0] in clz:
+                if node.op_type != 'BitwiseNot':
+                    raise ValueError('lost leading-zero instruction during shape inference')
                 node.op_type = 'Clz'
-    return _fold_shapes(model, _canonical_graph(graph))
+    return graph
 
 
 def softmax_width(shape, axis, version):

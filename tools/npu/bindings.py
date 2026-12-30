@@ -4,6 +4,20 @@ import json
 from pathlib import Path
 
 
+def selection(plan, name, check):
+    size = int(plan['input_bytes'][name])
+    elements = int(check['elements'])
+    limit, expected = int(check['limit']), int(check['count'])
+    if not 0 < expected <= limit <= elements:
+        raise ValueError(f'invalid selection for {name!r}')
+    width, remainder = divmod(size, elements)
+    if remainder or width not in (1, 2, 4, 8):
+        raise ValueError(f'invalid element width for {name!r}')
+    mask = (1 << (8 * width - bool(check['floating']))) - 1
+    infinity = {'FLOAT': 0x7f800000, 'FLOAT16': 0x7c00, 'BFLOAT16': 0x7f80}.get(check.get('step'))
+    return size, width, mask, infinity, limit, expected
+
+
 def header(directory):
     plan = json.loads((directory / 'plan.json').read_text())
     empty = plan.get('empty_outputs', {})
@@ -31,19 +45,15 @@ def header(directory):
         rows.append(binding(k, (0, 0), 0, 'OUTPUT'))
     checks = []
     for name, check in plan.get('nonzero', {}).items():
-        size = int(plan['input_bytes'][name])
-        width, remainder = divmod(size, int(check['elements']))
-        limit, expected = int(check['limit']), int(check['count'])
-        if remainder or width not in (1, 2, 4, 8) or not 0 < expected <= limit <= size // width:
-            raise ValueError(f'invalid selection for {name!r}')
-        mask = (1 << (8 * width - bool(check['floating']))) - 1
+        size, width, mask, infinity, limit, expected = selection(plan, name, check)
+        finite = f'if ((word & {mask:#x}ULL) >= {infinity:#x}ULL) return 0;\n            ' if infinity else ''
         checks.append(f'''    if (!strcmp(name, "{escaped(name)}")) {{
         if (bytes != {size}) return 0;
         size_t count = 0;
         for (size_t i = 0; i < bytes; i += {width}) {{
             uint64_t word = 0;
             memcpy(&word, (const unsigned char *)data + i, {width});
-            if (word & {mask:#x}ULL) {{
+            {finite}if (word & {mask:#x}ULL) {{
                 if (i >= {limit * width}) return 0;
                 ++count;
             }}

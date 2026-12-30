@@ -186,7 +186,8 @@ def slices(graph, constants, values):
 
 def pack_ranks(graph, values, constants):
     """Collapse contiguous dimensions only where no reader distinguishes them."""
-    logical = {x: shape(v) for x, v in values.items() if x not in constants
+    live = {x for n in graph.node for x in (*n.input, *n.output) if x} | {v.name for v in graph.output}
+    logical = {x: shape(v) for x, v in values.items() if x in live and x not in constants
                and len(v.type.tensor_type.shape.dim) > 6}
     if not logical:
         return {}
@@ -990,9 +991,10 @@ def lower_math(model, scale_casts, byte, clz, counts):
     def emit(op, *args, dst=None, **attrs):
         dst = dst or fresh()
         if op == 'Clz':
-            # ONNX lacks CLZ. Only borrow Identity's type/shape inference.
+            # Borrow a shape-preserving UINT64 schema that survives alias
+            # removal and shape folding. Only private results are replaced.
             clz.add(dst)
-            op = 'Identity'
+            op = 'BitwiseNot'
         result.append(helper.make_node(op, args, [dst], **attrs))
         return dst
 
@@ -1310,6 +1312,100 @@ def lower_math(model, scale_casts, byte, clz, counts):
         result[-1].metadata_props.add(key='sunstone.rounding', value='nearest')
         return q
 
+    def scatter_mean(n, attrs):
+        op = n.op_type
+        data, indices, updates = n.input
+        y = n.output[0]
+        dtype = values[data].elem_type
+        if version < 29 or dtype not in (T.FLOAT, T.INT32, T.UINT32, T.INT64, T.UINT64):
+            raise ValueError(f'unsupported {op} mean type or opset')
+
+        def extents(v):
+            t = values[v]
+            if not t.HasField('shape') or any(not d.HasField('dim_value') or d.dim_value <= 0 for d in t.shape.dim):
+                raise ValueError(f'{op} requires static nonempty extents')
+            return tuple(d.dim_value for d in t.shape.dim)
+
+        src, idx, upd, out = extents(data), extents(indices), extents(updates), extents(y)
+        if not src or not idx or out != src:
+            raise ValueError(f'incompatible {op} shapes')
+        scatter_attrs = {}
+        if op == 'ScatterElements':
+            axis = attrs.get('axis', 0)
+            if (len(src) != len(idx) or upd != idx or not -len(src) <= axis < len(src)
+                    or any(i != axis % len(src) and s > d for i, (s, d) in enumerate(zip(idx, src)))):
+                raise ValueError('incompatible ScatterElements axis, rank or update shape')
+            scatter_attrs['axis'] = axis % len(src)
+            count_shape, ones_shape, broadcast_shape = src, idx, src
+        else:
+            depth = idx[-1]
+            if depth > len(src) or upd != idx[:-1] + src[depth:]:
+                raise ValueError('incompatible ScatterND tuple or update shape')
+            # Every element inside an updated slice receives the same hit count.
+            count_shape = src[:depth]
+            ones_shape = idx[:-1]
+            broadcast_shape = src[:depth] + (1,) * (len(src) - depth)
+
+        def fill(value, kind, dims):
+            scalar = lit(value, kind)
+            return emit('Expand', scalar, vector(dims)) if dims else scalar
+
+        def scatter(x, u):
+            return emit(op, x, indices, u, reduction='add', **scatter_attrs)
+
+        hits = scatter(fill(1, T.UINT32, count_shape), fill(1, T.UINT32, ones_shape))
+        if count_shape != broadcast_shape:
+            hits = emit('Reshape', hits, vector(broadcast_shape))
+        if dtype == T.FLOAT:
+            total = scatter(data, updates)
+            mean = quotient(total, emit('Cast', hits, to=T.FLOAT))
+            emit('Where', emit('IsNaN', total), total, mean, dst=y)
+            return
+
+        # Shifting every signed value by the same bias shifts its mean by
+        # that bias, including for negative means rounded toward -infinity.
+        bits = 64 if dtype in (T.INT64, T.UINT64) else 32
+        unsigned = T.UINT64 if bits == 64 else T.UINT32
+        sign = lit(1 << (bits - 1), unsigned)
+
+        def biased(x):
+            if dtype == unsigned:
+                return x
+            return emit('BitwiseXor', emit('BitCast', x, to=unsigned), sign)
+
+        # Sum unsigned digits in the existing 32-bit scatter shader. Choose
+        # the largest radix for which even all updates to one cell fit.
+        bound = 1 + (idx[axis] if op == 'ScatterElements' else math.prod(ones_shape))
+        digit = (((1 << 32) - 1) // bound + 1).bit_length() - 1
+        if not digit:
+            raise ValueError('scatter indices exceed device addressing')
+        denom = emit('Cast', hits, to=T.UINT64)
+        data, updates = biased(data), biased(updates)
+        q = rem = None
+        for shift in reversed(range(0, bits, digit)):
+            def part(x):
+                if shift:
+                    x = emit('BitShift', x, lit(shift, unsigned), direction='RIGHT')
+                x = emit('BitwiseAnd', x, lit((1 << digit) - 1, unsigned))
+                return emit('Cast', x, to=T.UINT32) if bits == 64 else x
+
+            def append(hi, lo):
+                if hi is None:
+                    return lo
+                return emit('Add', emit('BitShift', hi, lit(digit, T.UINT64), direction='LEFT'), lo)
+
+            # Long division. The sum of the low digits can carry into q.
+            value = append(rem, emit('Cast', scatter(part(data), part(updates)), to=T.UINT64))
+            chunk = emit('Div', value, denom)
+            q = append(q, chunk)
+            if shift:
+                rem = emit('Sub', value, emit('Mul', chunk, denom))
+        if bits == 32:
+            q = emit('Cast', q, to=T.UINT32)
+        if dtype != unsigned:
+            emit('BitCast', emit('BitwiseXor', q, sign), to=dtype)
+        result[-1].output[0] = y
+
     def quantized_product(n):
         import numpy as np
 
@@ -1444,7 +1540,7 @@ def lower_math(model, scale_casts, byte, clz, counts):
              if n.op_type in ('Identity', 'Flatten', 'Squeeze', 'Unsqueeze', 'Reshape')}
     public = {v.name for v in g.input}
 
-    def require_count(x, count, limit):
+    def require_count(x, count, limit, step=False):
         # Pure views preserve both the count and the order of selected values.
         while x in views:
             x = views[x]
@@ -1454,10 +1550,13 @@ def lower_math(model, scale_casts, byte, clz, counts):
         floating = t.elem_type in (T.FLOAT, T.DOUBLE, T.FLOAT16, T.BFLOAT16)
         check = dict(elements=math.prod(d.dim_value for d in t.shape.dim), floating=floating,
                      count=count, limit=limit)
+        if step and floating:
+            check['step'] = T.DataType.Name(t.elem_type)
         if x in counts and counts[x]['count'] != count:
             raise ValueError(f'inconsistent nonzero counts for {x!r}')
         if x in counts:
             check['limit'] = min(limit, counts[x]['limit'])
+            check = counts[x] | check
         counts[x] = check
 
     def indexing(n, a):
@@ -1541,10 +1640,21 @@ def lower_math(model, scale_casts, byte, clz, counts):
             if len(target) != 1 or any(shape(v) for v in n.input):
                 raise ValueError('Range requires scalars and a fixed output length')
             step = n.input[2]
-            if step in constants and not coefficient(step).item():
-                raise ValueError('zero Range delta')
-            if step not in constants:
-                require_count(step, 1, 1)
+            if step in constants:
+                delta = coefficient(step).item()
+                if not delta or not math.isfinite(delta):
+                    raise ValueError('Range delta must be finite and nonzero')
+                if all(v in constants for v in n.input):
+                    start, limit = (coefficient(v).item() for v in n.input[:2])
+                    if isinstance(delta, int):
+                        length = -((start - limit) // delta)
+                    else:
+                        import numpy as np
+                        length = math.ceil(float((np.float32(limit) - np.float32(start)) / np.float32(delta)))
+                    if length != target[0]:
+                        raise ValueError('Range constants disagree with result length')
+            else:
+                require_count(step, 1, 1, step=True)
             axis = lit(0, T.INT32)
             dtype = values[x].elem_type
             if dtype == T.FLOAT and a.get('stash_type', T.FLOAT) == T.FLOAT:
@@ -2108,9 +2218,15 @@ def lower_math(model, scale_casts, byte, clz, counts):
                 emit('Concat', *prefixes, axis=axis)
             result[-1].output[0] = n.output[0]
             continue
+        if op in ('ScatterElements', 'ScatterND'):
+            attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+            if attrs.get('reduction') == b'mean':
+                scatter_mean(n, attrs)
+                continue
         if op in numeric.DOUBLE_OPS:
             data = n.input[1:] if op == 'Where' else n.input
-            expected = 3 if op == 'Where' else 1 if op in ('Abs', 'Neg', 'IsNaN', 'IsInf') else 2
+            unary = op in numeric.DOUBLE_MATH or op in ('Abs', 'Neg', 'IsNaN', 'IsInf')
+            expected = 3 if op == 'Where' else 1 if unary else 2
             if (len(n.input) == expected and len(n.output) == 1
                     and all(x in values for x in (*n.input, n.output[0]))
                     and values[data[0]].elem_type == T.DOUBLE):

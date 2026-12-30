@@ -1270,17 +1270,31 @@ def _expression_views(cmd, dims, sources):
 def _empty_outputs(model):
     """Prove empty results from inputs, independently of the declared outputs."""
     from copy import deepcopy
+    from numeric import CODES
     from onnx import TensorProto, checker, helper, shape_inference
     from tensor_ops import TYPES
+
+    def static_dims(t):
+        if t is None or not t.HasField('shape'):
+            return None
+        dims = [d.dim_value for d in t.shape.dim if d.HasField('dim_value') and d.dim_value >= 0]
+        return dims if len(dims) == len(t.shape.dim) else None
+
+    def same_tensor(a, b):
+        da, db = static_dims(a), static_dims(b)
+        return da is not None and da == db and bool(a.elem_type) and a.elem_type == b.elem_type
 
     g = model.graph
     if not any(d.HasField('dim_value') and not d.dim_value for v in g.output
                for d in v.type.tensor_type.shape.dim):
         return model, {}
+    supported = TYPES.keys() | CODES
     if (model.training_info or model.functions or g.sparse_initializer or g.quantization_annotation
             or len(model.opset_import) != 1 or model.opset_import[0].domain
             or any(n.domain or any(a.HasField('g') or a.graphs for a in n.attribute) for n in g.node)
-            or any(t.data_location or t.external_data or t.HasField('segment') for t in g.initializer)):
+            or any(t.data_location or t.external_data or t.HasField('segment') for t in g.initializer)
+            or any(not v.type.HasField('tensor_type') or v.type.tensor_type.elem_type not in supported
+                   or static_dims(v.type.tensor_type) is None for v in g.input)):
         return model, {}
     checker.check_model(model, full_check=True)
     proof = deepcopy(model)
@@ -1290,53 +1304,69 @@ def _empty_outputs(model):
     proof = shape_inference.infer_shapes(proof, check_type=True, strict_mode=True, data_prop=True)
     inferred = {v.name: v.type.tensor_type for v in
                 (*proof.graph.input, *proof.graph.value_info, *proof.graph.output)}
+    for t in proof.graph.initializer:
+        inferred.setdefault(t.name, helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type)
+    declared = {v.name: v.type.tensor_type for v in g.output}
     consumed = {x for n in g.node for x in n.input}
     empty = {}
     for v in proof.graph.output:
         t = v.type.tensor_type
-        if v.name in consumed or t.elem_type not in TYPES:
+        dims = static_dims(t)
+        if v.name in consumed or t.elem_type not in TYPES or dims is None or 0 not in dims:
             continue
-        dims = [d.dim_value for d in t.shape.dim if d.HasField('dim_value')]
-        if len(dims) == len(t.shape.dim) and 0 in dims:
-            empty[v.name] = dict(shape=dims, onnx_type=TensorProto.DataType.Name(t.elem_type))
+        orig = declared[v.name]
+        orig_dims = static_dims(orig)
+        if orig_dims is not None and (orig.elem_type != t.elem_type or orig_dims != dims):
+            return model, {}
+        empty[v.name] = dict(shape=dims, onnx_type=TensorProto.DataType.Name(t.elem_type))
     if not empty:
         return model, {}
     result = deepcopy(model)
     g = result.graph
     from import_onnx import _new_nodes
     nodes, _, literal, emit = _new_nodes(g)
+    live = {v.name for v in g.output if v.name not in empty}
     for i in reversed(range(len(g.node))):
         n = g.node[i]
-        if n.output and all(not x or x in empty for x in n.output):
+        if live.isdisjoint(n.output):
             del g.node[i]
-        elif n.op_type in ('LinearAttention', 'CausalConvWithState') and len(n.output) >= 2:
+            continue
+        if n.op_type in ('LinearAttention', 'CausalConvWithState') and len(n.output) >= 2:
             # With no time steps the final state is exactly the initial state.
             # With a unit kernel, each channel needs only a scale and bias.
             out, state = n.output[:2]
             length = 1 if n.op_type == 'LinearAttention' else 2
-            t = inferred.get(n.input[0])
-            if (out in empty and state and len(n.input) > 3 and n.input[3]
-                    and all(not v or v in empty for v in n.output[2:])
-                    and t and len(t.shape.dim) == 3 and t.shape.dim[length].HasField('dim_value')
-                    and t.shape.dim[length].dim_value == 0 and inferred.get(state) == inferred.get(n.input[3])):
+            x_dims = static_dims(inferred.get(n.input[0]))
+            if (out not in live and state in live and len(n.input) > 3 and n.input[3]
+                    and live.isdisjoint(n.output[2:])
+                    and x_dims is not None and len(x_dims) == 3 and x_dims[length] == 0
+                    and same_tensor(inferred.get(state), inferred.get(n.input[3]))):
                 n.CopyFrom(helper.make_node('Identity', [n.input[3]], [state]))
-            elif n.op_type == 'CausalConvWithState' and state in empty:
-                weight = inferred.get(n.input[1])
+            elif (n.op_type == 'CausalConvWithState' and out in live and state not in live
+                  and live.isdisjoint(n.output[2:])):
+                w_dims = static_dims(inferred.get(n.input[1]))
+                has_bias = len(n.input) > 2 and bool(n.input[2])
+                b_dims = static_dims(inferred.get(n.input[2])) if has_bias else None
                 activation = next((a.s for a in n.attribute if a.name == 'activation'), b'none')
-                if (not weight or len(weight.shape.dim) != 3 or weight.shape.dim[2].dim_value != 1
+                if (x_dims is None or len(x_dims) != 3 or x_dims[1] <= 0
+                        or w_dims != [x_dims[1], 1, 1] or (has_bias and b_dims != [x_dims[1]])
                         or activation not in (b'none', b'silu', b'swish')):
+                    live.update(x for x in n.input if x)
                     continue
                 columns = literal((1, -1, 1))
                 z = emit('Mul', n.input[0], emit('Reshape', n.input[1], columns))
-                if len(n.input) > 2 and n.input[2]:
+                if has_bias:
                     z = emit('Add', z, emit('Reshape', n.input[2], columns))
                 if activation != b'none':
                     emit('Mul', z, emit('Sigmoid', z))
                 nodes[-1].output[0] = out
+                live.update(x for x in n.input[:3] if x)
                 del g.node[i]
                 for node in reversed(nodes):
                     g.node.insert(i, node)
                 nodes.clear()
+                continue
+        live.update(x for x in n.input if x)
     for i in reversed(range(len(g.output))):
         if g.output[i].name in empty:
             if any(g.output[i].name in n.output for n in g.node):
@@ -1770,16 +1800,18 @@ def emulate(directory, compiler, inputs, *, steps=None):
         if data is None or memoryview(data).nbytes != plan['input_bytes'][name]:
             raise ValueError(f'expected {plan["input_bytes"][name]} bytes for {name!r}')
         if check := plan.get('nonzero', {}).get(name):
-            width = plan['input_bytes'][name] // check['elements']
-            mask = (1 << (8 * width - check['floating'])) - 1
+            from bindings import selection
+            _, width, mask, infinity, limit, expected = selection(plan, name, check)
             words = struct.iter_unpack('<' + {1: 'B', 2: 'H', 4: 'I', 8: 'Q'}[width], data)
             selected = 0
             for i, (v,) in enumerate(words):
+                if infinity and (v & mask) >= infinity:
+                    raise ValueError(f'nonfinite Range step for {name!r}')
                 if v & mask:
-                    if i >= check['limit']:
+                    if i >= limit:
                         raise ValueError(f'out-of-range selection for {name!r}')
                     selected += 1
-            if selected != check['count']:
+            if selected != expected:
                 raise ValueError(f'invalid nonzero count or position for {name!r}')
         for slot, port in destinations:
             bind(slot, port, data)

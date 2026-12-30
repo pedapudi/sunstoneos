@@ -12,7 +12,7 @@ enum { NPU_SDK_SOFTMAX = 1, NPU_SDK_LOGITS, NPU_SDK_PLANAR };
  * reconstruction space for live tensors. NULL work checks only the
  * initialized addresses of a freshly compiled native graph. */
 int npu_host_vision(struct npu_workspace *, const struct nbg_model *, const uint8_t *, uint8_t *,
-                    struct npu_buffer graph, int sdk);
+                    struct npu_buffer graph, int sdk, uint32_t steps);
 #define npu_emulator_open nbg_model_inspect
 #define npu_extended_model(m) ((m)->header.version == NBG_MODEL_EXTENDED_VERSION)
 #else

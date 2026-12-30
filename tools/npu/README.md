@@ -16,9 +16,12 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 ```
 
 The compiler and emulator need no container. For instruction-level checks,
-`npucc emulate-binary STEPS FILE [OFFSET BYTES]` reads native shaders, transfer descriptors and
-bindings directly from a graph or a region slice. Supply the same input bytes
-as `emulate` and a positive instruction or transfer-cell budget per dispatch. It fails on an
+`npucc emulate-binary STEPS FILE [OFFSET BYTES]` reads native shaders,
+transfers and bindings directly from a graph or a region slice. It also
+decodes image descriptors, byte mean and average pooling, and checks the
+five stream-processor programs for Softmax. Convolution and Softmax share
+arithmetic with the graph emulator. Supply the same input bytes as `emulate`
+and a positive budget per dispatch in instructions, cells or multiply-adds. It fails on an
 unsupported operation or exhausted budget. For a standalone self-test,
 `make -C tools/npu check-sh` executes integer, half conversion and FP32 shader instructions
 on the host. The [interpreter](sh_eval.h) checks branches, addresses and arithmetic
@@ -70,7 +73,8 @@ readers never distinguish. The port's `onnx_shape` preserves the original shape.
 Fusion keeps public and shared values alive.
 Binary64 add, subtract, multiply and divide use integer arithmetic on the
 NPU, with round-to-nearest-even and gradual underflow. Arithmetic produces
-a quiet NaN on invalid operations. These software operations require many
+a quiet NaN on invalid operations. Exp, Expm1, Log and Log1p use these
+operations for range reduction and polynomial approximation. They require many
 more dispatches than FP32. Use `emulate(..., steps=N)` to check a sequence
 against its actual shader and transfer instructions.
 LiteRT supports batched gather and scatter-add with repeated indices.
@@ -121,7 +125,7 @@ length in the output or intermediate tensor type. A constant mask can
 also supply the count. Each submission must yield that many elements.
 The emulator and generated input bindings check the nonzero count on
 public masks and their reshapes. A selection beyond the axis is an error.
-For `Range`, the length replaces the limit input and the step must be nonzero.
+For `Range`, the length replaces the limit input and the step must be finite and nonzero.
 
 Device tensors have one to six positive extents. The plan records
 scalars separately from one-element vectors. A model that needs an

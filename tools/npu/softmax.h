@@ -34,6 +34,10 @@ struct nbg_model;
 int softmax_sdk(const struct nbg_model *, uint32_t first, uint32_t src, uint32_t cols,
                 float scale, uint32_t zero, uint32_t tile, uint32_t *coeff,
                 const uint8_t *logits, uint8_t *output);
+/* Emulate a standalone five-dispatch-per-block SP Softmax graph directly from
+ * its ports, descriptors, patches, SP programs and lookup tables. Enforce a
+ * per-dispatch element-cycle budget of steps. */
+int softmax_binary(const struct nbg_model *, const void *input, void *output, uint32_t steps);
 #endif
 
 /* Either row may be unaligned. Input scale is positive for byte

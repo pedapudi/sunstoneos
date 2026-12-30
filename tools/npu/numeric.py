@@ -228,7 +228,8 @@ def cast(x, src, dst, attrs, emit, lit):
 
 
 DOUBLE_ARITHMETIC = frozenset({'Add', 'Sub', 'Mul', 'Div'})
-DOUBLE_OPS = DOUBLE_ARITHMETIC | {
+DOUBLE_MATH = frozenset({'Log', 'Exp', 'Log1p', 'Expm1'})
+DOUBLE_OPS = DOUBLE_ARITHMETIC | DOUBLE_MATH | {
     'Abs', 'Neg', 'IsNaN', 'IsInf', 'Where',
     'Equal', 'Less', 'LessOrEqual', 'Greater', 'GreaterOrEqual',
 }
@@ -263,6 +264,9 @@ def double(op, args, attrs, emit, lit):
     if op in DOUBLE_ARITHMETIC:
         from fp64 import arithmetic
         return arithmetic(op, *args, emit, lit)
+    if op in DOUBLE_MATH:
+        from fp64 import unary
+        return unary(op, args[0], emit, lit)
     if op == 'Abs':
         return emit('BitCast', emit('BitwiseAnd', bits(args[0]), u(mag)), to=T.DOUBLE)
     if op == 'Neg':

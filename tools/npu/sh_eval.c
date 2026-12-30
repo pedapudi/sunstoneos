@@ -58,14 +58,15 @@ static int read_vec(const struct kernel *k, vec *t, vec out, u32 group, u32 reg,
 }
 
 static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cells,
-                    const vec desc, const vec coord, vec data)
+                    u32 y_off, const vec desc, const vec coord, vec data)
 {
     const struct sh_view *v = k->image[slot];
     int store = op == STORE || op == WRITE, explicit_base = op == LOAD || op == STORE;
     u32 cell = type == F32 || type == S32 ? 4 : type == S16 ? 2 : 1;
     u32 format = type == S32 ? 0x321000b2 : cell == 4 ? 0x44404032 : cell == 2 ? 0x44404071 : 0x444041f0;
     if (!v || store != v->writable || cells * cell > sizeof(vec)) return 0;
-    u32 x = coord[0], y = coord[1], width = desc[2] & 65535, height = desc[2] >> 16;
+    u32 x = coord[0], width = desc[2] & 65535, height = desc[2] >> 16;
+    uint64_t y = (uint64_t)coord[1] + y_off;
     if ((desc[3] & ~0x1000u) != format || (!(desc[3] & 0x1000) && height != 1)) return 0;
     /* Pitch counts bytes. Explicit pointers can name one word within
      * a wider row, in which case the descriptor has width one. */
@@ -83,7 +84,7 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
         return (!explicit_base || cell == 1) && x / group == (width-1) / group;
     }
     if (cells > width - x) cells = width - x;
-    uint64_t offset = (base - v->base) + (uint64_t)y * pitch + x * cell;
+    uint64_t offset = (base - v->base) + y * pitch + x * cell;
     u32 bytes = cells * cell;
     if (offset + bytes > v->bytes) return 0;
     if (store) memcpy(v->data + offset, data, bytes);
@@ -188,7 +189,7 @@ static int lanes_op(const struct kernel *k, u32 a, u32 mode, u32 d, u32 group,
         group || sw0 || (d & 7u) || sw1 != 0xe4 ||
         (d >> 28) != 4u || ((d >> 14) & 0x3fffu) != 0xe4) return 0;
     u32 control = d >> 4 & 511u;
-    if (control > UNIFORMS - 4) return 0;
+    if (control > UNIFORMS - 2) return 0;
     u32 m[16];
     for (unsigned i = 0; i < 4; ++i) {
         if (k->present[control + i] != 0xf) return 0;
@@ -417,15 +418,17 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
                 /* Only the signed DP16 identity map. Operand 0 names a
                  * whole register even though its swizzle field is zero. */
                 static const u32 map[] = {0x55555555,0,0x76543210,0xfedcba98,
-                                          0x55555555,0x76543210,0xfedcba98,0x300};
+                                            0x55555555,0x76543210,0xfedcba98,0x300};
+                u32 control = d >> 4 & 511u;
                 if ((a & 0xe800u) || sw0 || sw1 != 0xe4 || mode != 0x90 ||
-                    mask >= 4 || a >> 27 != 16 + mask || d != 0x40390088 ||
-                    k->present[8] != 0xf || k->present[9] != 0xf ||
-                    memcmp(k->uniform + 8, map, sizeof map)) return 0;
+                    mask >= 4 || a >> 27 != 16 + mask || (d & ~0x1ff0u) != 0x40390008u ||
+                    control > UNIFORMS - 2 ||
+                    k->present[control] != 0xf || k->present[control + 1] != 0xf ||
+                    memcmp(k->uniform + control, map, sizeof map)) return 0;
                 const int8_t *l = (const int8_t *)t[first], *r = (const int8_t *)y;
                 int sum = 0;
                 for (unsigned i = 0; i < 16; ++i) sum += l[i] * r[i];
-                t[dst][mask] = sum;
+                t[dst][mask] = (u32)sum;
                 continue;
             }
             if ((type != F32 && type != F16) ||
@@ -439,7 +442,9 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
         } else if (d >> 3) return 0;
         if (op == LOAD || op == TABLE || op == STORE || op == WRITE) {
             /* Scalar word transfers carry mask xyzw. Narrow transfers
-             * encode the element count minus one above the mask. */
+             * encode the element count minus one above the mask.
+             * Narrow byte reads can encode a small row offset (0..3) in
+             * bits 6:5 of the unsigned immediate (bits 10:9 of word d). */
             if (type == S32) {
                 /* Direct gather indices use the X lane of a signed word image. */
                 if (op != TABLE || mode != 1024 || mask != 1 || a >> 27 || (a & 2048) ||
@@ -448,9 +453,15 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
                 if (mode != 1024 || mask != 15 || a >> 27 || (a & 2048)) return 0;
             } else if ((type != U8 && type != S8 && type != S16) || mode != 4 ||
                        mask || (a >> 11 & 1) == write) return 0;
+            u32 y_off = 0;
+            if (write) {
+                if ((d & ~0x600u) == 0x78000008u) {
+                    y_off = d >> 9 & 3u;
+                    if (y_off && type != S8 && type != U8) return 0;
+                } else if (d != 0x74000008u) return 0;
+            } else if (d & 0xffc00000u) return 0;
             if (group != 2 || sw0 != 0xe4 || (d & 7) || sw1 > 255 ||
-                (write ? d != 0x78000008 && d != 0x74000008 : (d & 0xffc00000) != 0) ||
-                !transfer(k, first, op, type, (a >> 27)+1, x, y, write ? t[dst] : z)) return 0;
+                !transfer(k, first, op, type, (a >> 27)+1, y_off, x, y, write ? t[dst] : z)) return 0;
             continue;
         }
         if ((a & 2048) || !mask || a >> 27) return 0;

@@ -24,6 +24,7 @@ struct memory {
     unsigned size[9];
     int sdk, i8, resident;
 #ifdef NBG_MODEL_OFFLINE
+    uint32_t steps;
     struct { unsigned base, end, bytes, zero; } previous;
 #endif
 };
@@ -333,6 +334,20 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     x.lanes = !transpose ? 1 + (d[24] & 63) : 1;
     y.lanes = !transpose ? 1 + (d[25] & 63) : 1;
 #ifdef NBG_MODEL_OFFLINE
+    if (mem->steps && check) {
+        /* Charge the stored window or the actual pre-pool convolution. */
+        uint64_t pixels = (uint64_t)y.width * y.height * outputs;
+        if (!pixels || pixels > mem->steps) return 0;
+        if (max) {
+            if (pixels * window.kernel_width * window.kernel_height > mem->steps) return 0;
+        } else if (!transpose) {
+            unsigned kw = d[0] >> 2 & 15, kh = d[8] >> 12 & 15;
+            if (!kh && depthwise && kw == 3) kw = kh = 1;
+            if (!kw || kw != kh || !inputs || !((d[0] >> 20) & 127) ||
+                (uint64_t)width * height * outputs * kw * kh * inputs > mem->steps ||
+                (d[20] & 0xb4000000u) || (d[28] & 0x7fffffffu)) return 0;
+        }
+    }
     if (mem->sdk == NPU_SDK_PLANAR) {
         if (transpose || pool || !nbg_image_filter_controls(d, 0, 1)) return 0;
     } else if (mem->sdk) {
@@ -799,7 +814,7 @@ static int classifier(const struct nbg_model *m, const struct memory *mem, unsig
 
 static int images(struct npu_workspace *work, const struct nbg_model *model,
                   const uint8_t *input, uint8_t *output, const struct npu_cancel *cancel, int sdk,
-                  struct npu_buffer graph)
+                  struct npu_buffer graph, uint32_t steps)
 {
     const struct nbg_model_header *h = &model->header;
     struct nbg_span desc;
@@ -821,6 +836,8 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
             y.scale_bits < 0x00800000 || y.scale_bits >= 0x7f800000) return 0;
         if (sdk == NPU_SDK_SOFTMAX && (h->operation_count < SOFTMAX_STEPS + 2 ||
             y.scale_bits != 0x3b800000 || y.zero_point)) return 0;
+    } else if (steps) {
+        if (h->version != NBG_MODEL_DIRECTORY_VERSION) return 0;
     } else if (work) {
         if (h->version == NBG_MODEL_VERSION || extended) {
             if (!npu_published_model(model)) return 0;
@@ -833,6 +850,9 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
     uint8_t *base = (uint8_t *)graph.words;
     struct memory mem = {.sdk=sdk,.i8=x.format == 3,.size={[1]=x.logical_bytes,[2]=y.logical_bytes,
                                 [3]=h->pool_bytes,[8]=h->vip_sram_bytes}};
+#ifdef NBG_MODEL_OFFLINE
+    mem.steps = steps;
+#endif
     size_t bytes = 0;
     for (unsigned i = 0; i < 9; ++i) {
         if (mem.size[i] > graph.bytes - bytes) return 0;
@@ -853,6 +873,7 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
                 op.index != i-1) return 0;
             memcpy(d, desc.data + (i-1)*sizeof d, sizeof d);
             if (!sdk && op.kind == 2 && d[0] == 0x80100046) {
+                if (steps && x.logical_bytes > steps) return 0;
                 if (d[18] & NO_RING) {
                     /* All three rings hold full contiguous planes. Check
                      * both writers, including the retained skip. */
@@ -896,6 +917,7 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
                 continue;
             }
             if (softmax && h->operation_count - i == SOFTMAX_STEPS) {
+                if (steps && (d[1] >> 6 & 8191) > steps) return 0;
                 uint32_t *tables = graph.words + (graph.bytes - SOFTMAX_COEFF_BYTES)/4;
                 if (!classifier(model, &mem, i, d, tables, check)) return 0;
                 break;
@@ -914,13 +936,13 @@ int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
 {
     return work && model && input && output &&
            images(work, model, input, output, cancel, 0,
-                  (struct npu_buffer){work->decoded.canonical, sizeof work->decoded.canonical});
+                  (struct npu_buffer){work->decoded.canonical, sizeof work->decoded.canonical}, 0);
 }
 
 #ifdef NBG_MODEL_OFFLINE
 int npu_host_vision(struct npu_workspace *work, const struct nbg_model *model,
-                    const uint8_t *input, uint8_t *output, struct npu_buffer graph, int sdk)
+                    const uint8_t *input, uint8_t *output, struct npu_buffer graph, int sdk, uint32_t steps)
 {
-    return images(work, model, input, output, NULL, sdk, graph);
+    return images(work, model, input, output, NULL, sdk, graph, steps);
 }
 #endif

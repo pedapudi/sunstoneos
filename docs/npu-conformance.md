@@ -86,13 +86,24 @@ NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
 for floats. Refreshing the affected cases raised matches from 1,173 to
-1,346. The compiler rejected 223 cases.
+1,414. The compiler rejected 155 cases.
 All four compiled LogCumSumExp cases passed, including NaN prefixes. Four BF16
 attention cases and two inverse DFTs exceeded tolerance. Rounding after
 each BF16 partial sum reproduced the attention references. We keep the
 wider accumulator. The inverse DFTs returned exact zeros where the fixture
 had residuals up to 1.91 × 10⁻⁷. The corpus includes training and text.
 These counts do not measure parity with the SDK.
+
+On 479 binary64 inputs per function, shader replay differed from NumPy
+by at most one ULP for Exp, Log and Log1p and two for Expm1. These are
+observations on the sample. Each required 1,334 to 1,657 dispatch graphs.
+Integer scatter means matched exact floor division even at both ends of
+the signed and unsigned 32-bit and 64-bit ranges.
+
+Binary replay of the fused MobileNetV1 pack reproduced all 3,003 scores
+from the three board inputs. For another build, replay and graph emulation
+agreed at all 72 stages on each input. That build differed from the fused
+scores in 53 positions. Only the fused comparison uses board results.
 
 An independent decoder checked six blocks in each of eight packed weight
 formats, including subnormal scales. Separate checks compared live DFT

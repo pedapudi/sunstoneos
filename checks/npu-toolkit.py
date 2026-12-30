@@ -357,8 +357,10 @@ assert run('emulate', graph, data=b'\xff\x01') == b'\xff\xff\x01\x01' * 2
 # and a larger plane with a partial final DP16 load.
 graph.write_bytes(run('compile', 'avgpool-i8', 128, 128, 6, .25, -122))
 planes = (126 + (np.arange(16384) < np.arange(8191, 8194)[:, None])).astype('i1')
-assert run('emulate', graph, data=planes.tobytes()+(-planes).tobytes()) == struct.pack(
-    '<6b', 126, 127, 127, -126, -127, -127)
+data = planes.tobytes() + (-planes).tobytes()
+expected = struct.pack('<6b', 126, 127, 127, -126, -127, -127)
+assert run('emulate', graph, data=data) == expected
+assert run('emulate-binary', len(data), graph, data=data) == expected
 area = 258*515
 extra = np.arange(area) < (area//2 + np.arange(-1, 2)[:, None])
 for kind, base, zero in [('i8', -128, -122), ('u8', 254, 249)]:
@@ -769,6 +771,8 @@ samples = bytes(127 + round(((7*i) % 33 - 16) / 8 / xs) for i in range(192))
 assert hashlib.sha256(samples).hexdigest() == fixture['inputs'][0]['reference']['sha256']
 output = run('emulate', graph, data=samples)
 assert hashlib.sha256(output).hexdigest() == fixture['outputs'][0]['reference']['sha256']
+assert run('emulate-binary', 1944, graph, data=samples) == output
+run('emulate-binary', 1943, graph, data=samples, reject=True)
 
 # The second branch ends in a zero weight. Count that literal at the
 # end of its core's stream before allocating prefix codes.
@@ -1071,6 +1075,7 @@ for row in range(len(sample)):
     sample[row, columns] = 255
     expected[row, columns] = min(255, 256 // winners)
 assert run('emulate', graph, data=sample.tobytes()) == expected.tobytes()
+assert run('emulate-binary', 5000000, graph, data=sample.tobytes()) == expected.tobytes()
 
 # Odd RGB image. Independent integer convolution, with both strides rounded up.
 params = b''.join(bytes(128 + 7*i%11 - 5 for i in range(9*c*k)) + bytes(k*4) for c,k in [(3,4), (4,7)])

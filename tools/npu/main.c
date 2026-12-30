@@ -3,6 +3,7 @@
 #include "sh_eval.h"
 #include "legacy.h"
 #include "softmax.h"
+#include "sp.h"
 #include "nbg_assembly.h"
 #include "npu-graph-index.h"
 #include <inttypes.h>
@@ -1093,7 +1094,7 @@ static size_t tensor_bytes(const struct nbg_model *m, enum nbg_section_id sectio
 
 /* The CLI can spill into host memory. An embedded caller retains
  * its fixed, caller-owned workspace and never allocates here. */
-static int run_vision(const struct nbg_model *m, const uint8_t *input, uint8_t *output, int sdk)
+static int run_vision(const struct nbg_model *m, const uint8_t *input, uint8_t *output, int sdk, uint32_t steps)
 {
     struct nbg_tensor x, y;
     if (!nbg_model_tensor(m, NBG_INPUT, 0, &x) || !nbg_model_tensor(m, NBG_OUTPUT, 0, &y)) return 0;
@@ -1106,7 +1107,7 @@ static int run_vision(const struct nbg_model *m, const uint8_t *input, uint8_t *
         b.bytes = (bytes + 3) & ~(size_t)3;
         b.words = malloc(b.bytes);
     }
-    int ok = b.words && npu_host_vision(input ? &scratch : NULL, m, input, output, b, sdk);
+    int ok = b.words && npu_host_vision(input ? &scratch : NULL, m, input, output, b, sdk, steps);
     if (b.words != scratch.decoded.canonical) free(b.words);
     return ok;
 }
@@ -1269,9 +1270,14 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, uint32_t 
     }
     if (output && steps) {
         memset(output, 0, out_bytes);
-        ok = run_binary(m, input, output, steps);
+        int kind = nbg_model_operation(m, 1, &first) ? (int)first.kind : -1;
+        if (image && kind == 2) ok = run_vision(m, input, output, sdk, steps);
+        else if (kind == 6 && m->sections[NBG_COEFF_TABLE].bytes)
+            ok = softmax_binary(m, input, output, steps);
+        else if (kind == 6) ok = mean_binary(m, input, output, steps);
+        else ok = run_binary(m, input, output, steps);
     } else if (output && (sdk || (image && m->sections[NBG_MEMORY_POOL].bytes)))
-        ok = run_vision(m, input, output, sdk);
+        ok = run_vision(m, input, output, sdk, 0);
     else if (output) {
         struct npu_buffer b = {scratch.decoded.canonical, sizeof scratch.decoded.canonical};
         if (m->bytes > b.bytes) b = (struct npu_buffer){malloc(m->bytes), m->bytes};
@@ -1303,7 +1309,7 @@ int main(int argc, char **argv)
         size_t bytes = vision ? compile_vision(&b) : compile(&b, argc - 2, argv + 2);
         ok = bytes && open_graph(b.words, bytes, &model, NULL, 0, 0);
         if (ok && vision)
-            ok = run_vision(&model, NULL, NULL, 0);
+            ok = run_vision(&model, NULL, NULL, 0, 0);
         if (ok) ok = write_all(b.words, bytes);
         if (b.words != scratch.standalone) free(b.words);
     } else if (argc == 2 && !strcmp(argv[1], "inspect")) {
