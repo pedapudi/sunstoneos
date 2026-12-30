@@ -96,6 +96,8 @@ CPU preparation. Energy use and thermal equilibrium remain unmeasured.
 
 **Image classifiers.** With [interleaved RGB](../npu-conformance.md#interleaved-rgb)
 MobileNetV1 matched all 1,001 SDK scores per frame in 1.370 ms versus 1.421 ms.
+With concurrent CPU and GPU work, [42,000 measured frames](../npu-conformance.md#interleaved-rgb)
+averaged 1.350 ms versus 1.402 ms after six minutes of warmup.
 Keeping ten rounded [MobileNetV2 projections](../npu-conformance.md#rounding-and-residuals)
 in SRAM reduced the sequence from 26 to 16 graphs. In a paired run
 with serial preparation the native sequence took 1.371 ms per frame
@@ -271,7 +273,7 @@ A joined job exposes only one fence and cannot switch at this boundary.
    retained first failure (`1793514996007883230-40e64d60`).
 4. **Thermal stop and card boot.** [Passive CPU cooling](power-thermal.md)
    allows NPU work to continue. Qualify terminal thermal `STOP`, stale thermal
-   readings, sustained inference under load, and card-booted NPU execution
+   readings, other sustained loads, and card-booted NPU execution
    using an admitted graph pack ([resident NPU](../designs/resident-npu.md)).
 5. **Speech recognition parity and live peripherals.** Investigate the operations
    behind the [transcript differences](mimus.md#transcript-differences)

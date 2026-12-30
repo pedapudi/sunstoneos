@@ -19,10 +19,14 @@ struct sh_view {
  * Zero means unsupported encoding, invalid access or budget exhaustion.
  * Discard partial outputs on failure. This checks arithmetic and addresses.
  * It does not check packet admission, scheduling or uninitialized lane use.
- * FP32 assumes round-to-nearest and fused MAD. Host roots, reciprocals,
- * exponentials and folded two-factor DIV/LOG2 pairs can differ from device
- * instructions in the low bits; folded pairs clobber lane y with quiet NaN
- * rather than modeling device-specific factors. */
+ * FP32 assumes round-to-nearest (plus round-toward-zero ADD) and fused MAD.
+ * F2I (truncating) and F2IRND (ties-to-even) saturate to integer range and
+ * map NaN to zero. Packed F16 lane-converter unpack/pack and CONVERT flush
+ * binary16 subnormals to zero, saturate overflow to +-65504 and reject
+ * non-finite binary16 inputs. Host roots, reciprocals, exponentials and
+ * folded two-factor DIV/LOG2/SIN pairs (1-lane or interleaved 2-lane) yield
+ * ideal host results that can differ from device instructions in the low
+ * bits; folded pairs clobber unspecified factor lanes with quiet NaN. */
 int sh_run(const uint32_t *code, size_t instructions, const uint32_t *state, size_t words,
            const struct sh_view *views, size_t count, uint64_t budget);
 

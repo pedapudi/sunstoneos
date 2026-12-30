@@ -684,7 +684,14 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             if (x > UINT8_MAX || y > UINT8_MAX || z > UINT8_MAX) return 0;
             nodes[count++] = (struct shader_node){op,x,y,z};
         }
-        if (!constants) return npu_expression(b, format, rank, sizes, inputs, sources, 0, NULL, count, nodes);
+        size_t overhead = NPU_SMALL_BYTES + shader_expression_bytes(format, inputs+constants, count, nodes);
+        if (bytes > UINT32_MAX - overhead) return 0;
+        if (bytes + overhead > out->bytes) {
+            out->bytes = bytes + overhead;
+            out->words = malloc(out->bytes);
+            if (!out->words) return 0;
+        }
+        if (!constants) return npu_expression(*out, format, rank, sizes, inputs, sources, 0, NULL, count, nodes);
         uint8_t *data = malloc(bytes);
         size_t size = 0;
         if (data && exact(stdin, data, bytes)) {
@@ -692,11 +699,6 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             for (unsigned i = 0; i < constants; ++i) {
                 table[i].data = data + at;
                 at += table[i].bytes;
-            }
-            size_t overhead = NPU_SMALL_BYTES + shader_expression_bytes(format, inputs+constants, count, nodes);
-            if (bytes <= UINT32_MAX - overhead && bytes + overhead > out->bytes) {
-                out->bytes = bytes + overhead;
-                out->words = malloc(out->bytes);
             }
             size = npu_expression(*out, format, rank, sizes, inputs, sources, constants, table, count, nodes);
         }

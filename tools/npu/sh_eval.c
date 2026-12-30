@@ -8,20 +8,20 @@
 
 typedef uint32_t u32;
 typedef u32 vec[4];
-enum { F32 = 0, S32 = 1, S8 = 2, S16 = 5, U32 = 6, U8 = 7 };
+enum { F32 = 0, S32 = 1, S8 = 2, F16 = 4, S16 = 5, U32 = 6, U8 = 7 };
 enum { ADD = 1, MAD = 2, MUL = 3, MOV = 9, RCP = 12, RSQ = 13, SELECT = 15,
-       SET = 16, EXP2 = 17, LOG2 = 0x12, BRANCH = 0x16, SQRT = 0x21, FLOOR = 0x25, CEIL = 0x26,
+       SET = 16, EXP2 = 17, LOG2 = 0x12, BRANCH = 0x16, SQRT = 0x21, SIN = 0x22, FLOOR = 0x25, CEIL = 0x26,
        SWIZZLE = 0x2b, I2F = 0x2d, F2I = 0x2e, F2IRND = 0x2f, CMP = 0x31,
        LOAD = 0x34, STORE = 0x35, CLAMP = 0x36, ADDSAT = 0x3b,
        MULLO = 0x3c, MULHI = 0x40, DOT = 0x45, IMAD = 0x4c, ABS = 0x57,
        SHL = 0x59, SHR = 0x5a, OR = 0x5c, AND = 0x5d, XOR = 0x5e, NOT = 0x5f,
-       DIV = 0x64, TABLE = 0x79, WRITE = 0x7a };
+       DIV = 0x64, CONVERT = 0x72, TABLE = 0x79, WRITE = 0x7a };
 
 /* Interpreter storage bounds only. */
 enum { REGISTERS = 16, UNIFORMS = 64 };
 struct kernel {
     vec uniform[UNIFORMS];
-    uint64_t present;
+    uint8_t present[UNIFORMS];
     unsigned temps, group_width;
     const struct sh_view *image[UNIFORMS];
 };
@@ -43,11 +43,13 @@ static int read_vec(const struct kernel *k, vec *t, vec out, u32 group, u32 reg,
     }
     const u32 *v;
     if (group == 0 && reg < k->temps) v = t[reg];
-    else if (group == 2 && reg < UNIFORMS && (k->present & (1ull << reg))) v = k->uniform[reg];
+    else if (group == 2 && reg < UNIFORMS) v = k->uniform[reg];
     else return 0;
     if (sw >> 10 || ((sw & 512) && type != F32)) return 0;
     for (unsigned i = 0; i < 4; ++i) {
-        u32 value = v[sw >> (2*i) & 3];
+        u32 lane = sw >> (2*i) & 3;
+        if (group == 2 && !(k->present[reg] & (1u << lane))) return 0;
+        u32 value = v[lane];
         if (sw & 512) value &= 0x7fffffff;
         if (sw & 256) value = type == F32 ? value ^ 0x80000000 : -value;
         out[i] = value;
@@ -128,14 +130,107 @@ static int predicate(u32 cond, u32 type, u32 x, u32 y)
     }
 }
 
-static int floating(u32 op, u32 l, u32 m, u32 r, int test, u32 *out)
+/* Finite binary16 widening for the EVIS lane converter: flush
+ * subnormals to signed zero, reject infinities and NaNs. */
+static int half_to_f32(uint16_t h, float *out)
+{
+    if ((h & 0x7c00u) == 0x7c00u) return 0;
+    u32 mag = (h & 0x7c00u) ? (((u32)(h & 0x7fffu) + (112u << 10)) << 13) : 0;
+    u32 word = ((u32)(h & 0x8000u) << 16) | mag;
+    memcpy(out, &word, 4);
+    return 1;
+}
+
+/* Narrow binary32 to binary16, ties to even, flushing subnormals to +0
+ * and saturating overflow (including +-inf) to +-65504. Reject NaNs. */
+static int f32_to_half(u32 word, uint16_t *out)
+{
+    u32 mag = word & 0x7fffffffu;
+    if (mag > 0x7f800000u) return 0;
+    if (mag < (113u << 23) - (1u << 13)) { *out = 0; return 1; }
+    if (mag < (113u << 23)) mag = 113u << 23;
+    mag = (mag + 4095u + ((mag >> 13) & 1u)) >> 13;
+    mag = mag >= (143u << 10) ? 0x7bffu : mag - (112u << 10);
+    *out = (uint16_t)(mag | ((word >> 31) << 15));
+    return 1;
+}
+
+static u32 add_rtz(float a, float b)
+{
+    if (!isfinite(a) || !isfinite(b)) return flush(bits(a + b));
+    double sum = (double)a + (double)b;
+    float s = (float)sum;
+    if (!isfinite(s)) return bits(s) - 1u;
+    double diff = sum - (double)s;
+    if (diff == 0.0 && b != 0.f && fabsf(a) > fabsf(b) && (double)a == sum) diff = b;
+    else if (diff == 0.0 && a != 0.f && fabsf(b) > fabsf(a) && (double)b == sum) diff = a;
+    u32 w = bits(s);
+    if (s > 0.f ? diff < 0.0 : s < 0.f ? diff > 0.0 : 0) --w;
+    return flush(w);
+}
+
+/* EVIS opcode 0x45 lane converter for packed F16 unpack (type=F32) and
+ * pack (type=F16). Decodes the 16-word uniform control table directly:
+ * m[0] active slots, m[1] source select (0=low, 1=high), m[2..3] source
+ * halfword index, m[4] lane format (2=F16), m[7] control word (0x100),
+ * m[8..15] binary16 lane multipliers. */
+static int lanes_op(const struct kernel *k, u32 a, u32 mode, u32 d, u32 group,
+                    u32 sw0, u32 sw1, const vec l, const vec r, vec dst, int pack)
+{
+    if (((a >> 11) & 1u) != (u32)pack || ((a >> 13) & 7u) != (pack ? 3u : 2u) ||
+        (a >> 23 & 15u) || (a >> 27) != (pack ? 23u : 19u) || mode != 0x24 ||
+        group || sw0 || (d & 7u) || sw1 != 0xe4 ||
+        (d >> 28) != 4u || ((d >> 14) & 0x3fffu) != 0xe4) return 0;
+    u32 control = d >> 4 & 511u;
+    if (control > UNIFORMS - 4) return 0;
+    u32 m[16];
+    for (unsigned i = 0; i < 4; ++i) {
+        if (k->present[control + i] != 0xf) return 0;
+        memcpy(m + 4*i, k->uniform[control + i], sizeof(vec));
+    }
+    if (m[5] || m[6] || m[7] != (1u << 8)) return 0;
+    uint16_t src0[8], src1[8];
+    memcpy(src0, l, sizeof src0);
+    memcpy(src1, r, sizeof src1);
+    u32 unpacked[4] = {0};
+    uint16_t packed[8] = {0};
+    for (unsigned slot = 0; slot < 8; ++slot) {
+        u32 active = m[0] >> (4 * slot) & 15u;
+        u32 sel = m[1] >> (4 * slot) & 15u;
+        u32 idx = m[2 + slot / 4] >> (8 * (slot % 4)) & 255u;
+        u32 fmt = m[4] >> (4 * slot) & 15u;
+        u32 coeff = m[8 + slot];
+        int want = pack || !(slot & 1u);
+        if (!want) {
+            if (active || sel || idx || fmt || coeff) return 0;
+            continue;
+        }
+        if (active != 1u || sel > 1u || idx >= 8u || fmt != 2u || coeff > 0xffffu) return 0;
+        float av, wv;
+        if (!half_to_f32((sel ? src1 : src0)[idx], &av) || !half_to_f32((uint16_t)coeff, &wv)) return 0;
+        u32 prod = flush(bits(av * wv));
+        if (pack) {
+            if (!f32_to_half(prod, packed + slot)) return 0;
+        } else {
+            unpacked[slot / 2] = prod;
+        }
+    }
+    if (pack) memcpy(dst, packed, sizeof packed);
+    else memcpy(dst, unpacked, sizeof unpacked);
+    return 1;
+}
+
+static int floating(u32 op, u32 l, u32 m, u32 r, int test, int rtz, u32 *out)
 {
     float x = operand(l), y = operand(m), z = operand(r), value;
     switch (op) {
     case MOV: *out = r; return 1;
     case SELECT: *out = test ? m : r; return 1;
     case SET: value = test; break;
-    case ADD: value = x + z; break;
+    case ADD:
+        if (rtz) { *out = add_rtz(x, z); return 1; }
+        value = x + z;
+        break;
     case MUL: value = x * y; break;
     case MAD: value = fmaf(x, y, z); break;
     case RCP: value = 1.f/z; break;
@@ -155,9 +250,9 @@ static unsigned sources(u32 op, u32 cond)
 {
     switch (op) {
     case I2F: case F2I: case F2IRND: return X;
-    case BRANCH: case SET: case MUL: case MULLO: case MULHI: case CLAMP: return X | Y;
+    case BRANCH: case SET: case MUL: case MULLO: case MULHI: case CLAMP: case CONVERT: return X | Y;
     case MOV: return cond ? X | Y | Z : Z;
-    case ABS: case NOT: case RCP: case RSQ: case SQRT: case EXP2: case LOG2:
+    case ABS: case NOT: case RCP: case RSQ: case SQRT: case SIN: case EXP2: case LOG2:
     case FLOOR: case CEIL: return Z;
     case DIV: return Y | Z;
     case ADD: case ADDSAT: case SHL: case SHR: case AND: case OR: case XOR: return X | Z;
@@ -170,34 +265,106 @@ static unsigned sources(u32 op, u32 cond)
 static int pair_op(const u32 *p)
 {
     u32 op = (p[0] & 63) | ((p[2] >> 16 & 1) << 6);
-    return op == DIV || op == LOG2;
+    return op == DIV || op == LOG2 || op == SIN;
 }
 
-/* math_alu emits DIV or LOG2 as two architecture-specific .xy factors
- * with round-toward-zero, immediately multiplied into .x. Fold the pair
- * as one host scalar operation without fabricating individual factors. */
-static int fold_pair(const u32 *code, u32 count, u32 *pc, uint64_t *budget,
+/* Ideal host sin(pi * z) for folded two-factor SIN (z in half-turns).
+ * Reduce z to [-0.5, 0.5] before scaling by pi so integer multiples
+ * stay exact without modeling device-specific factor rounding. */
+static float sin_pi(float z)
+{
+    if (!isfinite(z)) return NAN;
+    double d = (double)z, n = floor(d + 0.5);
+    double frac = d - n;
+    if (frac == 0.0) return copysignf(0.f, z);
+    double v = sin(frac * 3.14159265358979323846);
+    if (fmod(fabs(n), 2.0) == 1.0) v = -v;
+    return (float)v;
+}
+
+static u32 pair_value(u32 op, u32 lhs, u32 rhs)
+{
+    float v = op == DIV ? operand(lhs) / operand(rhs) :
+              op == LOG2 ? log2f(operand(rhs)) : sin_pi(operand(rhs));
+    return flush(bits(v));
+}
+
+/* math_alu emits DIV or LOG2 as one .xy factor pair followed by a scalar
+ * MUL. divide4 and SHADER_REFERENCE_SIN interleave two lanes (.xy then .zw)
+ * before one two-lane MUL. Fold either form as ideal host arithmetic
+ * without fabricating device-specific factors. */
+static int fold_pair(const struct kernel *k, const u32 *code, u32 count, u32 *pc, uint64_t *budget,
                      u32 op, u32 type, u32 dst, u32 mask, u32 mode,
-                     u32 g1, u32 sw1, u32 g2, u32 sw2, u32 lhs, u32 rhs, vec *t)
+                     u32 g1, u32 sw1, u32 g2, u32 sw2, u32 lhs0, u32 rhs0, vec *t)
 {
     if (type != F32 || mask != 3 || (mode & ~1024u) != 5 || *pc >= count) return 0;
     if ((op == DIV && g1 != 7 && (sw1 & 3) != (sw1 >> 2 & 3)) ||
         (g2 != 7 && (sw2 & 3) != (sw2 >> 2 & 3))) return 0;
-    if (!*budget) return 0;
-    --*budget;
-    const u32 *q = code + 4*(*pc)++;
+    const u32 *q = code + 4*(*pc);
+    u32 op_q = (q[0] & 63) | ((q[2] >> 16 & 1) << 6);
+    int two_lane = op_q == op;
+    u32 lhs1 = 0, rhs1 = 0;
+    if (two_lane) {
+        if (*pc + 1 >= count || *budget < 2) return 0;
+        *budget -= 2;
+        (*pc)++;
+        u32 a1 = q[0], b1 = q[1], c1 = q[2], d1 = q[3];
+        u32 type1 = (b1 >> 19 & 4) | (c1 >> 30), dst1 = a1 >> 16 & 63;
+        u32 mask1 = a1 >> 23 & 15, cond1 = a1 >> 6 & 31, mode1 = b1 & 2047;
+        u32 en1 = (b1 >> 11 & X) | (c1 >> 5 & Y) | (d1 >> 1 & Z);
+        u32 sw0_1 = (b1 >> 22) | ((c1 & 7) << 10), sw1_1 = c1 >> 17 & 8191;
+        u32 sw2_1 = (d1 >> 14 & 1023) | (d1 >> 15 & 7168);
+        if (type1 != F32 || !(a1 >> 12 & 1) || dst1 != dst || mask1 != 12 || cond1 ||
+            (a1 & 0xf840e800u) || mode1 != mode || (d1 & 0x81002000u) || en1 != sources(op, 0) ||
+            (c1 >> 3 & 7) || (b1 >> 12 & 511) || sw0_1) return 0;
+        t[dst][0] = t[dst][1] = 0x7fc00000u; /* q0 clobbers .xy before q1 reads. */
+        vec y1 = {0}, z1 = {0};
+        if (op == DIV) {
+            if (!read_vec(k, t, y1, d1 & 7, c1 >> 7 & 511, sw1_1, F32)) return 0;
+            if ((d1 & 7) != 7 && (sw1_1 >> 4 & 3) != (sw1_1 >> 6 & 3)) return 0;
+        } else if ((d1 & 7) || (c1 & 0x3ffeff80u)) return 0;
+        if (!read_vec(k, t, z1, d1 >> 28, d1 >> 4 & 511, sw2_1, F32)) return 0;
+        if ((d1 >> 28) != 7 && (sw2_1 >> 4 & 3) != (sw2_1 >> 6 & 3)) return 0;
+        lhs1 = y1[2];
+        rhs1 = z1[2];
+        q = code + 4*(*pc)++;
+    } else {
+        if (!*budget) return 0;
+        --*budget;
+        (*pc)++;
+    }
     u32 a = q[0], b = q[1], c = q[2], d = q[3];
     u32 op2 = (a & 63) | ((c >> 16 & 1) << 6), type2 = (b >> 19 & 4) | (c >> 30);
     u32 dst2 = a >> 16 & 63, mask2 = a >> 23 & 15, cond2 = a >> 6 & 31;
     u32 sw0 = (b >> 22) | ((c & 7) << 10), swy = c >> 17 & 8191;
-    if (op2 != MUL || type2 != F32 || !(a >> 12 & 1) || dst2 != dst || mask2 != 1 || cond2 ||
+    if (op2 != MUL || type2 != F32 || !(a >> 12 & 1) || dst2 >= k->temps || cond2 ||
         (a & 0xf840e800u) || (b & 2047) != mode - 1 || ((b >> 11 & X) | (c >> 5 & Y) | (d >> 1 & Z)) != (X | Y) ||
-        (c >> 3 & 7) || (b >> 12 & 511) != dst || (d & 7) || (c >> 7 & 511) != dst || (d >> 3) ||
-        !((sw0 == 0 && swy == 0x55) || (sw0 == 0x55 && swy == 0))) return 0;
-    float value = op == DIV ? operand(lhs) / operand(rhs) : log2f(operand(rhs));
-    t[dst][0] = flush(bits(value));
-    t[dst][1] = 0x7fc00000u; /* Clobbered factor lane is unspecified. */
+        (c >> 3 & 7) || (b >> 12 & 511) != dst || (d & 7) || (c >> 7 & 511) != dst || (d >> 3)) return 0;
+    if (!two_lane) {
+        if (dst2 != dst || mask2 != 1 || !((sw0 == 0 && swy == 0x55) || (sw0 == 0x55 && swy == 0)))
+            return 0;
+        t[dst][0] = pair_value(op, lhs0, rhs0);
+        t[dst][1] = 0x7fc00000u; /* Clobbered factor lane is unspecified. */
+        return 1;
+    }
+    unsigned base;
+    if (mask2 == 3 && ((sw0 == 0xa8 && swy == 0xfd) || (sw0 == 0xfd && swy == 0xa8))) base = 0;
+    else if (mask2 == 12 && ((sw0 == 0x80 && swy == 0xd5) || (sw0 == 0xd5 && swy == 0x80))) base = 2;
+    else return 0;
+    u32 v0 = pair_value(op, lhs0, rhs0), v1 = pair_value(op, lhs1, rhs1);
+    for (unsigned i = 0; i < 4; ++i) t[dst][i] = 0x7fc00000u;
+    t[dst2][base] = v0;
+    t[dst2][base + 1] = v1;
     return 1;
+}
+
+static float round_even(float x)
+{
+    if (!isfinite(x) || fabsf(x) >= 0x1p23f) return x;
+    float lo = floorf(x), rem = x - lo;
+    if (rem > 0.5f) return lo + 1.f;
+    if (rem < 0.5f) return lo;
+    return fmodf(lo, 2.f) != 0.f ? lo + 1.f : lo;
 }
 
 static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t, uint64_t *budget)
@@ -213,7 +380,7 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
         u32 write = op != BRANCH && op != STORE && op != WRITE;
         unsigned use = sources(op, cond);
         if (!use || (a >> 12 & 1) != write || dst >= k->temps || (!write && dst) ||
-            (a & 0x0040e000) || (op != BRANCH && (d & 0x81002000))) return 0;
+            (a & (op == DOT ? 0x00400000u : 0x0040e000u)) || (op != BRANCH && (d & 0x81002000))) return 0;
         int compare = op == BRANCH || op == CMP || op == SELECT || op == SET;
         if ((compare && !cond) || (cond && !compare && op != MOV) ||
             (cond > 6 && !(op == SELECT && cond == 11))) return 0;
@@ -238,17 +405,25 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             continue;
         }
         if (op == DOT) {
-            /* Only the signed DP16 identity map. Operand 0 names a
-             * whole register even though its swizzle field is zero. */
-            static const u32 map[] = {0x55555555,0,0x76543210,0xfedcba98,
-                                      0x55555555,0x76543210,0xfedcba98,0x300};
-            if (type != S32 || (a & 2048) || group || sw0 || sw1 != 0xe4 || mode != 0x90 ||
-                mask >= 4 || a >> 27 != 16 + mask || d != 0x40390088 ||
-                (k->present & 0x300) != 0x300 || memcmp(k->uniform + 8, map, sizeof map)) return 0;
-            const int8_t *l = (const int8_t *)t[first], *r = (const int8_t *)y;
-            int sum = 0;
-            for (unsigned i = 0; i < 16; ++i) sum += l[i] * r[i];
-            t[dst][mask] = sum;
+            if (group || first >= k->temps) return 0;
+            if (type == S32) {
+                /* Only the signed DP16 identity map. Operand 0 names a
+                 * whole register even though its swizzle field is zero. */
+                static const u32 map[] = {0x55555555,0,0x76543210,0xfedcba98,
+                                          0x55555555,0x76543210,0xfedcba98,0x300};
+                if ((a & 0xe800u) || sw0 || sw1 != 0xe4 || mode != 0x90 ||
+                    mask >= 4 || a >> 27 != 16 + mask || d != 0x40390088 ||
+                    k->present[8] != 0xf || k->present[9] != 0xf ||
+                    memcmp(k->uniform + 8, map, sizeof map)) return 0;
+                const int8_t *l = (const int8_t *)t[first], *r = (const int8_t *)y;
+                int sum = 0;
+                for (unsigned i = 0; i < 16; ++i) sum += l[i] * r[i];
+                t[dst][mask] = sum;
+                continue;
+            }
+            if ((type != F32 && type != F16) ||
+                !lanes_op(k, a, mode, d, group, sw0, sw1, t[first], y, t[dst], type == F16))
+                return 0;
             continue;
         }
         if (use & Z) {
@@ -268,12 +443,26 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             continue;
         }
         if ((a & 2048) || !mask || a >> 27) return 0;
-        if (op == DIV || op == LOG2) {
-            if (!fold_pair(code, count, &pc, budget, op, type, dst, mask, mode,
+        if (op == CONVERT) {
+            if (type != F16 || mode != 2 || sw0 >= 256 ||
+                (d & 7u) != 7u || sw1 != (2u << 11) || (c >> 7 & 511u)) return 0;
+            for (unsigned i = 0; i < 4; ++i) {
+                if (!(mask & 1u << i)) continue;
+                uint16_t h;
+                if (!f32_to_half(x[i], &h)) return 0;
+                t[dst][i] = h;
+            }
+            continue;
+        }
+        if (op == DIV || op == LOG2 || op == SIN) {
+            if (!fold_pair(k, code, count, &pc, budget, op, type, dst, mask, mode,
                            d & 7, sw1, d >> 28, sw2, y[0], z[0], t)) return 0;
             continue;
         }
         if (type == F32 && mode == 1028) mode = 4; /* Denormal request. */
+        int rtz = type == F32 && op == ADD && mode == 5;
+        if (rtz) mode = 4;
+        if (op == F2IRND && (type == S32 || type == U32) && mode == 6) mode = 4;
         if (mode != (op == CLAMP ? 1028u : 4u)) return 0;
         if (op == SWIZZLE) {
             if (type != U8 || mask != 15 || y[0] != 0xc840 || d != 0x780000fa ||
@@ -290,7 +479,7 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             u32 l = x[i], m = y[i], r = z[i], value;
             int test = cond && predicate(cond, type, l, m);
             if (type == F32) {
-                if ((op == MOV && cond) || !floating(op, l, m, r, test, &t[dst][i])) return 0;
+                if ((op == MOV && cond) || !floating(op, l, m, r, test, rtz, &t[dst][i])) return 0;
                 continue;
             }
             int32_t s = l;
@@ -304,7 +493,7 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             case CMP: value = test ? r : 0; break;
             case I2F: value = bits((float)number(type, l)); break;
             case F2I: case F2IRND: {
-                float f = op == F2I ? truncf(operand(l)) : nearbyintf(operand(l));
+                float f = op == F2I ? truncf(operand(l)) : round_even(operand(l));
                 if (type == S32 ? !(f >= -0x1p31f && f < 0x1p31f) : !(f >= 0 && f < 0x1p32f)) return 0;
                 value = type == S32 ? (u32)(int32_t)f : (u32)f;
                 break;
@@ -343,22 +532,44 @@ int sh_run(const u32 *code, size_t instructions, const u32 *state, size_t words,
            const struct sh_view *views, size_t count, uint64_t budget)
 {
     struct kernel k = {0};
-    if (!state || !code || (count && !views) || !instructions || instructions > UINT32_MAX / 4 || words < 6+8+74 ||
-        (words - 6-8-74) % 6 || count > UNIFORMS) return 0;
+    if (!state || !code || (count && !views) || !instructions || instructions > UINT32_MAX / 4 ||
+        words < 6+8+74 || count > UNIFORMS) return 0;
     const u32 *d = state + words - 74;
     k.temps = d[16];
     k.group_width = 4*d[53];
     if (d[3] != instructions || d[11] != instructions - 1 || !k.temps || k.temps > REGISTERS ||
-        (d[53] != 1 && d[53] != 4) || d[55] != 1 || d[57] != 1 || d[62] != 3) return 0;
-    for (const u32 *p = state + 6; p < d - 8; p += 6) {
-        u32 index = p[0] - 0x0804d800;
-        if (index % 4 || index / 4 >= UNIFORMS || (k.present & (1ull << (index / 4)))) return 0;
-        k.present |= 1ull << (index / 4);
-        memcpy(k.uniform[index / 4], p+1, sizeof(vec));
+        (d[53] != 1 && d[53] != 4 && d[53] != 8) || d[55] != 1 || d[57] != 1 || d[62] != 3) return 0;
+    static const u32 setup[8] = {0x080102a4,0, 0x08010420,0, 0x08010416,0, 0x08010409,0};
+    int seen_setup = 0;
+    for (const u32 *p = state + 6; p < d;) {
+        if (!seen_setup && d - p >= 8 && !memcmp(p, setup, sizeof setup)) {
+            seen_setup = 1;
+            p += 8;
+            continue;
+        }
+        if ((p[0] & 0xfffffc00u) == 0x0804d800u && !seen_setup && d - p >= 6) {
+            u32 index = p[0] - 0x0804d800u;
+            if (index % 4 || index / 4 >= UNIFORMS || p[5] != 0x18000000u || k.present[index / 4])
+                return 0;
+            k.present[index / 4] = 0xf;
+            memcpy(k.uniform[index / 4], p + 1, sizeof(vec));
+            p += 6;
+            continue;
+        }
+        if ((p[0] & 0xfffffc00u) == 0x0801d800u && d - p >= 2) {
+            u32 index = p[0] - 0x0801d800u, slot = index / 4, lane = index % 4;
+            if (slot >= UNIFORMS || (k.present[slot] & (1u << lane))) return 0;
+            k.present[slot] |= (uint8_t)(1u << lane);
+            k.uniform[slot][lane] = p[1];
+            p += 2;
+            continue;
+        }
+        return 0;
     }
+    if (!seen_setup) return 0;
     for (size_t i = 0; i < count; ++i) {
         u32 slot = views[i].slot;
-        if (slot >= UNIFORMS || !(k.present & (1ull << slot)) || k.image[slot] ||
+        if (slot >= UNIFORMS || k.present[slot] != 0xf || k.image[slot] ||
             !views[i].data || views[i].bytes > UINT32_MAX - views[i].base) return 0;
         k.image[slot] = views+i;
         k.uniform[slot][0] = views[i].base;

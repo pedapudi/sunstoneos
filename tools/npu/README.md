@@ -16,9 +16,10 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 ```
 
 The compiler and emulator need no container. For instruction-level checks,
-`make -C tools/npu check-sh` executes emitted integer and FP32 shader instructions
+`make -C tools/npu check-sh` executes integer, half conversion and FP32 shader instructions
 on the host. The [interpreter](sh_eval.h) checks branches, addresses and arithmetic
-for the covered kernels. Device approximations can differ in the low bits.
+for the covered kernels. Folded divide, logarithm and sine pairs use host
+math. Device approximations can differ in the low bits.
 It does not model timing or scheduling.
 
 The optional [ONNX importer](import_onnx.py)
@@ -72,7 +73,10 @@ recompilation. Leave changing data such as row indices unbound.
 When declared shapes determine the effect of a private shape parameter,
 the compiler can derive it. For example, reducing `[3,2,2]` to `[3,1,2]`
 while keeping dimensions determines axis 1. If axes are ambiguous,
-bind them explicitly. A fixed branch, a loop with a known trip count
+bind them explicitly or use the runtime scan axes described below.
+A live boolean `If` can select between matching fixed tensors when both
+branches are safe to evaluate eagerly. Both paths run on every invocation.
+A fixed branch, a loop with a known trip count
 and invariant continuation, or a fixed-length scan can be expanded
 before scheduling. RNN, GRU and LSTM can use forward, reverse and
 bidirectional scans with per-example sequence lengths. The compiler
@@ -562,8 +566,9 @@ for reverse scans. Exclusive scans store the accumulator before each
 operation, starting with zero for sums and one for products. Integers
 wrap at the declared width. Floating-point scans use sequential binary32
 arithmetic with subnormals flushed to zero. Negative axes are valid.
-Bind a runtime ONNX axis before compilation unless the input is a vector
-and the axis is used only here. The importer widens half and bfloat16
+A private scalar axis input can select among all fixed scans at runtime.
+Supply a valid axis. Binding it at compile time avoids computing unused
+prefixes. The importer widens half and bfloat16
 inputs to binary32 and rounds each output once.
 
 Softmax and LayerNormalization reduce the final axis by default. They

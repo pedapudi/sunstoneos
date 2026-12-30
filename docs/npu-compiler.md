@@ -167,6 +167,10 @@ regions. With fixed output extents, the NPU can also read a different
 FP32 scale on each submission. Each scale must produce the declared
 length. Nearest sampling uses integer division to preserve ties.
 Linear and cubic interpolation support live FP32 crop bounds.
+GridSample and 2-D DeformConv share a channel-vector sampler. The latter
+adds the offsets before bilinear sampling, then applies any mask and
+grouped weights. AffineGrid constructs a ramp per spatial axis. A runtime
+size must agree with the compiled grid dimensions.
 Bind the crop region for nearest sampling and the requested sizes
 when the aspect ratio is ambiguous.
 

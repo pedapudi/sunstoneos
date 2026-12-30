@@ -1309,8 +1309,14 @@ static unsigned integer_length(unsigned format, unsigned op)
         return loop + sign*(negate + adjust) + 1 + wide;
     }
     if (expression_wide(format)) {
-        if (op == EX_ADD || op == EX_SUB || op == EX_MIN || op == EX_MAX || expression_comparison(op)) return 5;
+        int sign = expression_signed(format);
+        if (op == EX_SHL || op == EX_SHR) return 14 + (sign && op == EX_SHR);
+        if (op == EX_ABS) return sign ? 8 : 2;
+        if (op == EX_ADD || op == EX_SUB || op == EX_NEG || op == EX_MIN || op == EX_MAX ||
+            expression_comparison(op)) return 5;
+        if (op == EX_SIGN) return sign ? 5 : 4;
         if (op == EX_MUL) return 4;
+        if (op == EX_RELU) return sign ? 3 : 2;
         if (op == EX_WHERE) return 3;
         if (op == EX_AND || op == EX_OR || op == EX_XOR || op == EX_NOT) return 2;
         return 0;
@@ -1390,6 +1396,102 @@ static u32 *wide_alu(u32 *p, unsigned format, unsigned op, u32 dst, u32 a, u32 b
         p = integer_alu(p, EX_U32, op, high, ah, bh, 0) + 4;
         p = integer_alu(p, EX_U32, op, high, high, 2, 0) + 4;
         return cast_op(p, MOV, U32, dst, 0, 0, 1) - 4;
+    }
+    if (op == EX_NEG) {
+        p = integer_alu(p, EX_U32, EX_NEG, 1, a, 0, 0) + 4;
+        p = cast_op(p, CMP, U32, 2, 1, 0, 0);
+        p[-4] |= NE << 6;
+        shader_source(p-4, 1, IMMEDIATE, 0, 0);
+        literal(p-4, 1);
+        p = integer_alu(p, EX_U32, EX_NEG, high, ah, 0, 0) + 4;
+        p = integer_alu(p, EX_U32, EX_SUB, high, high, 2, 0) + 4;
+        return cast_op(p, MOV, U32, dst, 0, 0, 1) - 4;
+    }
+    if (op == EX_ABS) {
+        if (!expression_signed(format)) {
+            p = cast_op(p, MOV, U32, high, 0, 0, ah);
+            return cast_op(p, MOV, U32, dst, 0, 0, a) - 4;
+        }
+        p = cast_op(p, MOV, U32, 1, 0, 0, a);
+        p = cast_op(p, RSHIFT, I32, 2, ah, 0, 0);
+        literal(p-4, 31);
+        p = cast_op(p, XOR, U32, 1, 1, 0, 2);
+        p = word_sub(p, BIT, 4, 8);
+        p = coordinate(p, CMP, 4, BIT, 4, -1);
+        p[-4] |= LT << 6;
+        literal(p-4, 1);
+        p = cast_op(p, XOR, U32, high, ah, 0, 2);
+        p = cast_op(p, ADD, U32, high, high, 0, 1);
+        return coordinate(p, MOV, 4*dst, -1, -1, BIT) - 4;
+    }
+    if (op == EX_RELU) {
+        if (!expression_signed(format)) {
+            p = integer_alu(p, EX_U32, EX_RELU, high, ah, 0, 0) + 4;
+            return integer_alu(p, EX_U32, EX_RELU, dst, a, 0, 0);
+        }
+        p = cast_op(p, SELECT, I32, 1, ah, 0, a);
+        shader_source(p-4, 1, IMMEDIATE, 0, 0);
+        p[-4] |= LT << 6;
+        p = integer_alu(p, EX_I32, EX_RELU, high, ah, 0, 0) + 4;
+        return cast_op(p, MOV, U32, dst, 0, 0, 1) - 4;
+    }
+    if (op == EX_SIGN) {
+        p = cast_op(p, CMP, U32, 1, a, 0, 0);
+        p[-4] |= NE << 6;
+        shader_source(p-4, 1, IMMEDIATE, 0, 0);
+        literal(p-4, 1);
+        if (expression_signed(format)) {
+            p = cast_op(p, CMP, I32, 2, ah, 0, 0);
+            p[-4] |= GT << 6;
+            shader_source(p-4, 1, IMMEDIATE, 0, 0);
+            literal(p-4, 1);
+            p = cast_op(p, OR, U32, 1, 1, 0, 2);
+            p = cast_op(p, RSHIFT, I32, high, ah, 0, 0);
+            literal(p-4, 31);
+            return cast_op(p, OR, U32, dst, 1, 0, high) - 4;
+        }
+        p = cast_op(p, CMP, U32, 2, ah, 0, 0);
+        p[-4] |= NE << 6;
+        shader_source(p-4, 1, IMMEDIATE, 0, 0);
+        literal(p-4, 1);
+        p = cast_op(p, MOV, U32, high, 0, 0, 0);
+        literal(p-4, 0);
+        return cast_op(p, OR, U32, dst, 1, 0, 2) - 4;
+    }
+    if (op == EX_SHL || op == EX_SHR) {
+        /* Split the cross-word shift by 32-s into (31-s) and 1 so every
+         * hardware shift stays in 0..31 and s == 0 contributes zero carry. */
+        int left = op == EX_SHL;
+        int arithmetic = !left && expression_signed(format);
+        int fill = arithmetic ? 7 : DZ;
+        p = word_imm(p, AND, 4, 4*b, 31);
+        p = coordinate(p, left ? LSHIFT : RSHIFT, 8, 4*a, -1, 4);
+        p = word_imm(p, XOR, 5, 4, 31);
+        p = coordinate(p, left ? RSHIFT : LSHIFT, 6, 4*(left ? a : ah), -1, 5);
+        p = word_imm(p, left ? RSHIFT : LSHIFT, 6, 6, 1);
+        if (left) {
+            p = coordinate(p, LSHIFT, 9, 4*ah, -1, 4);
+            p = coordinate(p, OR, 9, 9, -1, 6);
+        } else {
+            p = coordinate(p, OR, 8, 8, -1, 6);
+            p = scalar_op(p, RSHIFT, arithmetic ? I32 : U32, 9, 4*ah, -1, 4);
+            if (arithmetic) {
+                p = scalar_op(p, RSHIFT, I32, fill, 4*ah, -1, -1);
+                literal(p-4, 31);
+            }
+        }
+        p = word_imm(p, AND, 6, 4*b, 32);
+        p = coordinate(p, SELECT, left ? 9 : 8, 6, left ? 8 : 9, left ? 9 : 8);
+        p[-4] |= 11u << 6;
+        p = coordinate(p, SELECT, left ? 8 : 9, 6, fill, left ? 8 : 9);
+        p[-4] |= 11u << 6;
+        p = word_imm(p, RSHIFT, 6, 4*b, 6);
+        p = coordinate(p, OR, 6, 6, -1, 4*bh);
+        p = coordinate(p, SELECT, 4*high, 6, fill, 9);
+        p[-4] |= 11u << 6;
+        p = coordinate(p, SELECT, 4*dst, 6, fill, 8);
+        p[-4] |= 11u << 6;
+        return p - 4;
     }
     if (expression_comparison(op) || op == EX_MIN || op == EX_MAX) {
         /* Only the high words carry the sign. Compare low words
@@ -1522,6 +1624,7 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
                    n.op != EX_DIV_RN && !expression_classifies(n.op)) return 0;
         else instructions += format == EX_F16 ? expression_length(n.op <= EX_MAX) : f32_length(n.op);
     }
+    if (expression_wide(format) && (instructions >> 15)) return 0;
     return instructions * 16;
 }
 
@@ -2930,6 +3033,15 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
                     b = value[p[2] >> 7 & 15];
                     c = value[p[3] >> 4 & 15];
                     kind = EX_WHERE;
+                } else if (kind == EX_AND && (p[0] >> 16 & 15) == 1) {
+                    if (bytes < 14*16) return 0;
+                    u32 q[4];
+                    memcpy(q, program + 16, sizeof q);
+                    unsigned op2 = (q[0] & 63) | ((q[2] >> 16 & 1) << 6);
+                    if (op2 != LSHIFT && op2 != RSHIFT) return 0;
+                    kind = op2 == LSHIFT ? EX_SHL : EX_SHR;
+                    c = x;
+                    x = value[q[1] >> 12 & 15];
                 }
             }
             length = 16*(integer ? integer_length(format, kind) : f32_length(kind));
@@ -2938,13 +3050,14 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
             if (bytes < length) return 0;
             /* The first instruction identifies the sources. DIV uses
              * slots 1 and 2. Most unary instructions use slot 2.
-             * Relu, floating Sign, Exp and the trig functions use slot 0. */
+             * Relu, wide/floating Sign, Exp and the trig functions use slot 0. */
             if (integer && (division(kind) || kind == EX_POW)) {
                 x = value[program[16+12] >> 4];
                 c = value[program[32+12] >> 4];
             } else if (expression_remainder_op(kind)) c = value[program[16+5] >> 4];
             else if (kind == EX_DIV) x = b;
-            else if (!expression_has_b(kind) && kind != EX_RELU && (integer || kind != EX_SIGN) &&
+            else if (!expression_has_b(kind) && kind != EX_RELU &&
+                     ((integer && !expression_wide(format)) || kind != EX_SIGN) &&
                      kind != EX_EXP && !trig(kind) && !expression_classifies(kind))
                 x = c;
             int slot2 = kind <= EX_SUB || division(kind) || kind == EX_FLOOR_MOD || kind == EX_POW ||

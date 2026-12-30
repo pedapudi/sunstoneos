@@ -1,6 +1,7 @@
 #include "npucc.h"
 #include "requantize.h"
 #include "sh_eval.h"
+#include <math.h>
 #include <string.h>
 
 /* Fold pairs of six-pixel rows into twelve columns. Each group shares
@@ -109,12 +110,176 @@ static int paired_math(void)
     return !sh_run(code, count, state, words, views, 3, budget);
 }
 
+/* Independent binary16 reference using binary64 arithmetic (no shader_narrow). */
+static double ref_from_half(uint16_t h)
+{
+    int exp = (h >> 10) & 31, frac = h & 1023, sign = h >> 15 ? -1 : 1;
+    if (!exp) return 0.0; /* EVIS lane converter flushes binary16 subnormals to +0. */
+    return sign * ldexp(1.0 + frac / 1024.0, exp - 15);
+}
+
+static uint16_t ref_to_half(double v)
+{
+    if (v == 0.0) return 0;
+    uint16_t sign = v < 0.0 ? 0x8000u : 0;
+    double mag = fabs(v);
+    if (mag < ldexp(1.0, -14) - ldexp(1.0, -25)) return 0;
+    if (mag >= 65520.0) return (uint16_t)(sign | 0x7bffu);
+    int e;
+    (void)frexp(mag, &e); /* mag = f * 2^e, f in [0.5, 1) */
+    int exp = e - 1;
+    if (exp < -14) return (uint16_t)(sign | 0x0400u);
+    double scaled = ldexp(mag, 10 - exp); /* [1024, 2048) */
+    double lo = floor(scaled), rem = scaled - lo;
+    unsigned mant = (unsigned)lo + (rem > 0.5 || (rem == 0.5 && ((unsigned)lo & 1u)));
+    if (mant == 2048u) { mant = 1024u; ++exp; }
+    if (exp > 15) return (uint16_t)(sign | 0x7bffu);
+    return (uint16_t)(sign | ((unsigned)(exp + 15) << 10) | (mant & 1023u));
+}
+
+/* Packed F16 expression (a * b + c) over an odd 11x2 image with row and
+ * scalar broadcasts, ties-to-even, subnormal flush, boundary rounding,
+ * overflow saturation, and table-operand / encoding validation. */
+static int packed_half_expression(void)
+{
+    const struct shader_node nodes[] = {{EX_MUL,0,1,0}, {EX_ADD,3,2,3}};
+    uint32_t repeat[] = {READ_MATRIX, READ_ROW, READ_SCALAR};
+    uint32_t code[64*4], state[256];
+    unsigned count = shader_expression_bytes(EX_F16, 3, 2, nodes)/16;
+    unsigned words = shader_expression_state_bytes(EX_F16, 3, 2, nodes)/4;
+    if (!count || count > sizeof code/16 || words > sizeof state/4 ||
+        !shader_expression(EX_F16, 3, 2, nodes, repeat, 11, 2, code, state)) return 0;
+    /* Row 0 covers exact ops, ties-to-even, subnormal flush, midpoint 2^-14-2^-25,
+     * and positive/negative saturation. Row 1 exercises the odd tail (cols 8..10). */
+    uint16_t a[22] = {
+        0x3c00, 0x3c01, 0xbc01, 0x03ff, 0x8001, 0x07ff, 0x07fe, 0x7800,
+        0xf800, 0x4200, 0xc400,
+        0x3e00, 0xbe00, 0x4000, 0x0400, 0x8400, 0x8000, 0x0000, 0x7bff,
+        0xfbff, 0x3800, 0xb600
+    };
+    uint16_t b[11] = {
+        0x3c00, 0x3c00, 0x3c00, 0x4000, 0x4000, 0x3800, 0x3800, 0x4000,
+        0x4000, 0xb800, 0x3600
+    };
+    uint16_t c_val = 0x1000; /* 2^-11 = exact half ULP at 1.0 */
+    uint16_t c[8];
+    for (unsigned i = 0; i < 8; ++i) c[i] = c_val;
+    uint16_t out[22];
+    memset(out, 0x55, sizeof out);
+    struct sh_view views[] = {
+        {0, 0x80000000, (uint8_t *)a, sizeof a, 0},
+        {2, 0x90000000, (uint8_t *)b, sizeof b, 0},
+        {4, 0xa0000000, (uint8_t *)c, sizeof c, 0},
+        {6, 0xb0000000, (uint8_t *)out, sizeof out, 1}
+    };
+    uint64_t budget = 4*2*count;
+    if (!sh_run(code, count, state, words, views, 4, budget)) return 0;
+    for (unsigned i = 0; i < 22; ++i) {
+        double mul = ref_from_half(a[i]) * ref_from_half(b[i % 11]);
+        uint16_t mid = ref_to_half(mul);
+        uint16_t expected = ref_to_half(ref_from_half(mid) + ref_from_half(c_val));
+        if (out[i] != expected) return 0;
+    }
+    /* Changing the table multiplier in PACK slot 0 from 1.0h to 2.0h runs on
+     * both nodes (EX_MUL and EX_ADD): slot 0 doubles twice while slot 1 is unchanged. */
+    uint32_t scaled_state[256];
+    memcpy(scaled_state, state, words * 4);
+    unsigned pack_u = 2 * (3 + 1) + 8; /* PACK control table starts at vec4 uniform 16. */
+    uint32_t coeff_hdr = 0x0804d800u + 4 * (pack_u + 2);
+    int patched = 0;
+    for (unsigned w = 6; w + 6 <= words - 74; w += 6) {
+        if (scaled_state[w] == coeff_hdr) {
+            scaled_state[w + 1] = 0x4000u; /* slot 0 weight = 2.0h */
+            patched = 1;
+            break;
+        }
+    }
+    if (!patched || !sh_run(code, count, scaled_state, words, views, 4, budget) ||
+        out[0] != 0x4400u || out[1] != 0x3c02u || out[11] != 0x4600u) return 0;
+    /* Out-of-range lane index in the PACK control map must be rejected. */
+    uint32_t bad_state[256];
+    memcpy(bad_state, state, words * 4);
+    uint32_t map_hdr = 0x0804d800u + 4 * pack_u;
+    for (unsigned w = 6; w + 6 <= words - 74; w += 6)
+        if (bad_state[w] == map_hdr) bad_state[w + 3] = 8u; /* slot 0 idx = 8 (invalid) */
+    if (sh_run(code, count, bad_state, words, views, 4, budget)) return 0;
+    /* Corrupting a CONVERT instruction's mode must be rejected. */
+    uint32_t bad_code[64*4];
+    memcpy(bad_code, code, count * 16);
+    int found_conv = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t *p = bad_code + 4*i;
+        if (((p[0] & 63) | ((p[2] >> 16 & 1) << 6)) == 0x72) {
+            p[1] ^= 1u;
+            found_conv = 1;
+            break;
+        }
+    }
+    if (!found_conv || sh_run(bad_code, count, state, words, views, 4, budget)) return 0;
+    /* Corrupting a LANES pack bit must be rejected. */
+    memcpy(bad_code, code, count * 16);
+    int found_lanes = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t *p = bad_code + 4*i;
+        if (((p[0] & 63) | ((p[2] >> 16 & 1) << 6)) == 0x45) {
+            p[0] ^= 1u << 11;
+            found_lanes = 1;
+            break;
+        }
+    }
+    if (!found_lanes || sh_run(bad_code, count, state, words, views, 4, budget)) return 0;
+    /* Non-finite binary16 inputs (infinity/NaN) must be rejected by the lane converter. */
+    a[0] = 0x7c00u;
+    return !sh_run(code, count, state, words, views, 4, budget);
+}
+
+/* Packed F16 elementwise shaders (Floor, Exp, Sin) with odd 13-element width
+ * and scalar uniform packets before and after shader_setup. */
+static int packed_half_elementwise(void)
+{
+    const enum shader_op ops[] = {SHADER_FLOOR, SHADER_EXP, SHADER_SIN, SHADER_REFERENCE_SIN, SHADER_REFERENCE_EXP};
+    uint16_t x[13] = {
+        0x0000, 0x8000, 0x03ff, 0x8001, 0x3800, 0xb800, 0x3c00,
+        0xbc00, 0x3e00, 0xb900, 0x4900, 0xcc00, 0x4c00
+    };
+    for (unsigned k = 0; k < sizeof ops/sizeof *ops; ++k) {
+        enum shader_op op = ops[k];
+        uint32_t code[64*4], state[256];
+        unsigned count = shader_code_bytes(op)/16, words = shader_state_bytes(op)/4;
+        if (!count || count > sizeof code/16 || words > sizeof state/4 ||
+            !shader_elementwise(op, 13, 1, code, state)) return 0;
+        uint16_t y[13];
+        memset(y, 0x55, sizeof y);
+        struct sh_view views[] = {
+            {0, 0x80000000, (uint8_t *)x, sizeof x, 0},
+            {2, 0x90000000, (uint8_t *)y, sizeof y, 1}
+        };
+        if (!sh_run(code, count, state, words, views, 2, 4*count)) return 0;
+        for (unsigned i = 0; i < 13; ++i) {
+            double v = ref_from_half(x[i]);
+            double exact = op == SHADER_FLOOR ? floor(v) : (op == SHADER_EXP || op == SHADER_REFERENCE_EXP) ? exp(v) : sin(v);
+            uint16_t expected = ref_to_half(exact);
+            if (op == SHADER_FLOOR) {
+                if (y[i] != expected) return 0;
+            } else {
+                /* Polynomials match independent binary64 transcendental within 1 binary16 ULP. */
+                int diff = (int)y[i] - (int)expected;
+                if (diff < 0) diff = -diff;
+                if (diff > 1) return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 int main(void)
 {
     if (!projection()) return 2;
     if (!expression()) return 3;
     if (!reduction()) return 4;
     if (!paired_math()) return 5;
+    if (!packed_half_expression()) return 6;
+    if (!packed_half_elementwise()) return 7;
     /* A reverse slice reads rows 5, 3 and 1 in each batch. An odd
      * width leaves padded threads that must exit before loading. */
     uint32_t slice_code[32*4] = {0}, slice_state[SCAN_STATE_WORDS];

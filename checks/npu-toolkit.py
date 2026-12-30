@@ -228,6 +228,10 @@ graph.write_bytes(run('compile', 'expression-i64', 2, 1, len(x), 'add', 0, 1,
 assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == np.maximum(x, x+y).tobytes()
 graph.write_bytes(run('compile', 'expression-i64', 2, 1, len(x), 'mul', 0, 1))
 assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == (x*y).tobytes()
+for fmt, values in (('i64', x), ('u64', x.view('<u8'))):
+    counts = np.array([0, 31, 32, 63, 64], dtype=values.dtype)
+    graph.write_bytes(run('compile', 'expression-' + fmt, 2, 1, len(x), 'shr', 0, 1))
+    assert run('emulate', graph, data=values.tobytes() + counts.tobytes()) == (values >> counts).tobytes()
 
 # Exercise both rounding rules across a word boundary and above 2^53.
 x = np.array([-2**63, 2**53+1, -11, 11, -12], '<i8')
@@ -1455,8 +1459,8 @@ else:
         z = np.where(u > y, u // y, u % y).cumsum()
         assert emulate(path, work / 'npucc', dict(x=x)) == {'z': z.tobytes(), 'y': y.tobytes()}
 
-        # Both branches capture x and reuse the same local name. A runtime
-        # condition must remain undecided until the caller binds it.
+        # Both branches capture x and reuse the same local name. The live
+        # graph must agree with either compile-time specialization.
         x = np.array([-10, 10], '<f4')
 
         def branch(op):
@@ -1467,14 +1471,15 @@ else:
         inputs = [info('x', 1, x.shape), info('count', 7, [])]
         g = helper.make_graph(nodes, 'choose', inputs, [info('y', 1, x.shape)])
         model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
-        with np.testing.assert_raises_regex(ValueError, 'static boolean'):
-            compile_sequence(model, None, work / 'npucc', d / 'dynamic', fuse=True)
+        dynamic = d / 'dynamic'
+        compile_sequence(model, None, work / 'npucc', dynamic, fuse=True)
         for count in (2, 3):
             path = d / str(count)
             fixed = bind_inputs(model, {'count': np.array(count, '<i8')})
             compile_sequence(fixed, None, work / 'npucc', path, fuse=True)
             expected, = ReferenceEvaluator(fixed).run(None, dict(x=x))
             assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.tobytes()
+            assert emulate(dynamic, work / 'npucc', dict(x=x, count=np.array(count, '<i8')))['y'] == expected.tobytes()
 
         # A reverse recurrence skips the padded suffix before touching state.
         step = node('RNN', ['x', 'W', 'R', '', 'n'], ['y', 'end'], hidden_size=1,

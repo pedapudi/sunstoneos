@@ -920,9 +920,13 @@ def _ports(compiler, payloads, operands, banks=()):
     """Compare every named tensor as the runtime does, ignoring local port names."""
     tensors = {}
     compact = []
-    data = b''.join(part for p in payloads for part in (struct.pack('<I', len(p)), p))
+    # Inspect each binary once. Check its bindings separately at every use.
+    unique = dict.fromkeys(payloads)
+    data = b''.join(part for p in unique for part in (struct.pack('<I', len(p)), p))
     reports = subprocess.check_output([compiler, 'inspect'], input=data).decode('ascii').split('\n\n')
-    for i, (names, report) in enumerate(zip(operands, reports, strict=True)):
+    by_model = dict(zip(unique, reports, strict=True))
+    for i, (names, model) in enumerate(zip(operands, payloads, strict=True)):
+        report = by_model[model]
         for name, line in zip(names, report.splitlines()[1:], strict=True):
             fields = dict(field.split('=') for field in line.split()[1:])
             if i in banks:
@@ -1001,6 +1005,7 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
         stages, ports, encoded = _combine(compiler, stages, ports, uses)
         encoded.update((i, prepared[p[-1]]) for i, p in enumerate(ports) if p[-1] in prepared)
     payloads, banks, chains = [], {}, []
+    compiled = {}
     start = 0
     while start < len(stages):
         end = start + 1
@@ -1024,13 +1029,19 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
             payloads.append(model)
         elif end == start + 1:
             cmd, data = stages[start]
-            payloads.append(subprocess.check_output([compiler, *cmd], input=data))
+            # Recurrent steps often share code but read different tensors.
+            # Commands already own the immutable coefficients for this call.
+            key = tuple(cmd), data
+            if key not in compiled:
+                compiled[key] = subprocess.check_output([compiler, *cmd], input=data)
+            payloads.append(compiled[key])
         else:
             models, compact = _images(compiler, stages[start:end], start, encoded)
             payloads.extend(models)
             banks.update((start+i, size) for i, size in compact.items())
         chains.append((start, end))
         start = end
+    del compiled
     tensors = _ports(compiler, payloads, ports, banks) if payloads else {}
     merged, names = [], []
     # Placement is optional. Try each image region once, after constructing

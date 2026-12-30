@@ -662,8 +662,6 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
     if fmt not in ('f16', 'f32') and fmt not in _INTEGER:
         return
     allowed = _HALF if fmt == 'f16' else _FULL if fmt == 'f32' else _LOGIC if fmt == 'bool' else _INT_OPS
-    if fmt in _WIDE:
-        allowed = allowed - {'BitShift', 'Abs', 'Relu', 'Sign', 'Neg'}
     limit = 5 if fmt in _WIDE else 10
     if first.op_type not in allowed:
         return
@@ -816,9 +814,10 @@ _NORMALIZE = {'BatchNormalization', 'InstanceNormalization', 'MeanVarianceNormal
 _INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile', 'Range', 'Compress', 'NonZero', 'EyeLike', 'Hardmax'}
 _TAPERS = {'HannWindow', 'HammingWindow', 'BlackmanWindow'}
 _COMPOSITES = _INDEXING | _TAPERS | _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
-                          'Resize', 'Upsample', 'GridSample', 'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
+                          'Resize', 'Upsample', 'GridSample', 'DeformConv', 'AffineGrid',
+                          'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
                           'Acosh', 'Atanh', 'Expm1', 'Log1p', 'Pow', 'Sigmoid', 'Softplus', 'Tanh', 'Swish',
-                          'Celu', 'Elu', 'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT'}
+                          'Celu', 'Elu', 'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT', 'Clip'}
 
 
 def matrices(dims, attrs):
@@ -1825,6 +1824,23 @@ def lower_math(model, scale_casts, byte):
         x, y = n.input[0], n.output[0]
         t = values[x]
         a = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if op == 'Clip':
+            # ONNX applies the lower bound first, even if min exceeds max.
+            if version < 11:
+                lo, hi = (lit(a[k], t.elem_type) if k in a else '' for k in ('min', 'max'))
+            else:
+                lo, hi = (list(n.input[1:]) + ['', ''])[:2]
+                for bound in (lo, hi):
+                    if bound and (values[bound].elem_type != t.elem_type or
+                                  not values[bound].HasField('shape') or values[bound].shape.dim):
+                        raise ValueError('Clip bounds must be scalars of the input type')
+            if lo:
+                x = emit('Max', x, lo, dst=None if hi else y)
+            if hi:
+                emit('Min', x, hi, dst=y)
+            elif not lo:
+                emit('Identity', x, dst=y)
+            continue
         if op in _INDEXING:
             indexing(n, a)
             continue
@@ -1869,6 +1885,14 @@ def lower_math(model, scale_casts, byte):
         if op in ('DFT', 'STFT'):
             from spectral import fourier
             fourier(n, a, values, constants, version, emit, vector, g, fresh)
+            continue
+        if op == 'AffineGrid':
+            from resample import affine_grid
+            affine_grid(n, a, values, constants, emit, vector, lit)
+            continue
+        if op == 'DeformConv':
+            from resample import deform_conv
+            deform_conv(n, a, values, emit, vector, lit, reduce, round_even, version)
             continue
         if op == 'GridSample':
             from resample import grid_sample

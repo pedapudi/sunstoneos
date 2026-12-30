@@ -338,6 +338,21 @@ def _fold_shapes(model, graph):
     classifiers = {n.input[0] for n in graph.node if n.op_type in ('Gemm', 'MatMul')}
     projections = {n.output[0] for n in graph.node if n.op_type == 'QLinearConv'}
     names = set(types) | {x for n in graph.node for x in n.output}
+    unpacked = {}
+    def widen(name):
+        # ONNX stores several codes per byte. Reuse the unpacked copy only
+        # for consumers that preserve their numeric values.
+        if name not in unpacked:
+            key = name + '_codes'
+            while key in names:
+                key += '_'
+            names.add(key)
+            data = numpy_helper.to_array(constants[name])
+            dtype = np.uint8 if data.dtype.name.startswith('uint') else np.int8
+            constants[key] = numpy_helper.from_array(data.astype(dtype), key)
+            unpacked[name] = key
+        return unpacked[name]
+
     nodes, folded = [], {}
     changed = False
     for node in graph.node:
@@ -524,6 +539,16 @@ def _fold_shapes(model, graph):
                 names.add(name)
                 constants[name] = numpy_helper.from_array(np.asarray(dims, dtype=np.int64), name)
                 node = helper.make_node('Reshape', [x, name], [y], name=node.name)
+                changed = True
+            elif (op in ('Cast', 'DequantizeLinear') and x in constants and
+                  TensorProto.DataType.Name(constants[x].data_type) in ('INT2', 'UINT2', 'INT4', 'UINT4')):
+                from copy import copy
+                node = copy(node)
+                if op == 'DequantizeLinear' and len(args) == 3:
+                    if args[2] not in constants or constants[args[2]].data_type != constants[x].data_type:
+                        raise ValueError('packed zero point must be a matching initializer')
+                    node.input[2] = widen(args[2])
+                node.input[0] = widen(x)
                 changed = True
             nodes.append(node)
             continue
@@ -772,6 +797,8 @@ def _static_scalar(model, i, predicate, dtype):
     if (cond is None or cond.data_type != dtype or math.prod(cond.dims) != 1
             or cond.data_location or cond.external_data or cond.HasField('segment')
             or any(v.name == name for v in graph.input)):
+        if node.op_type == 'If':
+            return None
         if dtype == TensorProto.INT64:
             raise ValueError('Loop requires a fixed trip count')
         raise ValueError(f'{node.op_type} requires a static boolean condition')
@@ -783,20 +810,52 @@ def _select_branch(model, i):
 
     graph = model.graph
     node = graph.node[i]
-    attr = 'then_branch' if _static_scalar(model, i, node.input[0], TensorProto.BOOL) else 'else_branch'
-    branch = next(a.g for a in node.attribute if a.name == attr)
-    if branch.input or branch.sparse_initializer or branch.quantization_annotation:
-        raise ValueError('expected an If branch with captured inputs and dense tensors')
-    # Sibling branches and subsequent nodes may reuse local names.
+    flag = node.input[0]
+    known = _static_scalar(model, i, flag, TensorProto.BOOL)
     names = {v.name for v in (*graph.input, *graph.initializer)} | {x for n in graph.node for x in n.output}
-    prefix = '_branch_'
-    while any(k.startswith(prefix) for k in names):
-        prefix += '_'
-    branch = compose.add_prefix_graph(branch, prefix)
-    graph.initializer.extend(branch.initializer)
-    outputs = [helper.make_node('Identity', [v.name], [y])
-               for v, y in zip(branch.output, node.output, strict=True)]
-    nodes = [*graph.node[:i], *branch.node, *outputs, *graph.node[i + 1:]]
+    nodes = list(graph.node[:i])
+
+    def inline(take):
+        attr = 'then_branch' if take else 'else_branch'
+        branch = next(a.g for a in node.attribute if a.name == attr)
+        if branch.input or branch.sparse_initializer or branch.quantization_annotation:
+            raise ValueError('expected an If branch with captured inputs and dense tensors')
+        # Both arms execute for a live predicate. Never speculate effects,
+        # partial operations such as Gather or Div, or nested control flow.
+        if known is None and any(n.domain or n.op_type not in {
+                'Constant', 'Identity', 'Add', 'Sub', 'Mul', 'Abs', 'Neg', 'Max', 'Min',
+                'Relu', 'HardSigmoid', 'Less', 'Equal', 'Greater', 'And', 'Or', 'Not', 'Where'
+        } for n in branch.node):
+            raise ValueError('If requires a static boolean condition for this branch')
+        prefix = '_then_' if take else '_else_'
+        while any(k.startswith(prefix) for k in names):
+            prefix += '_'
+        branch = compose.add_prefix_graph(branch, prefix)
+        graph.initializer.extend(branch.initializer)
+        nodes.extend(branch.node)
+        return branch.output
+
+    if known is not None:
+        for v, y in zip(inline(known), node.output, strict=True):
+            nodes.append(helper.make_node('Identity', [v.name], [y]))
+    else:
+        from tensor_ops import shape
+        cond = next(v for v in (*graph.input, *graph.value_info, *graph.output) if v.name == flag)
+        if (model.opset_import[0].version < 9 or cond.type.tensor_type.elem_type != TensorProto.BOOL
+                or math.prod(shape(cond)) != 1):
+            raise ValueError('live If requires a single boolean and opset 9 or later')
+        if shape(cond):
+            _, fresh, literal, _ = _new_nodes(graph)
+            scalar = fresh()
+            nodes.append(helper.make_node('Reshape', [flag, literal(())], [scalar]))
+            flag = scalar
+        for left, right, y in zip(inline(True), inline(False), node.output, strict=True):
+            if (not left.type.HasField('tensor_type') or not right.type.HasField('tensor_type')
+                    or left.type.tensor_type.elem_type != right.type.tensor_type.elem_type
+                    or shape(left) != shape(right)):
+                raise ValueError('live If requires matching tensor outputs')
+            nodes.append(helper.make_node('Where', [flag, left.name, right.name], [y]))
+    nodes.extend(graph.node[i + 1:])
     del graph.node[:]
     graph.node.extend(nodes)
 
@@ -1058,8 +1117,20 @@ def _lower_controls(graph, controls):
     nodes, _, literal, emit = _new_nodes(graph)
     for n in graph.node:
         if n.output[0] in controls:
-            rank, lo, hi = controls[n.output[0]]
             x, axis = n.input
+            if n.op_type in ('CumSum', 'CumProd'):
+                rank, dtype = controls[n.output[0]]
+                # Each legal axis has the same output shape. Select the
+                # requested prefix, accepting both ONNX axis spellings.
+                attrs = {a.name: a.i for a in n.attribute}
+                out = emit(n.op_type, x, literal(0), **attrs)
+                for i in range(1, rank):
+                    select = emit('Or', emit('Equal', axis, literal(i, dtype)),
+                                  emit('Equal', axis, literal(i - rank, dtype)))
+                    out = emit('Where', select, emit(n.op_type, x, literal(i), **attrs), out)
+                nodes[-1].output[0] = n.output[0]
+                continue
+            rank, lo, hi = controls[n.output[0]]
             axis = emit('Where', emit('Less', axis, literal(0)), emit('Add', axis, literal(rank)), axis)
             # All dimensions in this interval are equal. Each adjacent
             # swap preserves the shape and shifts the selected axis right.
@@ -1124,10 +1195,12 @@ def _shape_parameters(graph, version):
             continue
         dst = outputs[0]
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
-        if (op in ('CumSum', 'CumProd') and len(src) == 1 and dst == src and not dims
+        if (op in ('CumSum', 'CumProd') and src and dst == src and not dims
                 and inputs[name] in (TensorProto.INT32, TensorProto.INT64)):
-            # Both legal axes of a vector address the same dimension.
-            fixed[name] = np.array(0, dtype=helper.tensor_dtype_to_np_dtype(inputs[name]))
+            if len(src) == 1:
+                fixed[name] = np.array(0, dtype=helper.tensor_dtype_to_np_dtype(inputs[name]))
+            else:
+                controls[n.output[0]] = (len(src), inputs[name])
             continue
         if op in _TAPERS or op in ('DFT', 'STFT', 'Col2Im'):
             from spectral import transform_parameters

@@ -552,6 +552,70 @@ def emit_slice(src, dst, after, layout, plan, nodes, store, *, logical):
         nodes.append(helper.make_node('Identity', [src], [dst]))
 
 
+def _emit_space_batch(kind, x, y, before, after, block, table, pad_zero, nodes, store):
+    """Lower SPACE_TO_BATCH_ND or BATCH_TO_SPACE_ND via Reshape/Transpose and Pad/Slice."""
+    rank = len(before)
+    m = block.size
+    if (block.ndim != 1 or not m or 1 + m > rank or (block <= 0).any()
+            or table.dtype.kind != 'i' or table.shape != (m, 2) or (table < 0).any()
+            or len(after) != rank or before[1+m:] != after[1+m:]):
+        raise ValueError('expected valid constant block shape and nonnegative pads or crops')
+    # Both directions use the same permutation. Move the block coordinates
+    # to the front in row-major order, then invert the steps for cropping.
+    forward = kind == OP.SPACE_TO_BATCH_ND
+    space, batch = (before, after) if forward else (after, before)
+    blocks = list(map(int, block))
+    padded = [space[j+1] + int(lo) + int(hi) for j, (lo, hi) in enumerate(table)]
+    if (batch[0] != space[0] * math.prod(blocks) or
+            any(d != b * v for d, b, v in zip(padded, blocks, batch[1:]))):
+        raise ValueError('inconsistent spatial block dimensions')
+    cur = x
+    if forward and table.any():
+        widths = np.zeros((2, rank), dtype='i8')
+        widths[:, 1:m+1] = table.T
+        args = [x, store(y + '_pads', widths.ravel())]
+        if pad_zero is not None:
+            args.append(store(y + '_zero', pad_zero))
+        cur = y + '_pad'
+        nodes.append(helper.make_node('Pad', args, [cur]))
+
+    # A device view has six axes. Two block coordinates fit alongside
+    # the batch, their spatial groups and the contiguous suffix.
+    steps = []
+    active = [i for i, b in enumerate(blocks) if b > 1]
+    count = space[0]
+    while active:
+        group, active = active[-2:], active[:-2]
+        dims = [count]
+        start = 0
+        for j in group:
+            dims.extend([math.prod(padded[start:j+1]) // blocks[j], blocks[j]])
+            padded[j] //= blocks[j]
+            count *= blocks[j]
+            start = j + 1
+        dims.append(math.prod(padded[start:]) * math.prod(space[m+1:]))
+        perm = [*range(2, len(dims)-1, 2), 0, *range(1, len(dims)-1, 2), len(dims)-1]
+        if not forward:
+            dims = [dims[j] for j in perm]
+            perm = [perm.index(j) for j in range(len(perm))]
+        steps.append((dims, perm))
+
+    for i, (dims, perm) in enumerate(steps if forward else reversed(steps)):
+        tag = f'{y}_block{i}'
+        nodes.append(helper.make_node('Reshape', [cur, store(tag + '_dims', np.array(dims, 'i8'))], [tag]))
+        cur = tag + '_layout'
+        nodes.append(helper.make_node('Transpose', [tag], [cur], perm=perm))
+    crop = not forward and table.any()
+    full = [space[0], *(b*d for b, d in zip(blocks, batch[1:])), *space[m+1:]] if crop else after
+    expanded = y + '_full' if crop else y
+    nodes.append(helper.make_node('Reshape', [cur, store(y + '_shape', np.array(full, 'i8'))], [expanded]))
+    if crop:
+        start = table[:, 0].astype('i8')
+        args = [expanded, store(y + '_starts', start), store(y + '_ends', start + space[1:m+1]),
+                store(y + '_axes', np.arange(1, m+1, dtype='i8'))]
+        nodes.append(helper.make_node('Slice', args, [y]))
+
+
 def checked_model(graph):
     result = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 19)])
     onnx.checker.check_model(result, full_check=True)
@@ -570,7 +634,8 @@ FLOAT_OPS = {
     OP.DIV: ('Div', tf.DivOptions, 2), OP.SQUARE: ('Mul', tf.SquareOptions, 1),
     OP.SQUARED_DIFFERENCE: ('Sub', tf.SquaredDifferenceOptions, 2),
     OP.ABS: ('Abs', tf.AbsOptions, 1), OP.NEG: ('Neg', tf.NegOptions, 1),
-    OP.FLOOR: ('Floor', None, 1), OP.CEIL: ('Ceil', None, 1), OP.SIGN: ('Sign', tf.SignOptions, 1),
+    OP.FLOOR: ('Floor', None, 1), OP.CEIL: ('Ceil', None, 1), OP.ROUND: ('Round', None, 1),
+    OP.SIGN: ('Sign', tf.SignOptions, 1),
     OP.SIN: ('Sin', None, 1), OP.COS: ('Cos', tf.CosOptions, 1),
     OP.EXP: ('Exp', tf.ExpOptions, 1), OP.SQRT: ('Sqrt', None, 1),
     OP.POW: ('Pow', tf.PowOptions, 2), OP.LOG: ('Log', None, 1), OP.RSQRT: ('Reciprocal', None, 1),
@@ -583,6 +648,8 @@ FLOAT_OPS = {
     OP.PACK: ('Concat', tf.PackOptions, None), OP.UNPACK: ('Split', tf.UnpackOptions, 1),
     OP.SPACE_TO_DEPTH: ('Reshape', tf.SpaceToDepthOptions, 1),
     OP.DEPTH_TO_SPACE: ('Reshape', tf.DepthToSpaceOptions, 1),
+    OP.SPACE_TO_BATCH_ND: ('Reshape', tf.SpaceToBatchNDOptions, 3),
+    OP.BATCH_TO_SPACE_ND: ('Reshape', tf.BatchToSpaceNDOptions, 3),
     OP.GATHER_ND: ('GatherND', tf.GatherNdOptions, 2),
     OP.BROADCAST_TO: ('Expand', tf.BroadcastToOptions, 2),
     OP.BATCH_MATMUL: ('MatMul', tf.BatchMatMulOptions, 2),
@@ -592,6 +659,9 @@ FLOAT_OPS = {
     OP.DEPTHWISE_CONV_2D: ('Conv', tf.DepthwiseConv2DOptions, None),
     OP.AVERAGE_POOL_2D: ('AveragePool', tf.Pool2DOptions, 1),
     OP.MAX_POOL_2D: ('MaxPool', tf.Pool2DOptions, 1),
+    OP.L2_POOL_2D: ('Sqrt', tf.Pool2DOptions, 1),
+    OP.L2_NORMALIZATION: ('Div', tf.L2NormOptions, 1),
+    OP.LOCAL_RESPONSE_NORMALIZATION: ('LRN', tf.LocalResponseNormalizationOptions, 1),
     OP.LOGISTIC: ('Sigmoid', None, 1), OP.TANH: ('Tanh', None, 1), OP.SOFTMAX: ('Softmax', tf.SoftmaxOptions, 1),
     OP.LOG_SOFTMAX: ('LogSoftmax', tf.LogSoftmaxOptions, 1),
     OP.LEAKY_RELU: ('LeakyRelu', tf.LeakyReluOptions, 1),
@@ -601,8 +671,19 @@ FLOAT_OPS = {
     OP.GREATER: ('Greater', tf.GreaterOptions, 2), OP.LESS: ('Less', tf.LessOptions, 2),
     OP.GREATER_EQUAL: ('GreaterOrEqual', tf.GreaterEqualOptions, 2),
     OP.LESS_EQUAL: ('LessOrEqual', tf.LessEqualOptions, 2), OP.EQUAL: ('Equal', tf.EqualOptions, 2),
+    OP.LOGICAL_OR: ('Or', tf.LogicalOrOptions, 2), OP.LOGICAL_AND: ('And', tf.LogicalAndOptions, 2),
+    OP.LOGICAL_NOT: ('Not', tf.LogicalNotOptions, 1),
     OP.SELECT: ('Where', tf.SelectOptions, 3), OP.SELECT_V2: ('Where', tf.SelectV2Options, 3),
     **{k: (name, tf.ReducerOptions, 2) for k, name in REDUCE.items()},
+    OP.REDUCE_ANY: ('ReduceMax', tf.ReducerOptions, 2),
+    OP.ADD_N: ('Add', tf.AddNOptions, None),
+    OP.TILE: ('Tile', tf.TileOptions, 2),
+    OP.ZEROS_LIKE: ('ConstantOfShape', tf.ZerosLikeOptions, 1),
+    OP.RANK: ('Identity', tf.RankOptions, 1),
+    OP.RANGE: ('Range', tf.RangeOptions, 3),
+    OP.TOPK_V2: ('TopK', tf.TopKV2Options, 2),
+    OP.ONE_HOT: ('OneHot', tf.OneHotOptions, 4),
+    OP.REVERSE_SEQUENCE: ('ReverseSequence', tf.ReverseSequenceOptions, 2),
     OP.RESHAPE: ('Reshape', tf.ReshapeOptions, None), OP.SQUEEZE: ('Squeeze', tf.SqueezeOptions, 1),
     OP.EXPAND_DIMS: ('Unsqueeze', tf.ExpandDimsOptions, 2), OP.TRANSPOSE: ('Transpose', tf.TransposeOptions, 2),
     OP.GATHER: ('Gather', tf.GatherOptions, 2), OP.CONCATENATION: ('Concat', tf.ConcatenationOptions, None),
@@ -612,15 +693,17 @@ FLOAT_OPS = {
     OP.CAST: ('Cast', tf.CastOptions, 1), OP.DEQUANTIZE: ('Cast', tf.DequantizeOptions, 1),
 }
 REQUIRED_OPTIONS = (*BINARY, OP.DIV, OP.CONCATENATION, OP.SPLIT, OP.SPLIT_V, OP.SOFTMAX, OP.LEAKY_RELU,
-                    OP.STRIDED_SLICE, OP.GATHER, OP.FULLY_CONNECTED, *REDUCE, *IMAGE, OP.TRANSPOSE_CONV,
-                    OP.PACK, OP.UNPACK, OP.MIRROR_PAD, OP.SPACE_TO_DEPTH, OP.DEPTH_TO_SPACE)
+                    OP.STRIDED_SLICE, OP.GATHER, OP.FULLY_CONNECTED, *REDUCE, OP.REDUCE_ANY,
+                    OP.REVERSE_SEQUENCE, *IMAGE, OP.TRANSPOSE_CONV,
+                    OP.PACK, OP.UNPACK, OP.MIRROR_PAD, OP.SPACE_TO_DEPTH, OP.DEPTH_TO_SPACE,
+                    OP.L2_POOL_2D, OP.LOCAL_RESPONSE_NORMALIZATION)
 
 # Higher builtin versions include grouped Conv and dilated depthwise Conv.
 COMPARISONS = {OP.GREATER, OP.LESS, OP.GREATER_EQUAL, OP.LESS_EQUAL, OP.EQUAL}
 AFFINE_V2 = {OP.GATHER, OP.PACK, OP.UNPACK, OP.SPLIT, OP.SPLIT_V, OP.SLICE, OP.SPACE_TO_DEPTH,
              OP.DEPTH_TO_SPACE, OP.MIRROR_PAD, OP.PADV2, OP.MEAN, OP.SUM, OP.REDUCE_MAX, OP.REDUCE_MIN,
              OP.MAXIMUM, OP.MINIMUM, OP.ARG_MAX, OP.ARG_MIN, OP.BATCH_MATMUL, OP.SELECT,
-             OP.SQUARED_DIFFERENCE, *COMPARISONS}
+             OP.SQUARED_DIFFERENCE, OP.TILE, OP.TOPK_V2, *COMPARISONS}
 EXTRA_VERSIONS = {
     OP.RESIZE_BILINEAR: (3,), OP.RESIZE_NEAREST_NEIGHBOR: (3,), OP.BROADCAST_TO: (2, 3),
     OP.TRANSPOSE_CONV: (2, 3, 4), OP.CONV_2D: (6,), OP.DEPTHWISE_CONV_2D: (2,),
@@ -628,6 +711,8 @@ EXTRA_VERSIONS = {
     OP.GATHER: (3,), OP.SUB: (2, 3), OP.MUL: (2,), OP.ADD: (2,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,),
     OP.DIV: (2,), OP.FLOOR_DIV: (2, 3), OP.FLOOR_MOD: (2,), OP.PACK: (2,), OP.CONCATENATION: (2,),
     OP.DEQUANTIZE: (3,), OP.CAST: (2, 3, 4, 5), OP.FULLY_CONNECTED: (5, 6, 7, 8, 9),
+    OP.TILE: (2, 3), OP.TOPK_V2: (2, 3),
+    OP.SPACE_TO_BATCH_ND: (2, 3, 4), OP.BATCH_TO_SPACE_ND: (2, 3, 4), OP.L2_NORMALIZATION: (2,),
 }
 
 
@@ -680,7 +765,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
         aliases = aliases or {}
         typ, cls, count = FLOAT_OPS[kind]
         if (not op.InputsLength() or not op.OutputsLength() or count and op.InputsLength() != count
-                or typ != 'Split' and op.OutputsLength() != 1):
+                or (op.OutputsLength() != 2 if typ == 'TopK' else typ != 'Split' and op.OutputsLength() != 1)):
             raise ValueError(f'invalid operands at operator {i}')
         opts = options(op, cls, i, optional=kind not in REQUIRED_OPTIONS)
         args, results = list(op.InputsAsNumpy()), list(op.OutputsAsNumpy())
@@ -869,6 +954,75 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
             nodes.append(helper.make_node('Reshape', [x, dims], [y + '_blocks']))
             nodes.append(helper.make_node('Transpose', [y + '_blocks'], [y + '_layout'], perm=perm))
             xs = [y + '_layout', store(y + '_shape', np.array(after, 'i8'))]
+        elif kind in (OP.SPACE_TO_BATCH_ND, OP.BATCH_TO_SPACE_ND):
+            if aliases and (args[0] not in aliases or results[0] not in aliases):
+                raise ValueError('expected matching quantization for spatial block transform')
+            block, table = constants.get(xs[1]), constants.get(xs[2])
+            if block is None or block.dtype.kind != 'i' or table is None:
+                raise ValueError('expected constant integer block shape and pads or crops')
+            pad_zero = None
+            if kind == OP.SPACE_TO_BATCH_ND and aliases:
+                _, zero = affine(g.Tensors(args[0]))
+                if zero:
+                    pad_zero = np.float32(zero)
+            _emit_space_batch(kind, x, y, before, shape(g.Tensors(results[0])),
+                              block, table, pad_zero, nodes, store)
+            return
+        elif kind == OP.L2_POOL_2D:
+            strides = [opts.StrideH(), opts.StrideW()]
+            extent = [opts.FilterHeight(), opts.FilterWidth()]
+            pad = opts.Padding()
+            after = shape(g.Tensors(results[0]))
+            if (aliases or g.Tensors(args[0]).Type() != tf.TensorType.FLOAT32
+                    or g.Tensors(results[0]).Type() != tf.TensorType.FLOAT32
+                    or len(before) != 4 or len(after) != 4 or min(*strides, *extent) <= 0
+                    or pad not in (tf.Padding.SAME, tf.Padding.VALID)):
+                raise ValueError('expected a FLOAT32 NHWC image and positive L2 pool geometry')
+            mode = b'SAME_UPPER' if pad == tf.Padding.SAME else b'VALID'
+            pads = _padding(dict(auto_pad=mode), before[1:3], extent, strides)
+            if (before[1] + pads[0] + pads[2] < extent[0] or before[2] + pads[1] + pads[3] < extent[1]
+                    or after != (before[0],
+                                 (before[1] + pads[0] + pads[2] - extent[0]) // strides[0] + 1,
+                                 (before[2] + pads[1] + pads[3] - extent[1]) // strides[1] + 1,
+                                 before[3])):
+                raise ValueError('inconsistent L2_POOL_2D output shape')
+            nodes.append(helper.make_node('Mul', [x, x], [y + '_sq']))
+            nodes.append(helper.make_node('Transpose', [y + '_sq'], [y + '_input'], perm=[0, 3, 1, 2]))
+            nodes.append(helper.make_node('AveragePool', [y + '_input'], [y + '_mean'],
+                                          kernel_shape=extent, strides=strides, pads=pads))
+            nodes.append(helper.make_node('Transpose', [y + '_mean'], [y + '_nhwc'], perm=[0, 2, 3, 1]))
+            xs = [y + '_nhwc']
+        elif kind == OP.L2_NORMALIZATION:
+            if (aliases or g.Tensors(args[0]).Type() != tf.TensorType.FLOAT32
+                    or g.Tensors(results[0]).Type() != tf.TensorType.FLOAT32
+                    or not before or shape(g.Tensors(results[0])) != before):
+                raise ValueError('expected a non-scalar FLOAT32 L2_NORMALIZATION tensor')
+            # LiteRT clamps the L2 norm at 1e-6 (unlike ONNX LpNormalization,
+            # which rescales tiny nonzero rows to unit norm).
+            axes = store(y + '_axes', np.array([-1], 'i8'))
+            eps = store(y + '_eps', np.array(1e-6, np.float32))
+            nodes.extend([
+                helper.make_node('Mul', [x, x], [y + '_sq']),
+                helper.make_node('ReduceSum', [y + '_sq', axes], [y + '_sum'], keepdims=1),
+                helper.make_node('Sqrt', [y + '_sum'], [y + '_norm']),
+                helper.make_node('Max', [y + '_norm', eps], [y + '_denom']),
+            ])
+            xs = [x, y + '_denom']
+        elif kind == OP.LOCAL_RESPONSE_NORMALIZATION:
+            radius = int(opts.Radius())
+            bias, alpha, beta = float(opts.Bias()), float(opts.Alpha()), float(opts.Beta())
+            size = 2 * radius + 1
+            with np.errstate(over='ignore'):
+                scaled = float(np.float32(alpha * size))
+            if (aliases or g.Tensors(args[0]).Type() != tf.TensorType.FLOAT32
+                    or g.Tensors(results[0]).Type() != tf.TensorType.FLOAT32
+                    or len(before) != 4 or shape(g.Tensors(results[0])) != before
+                    or radius < 0 or not all(math.isfinite(v) for v in (bias, alpha, beta, scaled))):
+                raise ValueError('expected a FLOAT32 NHWC image with valid LRN parameters')
+            nodes.append(helper.make_node('Transpose', [x], [y + '_input'], perm=[0, 3, 1, 2]))
+            nodes.append(helper.make_node('LRN', [y + '_input'], [y + '_planes'],
+                                          size=size, alpha=scaled, beta=beta, bias=bias))
+            typ, xs, attrs = 'Transpose', [y + '_planes'], dict(perm=[0, 2, 3, 1])
         elif kind == OP.GATHER_ND and g.Tensors(args[1]).Type() == tf.TensorType.INT32:
             nodes.append(helper.make_node('Cast', [xs[1]], [y + '_indices'], to=onnx.TensorProto.INT64))
             xs[1] = y + '_indices'
@@ -1034,6 +1188,178 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
             if kind == OP.CAST and opts and (opts.InDataType(), opts.OutDataType()) != (a, b):
                 raise ValueError('Cast options disagree with tensor types')
             attrs['to'] = values[results[0]].type.tensor_type.elem_type
+        elif kind in (OP.LOGICAL_OR, OP.LOGICAL_AND, OP.LOGICAL_NOT):
+            if aliases or any(g.Tensors(j).Type() != tf.TensorType.BOOL for j in (*args, *results)):
+                raise ValueError('expected unquantized BOOL logical operands and result')
+        elif kind == OP.ROUND:
+            a, b = g.Tensors(args[0]).Type(), g.Tensors(results[0]).Type()
+            if (aliases or a not in (tf.TensorType.FLOAT32, tf.TensorType.FLOAT16)
+                    or b != a or shape(g.Tensors(results[0])) != before):
+                raise ValueError('expected unquantized floating-point Round with matching shape and type')
+        elif kind == OP.TILE:
+            repeats = integers(args[1])
+            after = shape(g.Tensors(results[0]))
+            if ((args[0] in aliases) != (results[0] in aliases)
+                    or constants[name(args[1])].ndim != 1 or repeats.shape != (len(before),)
+                    or (repeats <= 0).any() or g.Tensors(results[0]).Type() != g.Tensors(args[0]).Type()
+                    or tuple(b * int(r) for b, r in zip(before, repeats)) != after):
+                raise ValueError('expected positive 1-D Tile multiples matching the output')
+            xs[1] = store(y + '_repeats', repeats)
+        elif kind == OP.ZEROS_LIKE:
+            if ((args[0] in aliases) != (results[0] in aliases)
+                    or shape(g.Tensors(results[0])) != before
+                    or g.Tensors(results[0]).Type() != g.Tensors(args[0]).Type()):
+                raise ValueError('expected ZerosLike output matching the input shape and type')
+            dtype = np.float32 if aliases else np.dtype(PLAIN[g.Tensors(results[0]).Type()])
+            if before:
+                typ = 'Expand'
+                xs = [store(y + '_zero', np.zeros((1,), dtype)), store(y + '_shape', np.asarray(before, 'i8'))]
+            else:
+                typ, xs = 'Identity', [store(y + '_zero', np.zeros((), dtype))]
+        elif kind == OP.RANK:
+            if results[0] in aliases or g.Tensors(results[0]).Type() != tf.TensorType.INT32 or shape(g.Tensors(results[0])):
+                raise ValueError('expected scalar INT32 Rank output')
+            if results[0] not in outputs:
+                store(y, np.int32(len(before)))
+                del values[results[0]]
+                return
+            typ, xs = 'Identity', [store(y + '_rank', np.int32(len(before)))]
+        elif kind == OP.RANGE:
+            t_code = g.Tensors(args[0]).Type()
+            after = shape(g.Tensors(results[0]))
+            if (aliases or t_code not in (tf.TensorType.FLOAT32, tf.TensorType.INT16,
+                                          tf.TensorType.INT32, tf.TensorType.INT64)
+                    or any(g.Tensors(j).Type() != t_code for j in (*args, *results))
+                    or any(shape(g.Tensors(j)) for j in args) or len(after) != 1):
+                raise ValueError('expected unquantized scalar Range inputs and a 1-D output of matching type')
+            if xs[2] in constants:
+                step = constants[xs[2]].item()
+                if not math.isfinite(step) or not step:
+                    raise ValueError('expected finite nonzero Range delta')
+                if xs[0] in constants and xs[1] in constants:
+                    start_v, limit_v = constants[xs[0]].item(), constants[xs[1]].item()
+                    if not (math.isfinite(start_v) and math.isfinite(limit_v)):
+                        raise ValueError('expected finite Range bounds')
+                    if t_code == tf.TensorType.FLOAT32:
+                        span = np.float32(np.float32(limit_v) - np.float32(start_v)) / np.float32(step)
+                        if not np.isfinite(span):
+                            raise ValueError('Range span overflows FLOAT32')
+                        count = max(0, math.ceil(float(span)))
+                    else:
+                        count = max(0, -((int(start_v) - int(limit_v)) // int(step)))
+                    if count != after[0]:
+                        raise ValueError('Range output length disagrees with constant bounds')
+        elif kind == OP.REDUCE_ANY:
+            if aliases or g.Tensors(args[0]).Type() != tf.TensorType.BOOL or g.Tensors(results[0]).Type() != tf.TensorType.BOOL:
+                raise ValueError('expected unquantized BOOL ReduceAny input and output')
+            axes = integers(args[1])
+            if any(not -len(before) <= int(a) < len(before) for a in axes):
+                raise ValueError('ReduceAny axis outside input rank')
+            unique = sorted({int(a) % len(before) for a in axes})
+            keepdims = int(opts.KeepDims())
+            expected = tuple(1 if ax in unique else d for ax, d in enumerate(before) if keepdims or ax not in unique)
+            if shape(g.Tensors(results[0])) != expected:
+                raise ValueError('ReduceAny output shape disagrees with axes and keepdims')
+            if not unique:
+                typ, xs = 'Identity', [x]
+            else:
+                nodes.append(helper.make_node('Cast', [x], [y + '_f'], to=onnx.TensorProto.FLOAT))
+                nodes.append(helper.make_node('ReduceMax', [y + '_f', store(y + '_axes', np.asarray(unique, 'i8'))],
+                                              [y + '_max'], keepdims=keepdims))
+                typ, xs, attrs = 'Cast', [y + '_max'], dict(to=onnx.TensorProto.BOOL)
+        elif kind == OP.ADD_N:
+            t_code = g.Tensors(args[0]).Type()
+            if (aliases or t_code == tf.TensorType.BOOL
+                    or any(g.Tensors(j).Type() != t_code or shape(g.Tensors(j)) != before for j in (*args, *results))):
+                raise ValueError('expected unquantized numeric AddN tensors of equal shape and type')
+            if len(xs) == 1:
+                typ, xs = 'Identity', [x]
+            else:
+                acc = x
+                for k, rhs in enumerate(xs[1:-1], 1):
+                    nxt = f'{y}_sum{k}'
+                    nodes.append(helper.make_node('Add', [acc, rhs], [nxt]))
+                    acc = nxt
+                typ, xs = 'Add', [acc, xs[-1]]
+        elif kind == OP.TOPK_V2:
+            k_arr = integers(args[1])
+            if not before or k_arr.size != 1 or (args[0] in aliases) != (results[0] in aliases) or results[1] in aliases:
+                raise ValueError('expected non-scalar TopKV2 input, scalar k and unquantized indices')
+            k = int(k_arr.item())
+            expected = before[:-1] + (k,)
+            idx_type = g.Tensors(results[1]).Type()
+            if (not 1 <= k <= before[-1] or g.Tensors(results[0]).Type() != g.Tensors(args[0]).Type()
+                    or idx_type not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                    or shape(g.Tensors(results[0])) != expected or shape(g.Tensors(results[1])) != expected):
+                raise ValueError('invalid TopKV2 k, output shape or index type')
+            k_const = store(y + '_k', np.array([k], 'i8'))
+            idx_out = ys[1] + '_i64' if idx_type == tf.TensorType.INT32 else ys[1]
+            nodes.append(helper.make_node('TopK', [x, k_const], [ys[0], idx_out], axis=-1, largest=1, sorted=1))
+            if idx_type == tf.TensorType.INT32:
+                nodes.append(helper.make_node('Cast', [idx_out], [ys[1]], to=onnx.TensorProto.INT32))
+            return
+        elif kind == OP.ONE_HOT:
+            idx_t, out_t = g.Tensors(args[0]).Type(), g.Tensors(results[0]).Type()
+            depth_arr = integers(args[1])
+            if (aliases or idx_t not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                    or constants[name(args[1])].ndim or depth_arr.size != 1
+                    or g.Tensors(args[2]).Type() != out_t or g.Tensors(args[3]).Type() != out_t
+                    or shape(g.Tensors(args[2])) or shape(g.Tensors(args[3]))):
+                raise ValueError('expected unquantized OneHot with integer indices, scalar depth and matching scalar on/off values')
+            depth = int(depth_arr.item())
+            axis = opts.Axis() if opts else -1
+            rank = len(before) + 1
+            if not 1 <= depth < 2**31 or rank > 6 or not -rank <= axis < rank:
+                raise ValueError('invalid OneHot depth, rank or axis')
+            axis %= rank
+            if shape(g.Tensors(results[0])) != before[:axis] + (depth,) + before[axis:]:
+                raise ValueError('OneHot output shape disagrees with depth and axis')
+            # TFLite maps every negative index to off_value; ONNX opset 11+ wraps [-depth, -1].
+            idx_dtype = np.dtype(PLAIN[idx_t])
+            zero = store(y + '_zero', np.array(0, idx_dtype))
+            oob = store(y + '_oob', np.array(depth, idx_dtype))
+            nodes.extend([helper.make_node('Less', [x, zero], [y + '_neg']),
+                          helper.make_node('Where', [y + '_neg', oob, x], [y + '_idx'])])
+            if xs[2] in constants and xs[3] in constants:
+                pair = store(y + '_values', np.array([constants[xs[3]].item(), constants[xs[2]].item()], PLAIN[out_t]))
+            else:
+                axes0 = store(y + '_axes0', np.array([0], 'i8'))
+                nodes.extend([helper.make_node('Unsqueeze', [xs[3], axes0], [y + '_off']),
+                              helper.make_node('Unsqueeze', [xs[2], axes0], [y + '_on']),
+                              helper.make_node('Concat', [y + '_off', y + '_on'], [y + '_values'], axis=0)])
+                pair = y + '_values'
+            xs = [y + '_idx', store(y + '_depth', np.int64(depth)), pair]
+            attrs['axis'] = axis
+        elif kind == OP.REVERSE_SEQUENCE:
+            rank = len(before)
+            t_ax, b_ax = opts.SeqDim(), opts.BatchDim()
+            seq_t = g.Tensors(args[1]).Type()
+            if ((args[0] in aliases) != (results[0] in aliases) or args[1] in aliases
+                    or rank < 2 or not -rank <= t_ax < rank or not -rank <= b_ax < rank
+                    or seq_t not in (tf.TensorType.INT32, tf.TensorType.INT64)):
+                raise ValueError('invalid ReverseSequence rank, axes or sequence length type')
+            t_ax, b_ax = t_ax % rank, b_ax % rank
+            if (t_ax == b_ax or shape(g.Tensors(args[1])) != (before[b_ax],)
+                    or shape(g.Tensors(results[0])) != before
+                    or g.Tensors(results[0]).Type() != g.Tensors(args[0]).Type()):
+                raise ValueError('invalid ReverseSequence axes, lengths or output shape')
+            if xs[1] in constants:
+                lens = constants[xs[1]].astype('i8')
+                if (lens < 0).any() or (lens > before[t_ax]).any():
+                    raise ValueError('invalid ReverseSequence length')
+                xs[1] = store(y + '_lens', lens)
+            elif seq_t == tf.TensorType.INT32:
+                nodes.append(helper.make_node('Cast', [xs[1]], [y + '_lens'], to=onnx.TensorProto.INT64))
+                xs[1] = y + '_lens'
+            if {b_ax, t_ax} == {0, 1}:
+                attrs.update(batch_axis=b_ax, time_axis=t_ax)
+            else:
+                perm = [b_ax, t_ax, *(k for k in range(rank) if k not in (b_ax, t_ax))]
+                inv = [perm.index(k) for k in range(rank)]
+                nodes.append(helper.make_node('Transpose', [x], [y + '_in'], perm=perm))
+                nodes.append(helper.make_node('ReverseSequence', [y + '_in', xs[1]], [y + '_rev'],
+                                              batch_axis=0, time_axis=1))
+                typ, xs, attrs = 'Transpose', [y + '_rev'], dict(perm=inv)
 
         activation = opts.FusedActivationFunction() if hasattr(opts, 'FusedActivationFunction') else ACT.NONE
         if activation and activation not in FUSED:
@@ -1253,8 +1579,10 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     # gives it the same Gather, Split and broadcast paths as floating data.
     moves = (OP.RESHAPE, OP.GATHER, OP.GATHER_ND, OP.SLICE, OP.SPLIT, OP.SPLIT_V, OP.PACK,
              OP.UNPACK, OP.SQUEEZE, OP.EXPAND_DIMS, OP.BROADCAST_TO, OP.SPACE_TO_DEPTH,
-             OP.DEPTH_TO_SPACE, OP.MIRROR_PAD, OP.PADV2, OP.SELECT, OP.SELECT_V2,
-             OP.REDUCE_MAX, OP.REDUCE_MIN, OP.MINIMUM, OP.MAXIMUM)
+             OP.DEPTH_TO_SPACE, OP.SPACE_TO_BATCH_ND, OP.BATCH_TO_SPACE_ND, OP.MIRROR_PAD, OP.PADV2,
+             OP.SELECT, OP.SELECT_V2,
+             OP.REDUCE_MAX, OP.REDUCE_MIN, OP.MINIMUM, OP.MAXIMUM, OP.TILE, OP.TOPK_V2,
+             OP.REVERSE_SEQUENCE)
     decoded, nhwc = {}, {}
     private_casts = set()
 

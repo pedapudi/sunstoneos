@@ -647,9 +647,9 @@ static int integer_expression(const struct run *r, const struct operand *source,
             case EX_MIN: z = a < b ? x : y; break;
             case EX_MAX: z = a > b ? x : y; break;
             case EX_NEG: z = -x; break;
-            case EX_ABS: z = sx < 0 ? -x : x; break;
-            case EX_RELU: z = sx < 0 ? 0 : x; break;
-            case EX_SIGN: z = (sx > 0) - (sx < 0); break;
+            case EX_ABS: z = sign && sx < 0 ? -x : x; break;
+            case EX_RELU: z = sign && sx < 0 ? 0 : x; break;
+            case EX_SIGN: z = sign ? (uint64_t)((sx > 0) - (sx < 0)) : x != 0; break;
             case EX_GT: z = a > b; break;
             case EX_LT: z = a < b; break;
             case EX_GE: z = a >= b; break;
@@ -662,7 +662,11 @@ static int integer_expression(const struct run *r, const struct operand *source,
             case EX_XOR: z = x ^ y; break;
             case EX_NOT: z = format == EX_BOOL ? !x : ~x; break;
             case EX_SHL: z = y >= bits ? 0 : x << y; break;
-            case EX_SHR: z = sx >> (y >= bits ? bits : y); break;
+            case EX_SHR:
+                if (!sign) z = y >= bits ? 0 : x >> y;
+                else if (y >= bits) z = sx < 0 ? mask : 0;
+                else z = y ? ((uint64_t)sx >> y) | (sx < 0 ? UINT64_MAX << (64 - y) : 0) : (uint64_t)sx;
+                break;
             default: return 0;
             }
             value[inputs+i] = z & mask;

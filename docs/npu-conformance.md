@@ -77,12 +77,12 @@ matched. Both thermal checks were clear.
 
 ## Host comparison
 
-The December 29 check used ONNX 1.24.0's 1,575 original node cases with
+The December 30 results use ONNX 1.24.0's 1,575 original node cases with
 NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
-for floats. Refreshing affected cases raised the recorded matches from
-1,107 to 1,154. No rerun lost a match. The compiler rejected 416 cases.
+for floats. Refreshing 104 affected cases raised the recorded matches from
+1,154 to 1,173. No rerun lost a match. The compiler rejected 397 cases.
 All four compiled LogCumSumExp cases passed, including NaN prefixes. Four BF16
 attention cases and an inverse DFT exceeded tolerance. Rounding after
 each BF16 partial sum reproduced the attention references. We keep the
@@ -130,6 +130,11 @@ gathered order. The 45% improvement applies to this batch. The largest
 direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
+
+On 3-1, [run 1798617968151949177-26e87b21](evidence/npu.jsonl) matched
+all 768 bytes across INT64 negation, absolute value, sign, ReLU, and
+signed and unsigned 64-bit right shifts. The six submissions took 73 µs
+in total. Inputs included the signed minimum and shifts across the word boundary.
 
 On 3-1, [run 1798613733845384888-5469ebdd](evidence/npu.jsonl) matched
 all 840 bytes across three FP32 remainder conventions, wrapped INT64
@@ -709,6 +714,18 @@ include a serial run and a run preparing the next image concurrently.
 V1 matched all 1,001 probabilities on every frame. Native read counts
 fell from 255,196 to 225,224 per frame compared with planar V1. V2
 matched each compiler's own logits. The rounding difference below remains.
+
+[Run 1798617185725277008-cd3e6d73](evidence/npu.jsonl) kept 3-1 busy for
+419 seconds with CPU preparation and verification, 3,342,637 checked GPU
+jobs and High NPU inference. After six minutes of warmup, two SDK–native–native–SDK
+cycles of 5,250 frames per block matched all 1,001 MobileNetV1 codes on
+42,000 frames cycling the same three images. Mean wall time was 1.350 ms
+native and 1.402 ms SDK, including preparation. Mean device times were
+1.307 and 1.359 ms. Free memory matched at all eight block boundaries.
+Across the retained samples, no sensor's mean changed by more than 0.16 °C
+between halves of the measurement window, below the 0.5 °C criterion.
+Peak temperature was 56.048 °C, with no throttling or stale readings.
+This measures sustained throughput. The repeated images add no accuracy coverage.
 
 ### Rounding and residuals
 

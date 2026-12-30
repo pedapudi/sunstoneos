@@ -312,55 +312,24 @@ def resize(n, a, values, constants, emit, vector, lit, reduce, quotient, version
     return emit('Cast', x, to=t.elem_type) if promote else x
 
 
-def grid_sample(n, a, values, emit, vector, lit, reduce, round_even, version):
+def _compact(width, outer):
+    while outer > 65535 and outer % 2 == 0:
+        width *= 2
+        outer //= 2
+    return max(width, outer) <= 65535
+
+
+def _sample_points(x, sizes, batch, channels, u, count, mode, padding, align,
+                   emit, vector, lit, reduce, round_even):
+    """Sample channels-last spatial tensor x[batch, *sizes, channels] at pixel coordinates u[batch, count, 1, axes]."""
     from itertools import product
 
-    x, grid = n.input
-    dims, shape = ([d.dim_value for d in values[v].shape.dim] for v in n.input)
-    rank = len(dims)
-    axes = rank - 2
-    if (not 3 <= rank <= 6 or len(shape) != rank or shape[-1] != axes or shape[0] != dims[0]
-            or min(dims + shape) <= 0 or values[grid].elem_type != T.FLOAT):
-        raise ValueError('GridSample needs fixed matching batches and one coordinate per spatial axis')
-    mode = a.get('mode', b'bilinear' if version < 20 else b'linear')
-    if version < 20:
-        if rank != 4:
-            raise ValueError('GridSample before opset 20 requires two spatial axes')
-        mode = {b'bilinear': b'linear', b'bicubic': b'cubic', b'nearest': b'nearest'}.get(mode)
-    padding = a.get('padding_mode', b'zeros')
-    align = a.get('align_corners', 0)
-    if (mode not in (b'nearest', b'linear', b'cubic') or align not in (0, 1)
-            or padding not in (b'zeros', b'border', b'reflection')):
-        raise ValueError('unsupported GridSample filter or padding')
-    batch, channels = dims[:2]
-    count = math.prod(shape[1:-1])
-    # Reject impossible ports before expanding broadcast coefficients.
-    # GatherND reads FP32 channels with one INT64 index per axis.
+    axes = len(sizes)
     tap_bytes = batch * count * max(4 * channels, 8 * axes)
     capacity = (2**32 - 1) // tap_bytes
-    if channels > 65535 or not capacity or math.prod(dims) * 4 >= 2**32:
-        raise ValueError('GridSample exceeds the GatherND width or tensor byte count')
-
-    # Tuples list x first. GatherND reads one complete channel vector for
-    # each point in a batch, sharing coordinates across all channels.
-    x = emit('Transpose', x, perm=[0, *range(rank - 1, 1, -1), 1])
-    sizes = dims[:1:-1]
+    if channels > 65535 or not capacity or batch * channels * math.prod(sizes) * 4 >= 2**32:
+        raise ValueError('sampling exceeds the GatherND width or tensor byte count')
     last = vector([d - 1 for d in sizes], T.FLOAT)
-    grid = emit('Reshape', grid, vector([batch, count, 1, axes]))
-    if padding == b'reflection':
-        # A shift by four normalized units moves by two complete spans.
-        # Remove full periods before scaling to keep integer taps exact.
-        cycles = emit('Floor', emit('Mul', emit('Add', grid, lit(2)), lit(.25)))
-        grid = emit('Sub', grid, emit('Mul', cycles, lit(4)))
-    u = emit('Mul', emit('Add', grid, lit(1)), vector([d - align for d in sizes], T.FLOAT))
-    if not align:
-        u = emit('Sub', u, lit(1))
-    u = emit('Mul', u, lit(.5))
-    if padding == b'border':
-        # Clamp the center outside the image before extending the edge
-        # pixels. Cubic interpolation can see past the nearest border.
-        u = emit('Where', emit('Less', grid, lit(-1)), lit(0), u)
-        u = emit('Where', emit('Less', lit(1), grid), last, u)
     nearest = mode == b'nearest'
     base = round_even(u) if nearest else emit('Floor', u)
     taps = (0,) if nearest else (0, 1) if mode == b'linear' else (-1, 0, 1, 2)
@@ -405,5 +374,312 @@ def grid_sample(n, a, values, emit, vector, lit, reduce, round_even, version):
         if len(group) > 1:
             samples = reduce('ReduceSum', samples, [-2])
         result = samples if result is None else emit('Add', result, samples)
+    return result
+
+
+def grid_sample(n, a, values, emit, vector, lit, reduce, round_even, version):
+    x, grid = n.input
+    dims, shape = ([d.dim_value for d in values[v].shape.dim] for v in n.input)
+    rank = len(dims)
+    axes = rank - 2
+    if (not 3 <= rank <= 6 or len(shape) != rank or shape[-1] != axes or shape[0] != dims[0]
+            or min(dims + shape) <= 0 or values[grid].elem_type != T.FLOAT):
+        raise ValueError('GridSample needs fixed matching batches and one coordinate per spatial axis')
+    mode = a.get('mode', b'bilinear' if version < 20 else b'linear')
+    if version < 20:
+        if rank != 4:
+            raise ValueError('GridSample before opset 20 requires two spatial axes')
+        mode = {b'bilinear': b'linear', b'bicubic': b'cubic', b'nearest': b'nearest'}.get(mode)
+    padding = a.get('padding_mode', b'zeros')
+    align = a.get('align_corners', 0)
+    if (mode not in (b'nearest', b'linear', b'cubic') or align not in (0, 1)
+            or padding not in (b'zeros', b'border', b'reflection')):
+        raise ValueError('unsupported GridSample filter or padding')
+    batch, channels = dims[:2]
+    count = math.prod(shape[1:-1])
+    # Tuples list x first. GatherND reads one complete channel vector for
+    # each point in a batch, sharing coordinates across all channels.
+    x = emit('Transpose', x, perm=[0, *range(rank - 1, 1, -1), 1])
+    sizes = dims[:1:-1]
+    last = vector([d - 1 for d in sizes], T.FLOAT)
+    grid = emit('Reshape', grid, vector([batch, count, 1, axes]))
+    if padding == b'reflection':
+        # A shift by four normalized units moves by two complete spans.
+        # Remove full periods before scaling to keep integer taps exact.
+        cycles = emit('Floor', emit('Mul', emit('Add', grid, lit(2)), lit(.25)))
+        grid = emit('Sub', grid, emit('Mul', cycles, lit(4)))
+    u = emit('Mul', emit('Add', grid, lit(1)), vector([d - align for d in sizes], T.FLOAT))
+    if not align:
+        u = emit('Sub', u, lit(1))
+    u = emit('Mul', u, lit(.5))
+    if padding == b'border':
+        # Clamp the center outside the image before extending the edge
+        # pixels. Cubic interpolation can see past the nearest border.
+        u = emit('Where', emit('Less', grid, lit(-1)), lit(0), u)
+        u = emit('Where', emit('Less', lit(1), grid), last, u)
+    result = _sample_points(x, sizes, batch, channels, u, count, mode, padding, align,
+                            emit, vector, lit, reduce, round_even)
     result = emit('Reshape', result, vector([batch, *shape[1:-1], channels]))
     emit('Transpose', result, perm=[0, rank - 1, *range(1, rank - 1)], dst=n.output[0])
+
+
+def deform_conv(n, a, values, emit, vector, lit, reduce, round_even, version):
+    if version < 19:
+        raise ValueError('DeformConv requires opset 19 or later')
+    if not 3 <= len(n.input) <= 5 or len(n.output) != 1 or not n.output[0]:
+        raise ValueError('DeformConv requires X, W, offset, optional B and mask, and one output')
+    unknown = set(a) - {'dilations', 'group', 'kernel_shape', 'offset_group', 'pads', 'strides'}
+    if unknown:
+        raise ValueError('unsupported DeformConv attribute')
+
+    x, w, offset = n.input[:3]
+    bias = n.input[3] if len(n.input) > 3 and n.input[3] else ''
+    mask = n.input[4] if len(n.input) > 4 and n.input[4] else ''
+    y = n.output[0]
+
+    def dims(name):
+        t = values.get(name)
+        if t is None or t.elem_type != T.FLOAT or not t.HasField('shape'):
+            raise ValueError(f'DeformConv requires inferred FP32 shape for {name!r}')
+        extents = [d.dim_value for d in t.shape.dim]
+        if any(d <= 0 for d in extents):
+            raise ValueError(f'DeformConv requires positive static extents for {name!r}')
+        return extents
+
+    xs, ws, os, ys = dims(x), dims(w), dims(offset), dims(y)
+    if len(xs) != 4 or len(ws) != 4 or len(os) != 4 or len(ys) != 4:
+        raise ValueError('DeformConv requires 4-D NCHW tensors')
+    batch, channels, height, width = xs
+    outputs, c_group, kh, kw = ws
+    group = a.get('group', 1)
+    offset_group = a.get('offset_group', 1)
+    strides = list(a.get('strides', [1, 1]))
+    dilations = list(a.get('dilations', [1, 1]))
+    pads = list(a.get('pads', [0, 0, 0, 0]))
+    kernel = list(a.get('kernel_shape', [kh, kw]))
+    if (group <= 0 or offset_group <= 0 or channels % group or outputs % group
+            or channels % offset_group or c_group != channels // group
+            or kernel != [kh, kw] or len(strides) != 2 or min(strides) <= 0
+            or len(dilations) != 2 or min(dilations) <= 0
+            or len(pads) != 4 or min(pads) < 0):
+        raise ValueError('invalid DeformConv geometry or grouping')
+    sh, sw = strides
+    dh, dw = dilations
+    pt, pl, pb, pr = pads
+    oh = (height + pt + pb - (dh * (kh - 1) + 1)) // sh + 1
+    ow = (width + pl + pr - (dw * (kw - 1) + 1)) // sw + 1
+    k, pos = kh * kw, oh * ow
+    if (oh <= 0 or ow <= 0 or ys != [batch, outputs, oh, ow]
+            or os != [batch, offset_group * 2 * k, oh, ow]):
+        raise ValueError('inconsistent DeformConv offset or output dimensions')
+    if bias and dims(bias) != [outputs]:
+        raise ValueError('DeformConv needs one bias per output channel')
+    if mask and dims(mask) != [batch, offset_group * k, oh, ow]:
+        raise ValueError('inconsistent DeformConv modulation mask dimensions')
+
+    c_og = channels // offset_group
+    og_batch = batch * offset_group
+    count = pos * k
+    if max(batch * channels * height * width, outputs * c_group * k,
+           og_batch * 2 * count, batch * channels * count, batch * outputs * pos) >= 2**30:
+        raise ValueError('DeformConv exceeds the addressable FP32 tensor size')
+
+    # Reorder offsets from [N, offset_group * k * 2, oH, oW] to [N * offset_group, oH * oW, k, 2]
+    # with (delta_h, delta_w) last so sampling shares X's native (H, W) order.
+    off = emit('Reshape', offset, vector([og_batch, 2 * k, pos]))
+    off = emit('Transpose', off, perm=[0, 2, 1])
+    off = emit('Reshape', off, vector([og_batch, pos, k, 2]))
+
+    # Build base pixel coordinates from 1-D vectors so large spatial grids stay compact in the NBG.
+    tap = vector([v for i in range(kh) for j in range(kw) for v in (i * dh - pt, j * dw - pl)], T.FLOAT)
+    base_const = False
+    if pos == 1:
+        if k == 1 and pt == 0 and pl == 0:
+            base = None
+        else:
+            base = emit('Reshape', tap, vector([1, k, 2]))
+            base_const = True
+    else:
+        if oh == 1:
+            pos_w = vector([v for j in range(ow) for v in (0.0, j * sw)], T.FLOAT)
+            origin = emit('Reshape', pos_w, vector([ow, 2]))
+            origin_const = True
+        elif ow == 1:
+            pos_h = vector([v for i in range(oh) for v in (i * sh, 0.0)], T.FLOAT)
+            origin = emit('Reshape', pos_h, vector([oh, 2]))
+            origin_const = True
+        else:
+            pos_h = vector([v for i in range(oh) for v in (i * sh, 0.0)], T.FLOAT)
+            pos_w = vector([v for j in range(ow) for v in (0.0, j * sw)], T.FLOAT)
+            ph = emit('Expand', emit('Reshape', pos_h, vector([oh, 1, 2])), vector([oh, ow, 2]))
+            pw = emit('Reshape', pos_w, vector([1, ow, 2]) if not _compact(2 * ow, oh) else vector([ow, 2]))
+            if not _compact(2 * ow, oh):
+                pw = emit('Expand', pw, vector([oh, ow, 2]))
+            origin = emit('Reshape', emit('Add', ph, pw), vector([pos, 2]))
+            origin_const = False
+        if k == 1:
+            base = emit('Reshape', origin if pt == 0 and pl == 0 else emit('Add', origin, tap), vector([pos, 1, 2]))
+            base_const = origin_const
+        else:
+            pe = emit('Expand', emit('Reshape', origin, vector([pos, 1, 2])), vector([pos, k, 2]))
+            tp = emit('Reshape', tap, vector([1, k, 2]) if not _compact(2 * k, pos) else vector([k, 2]))
+            if not _compact(2 * k, pos):
+                tp = emit('Expand', tp, vector([pos, k, 2]))
+            base = emit('Add', pe, tp)
+    if base is not None:
+        if base_const and not _compact(2 * count, og_batch):
+            base = emit('Expand', base, vector([og_batch, pos, k, 2]))
+        off = emit('Add', off, base)
+    u = emit('Reshape', off, vector([og_batch, count, 1, 2]))
+
+    # Stage 1: sample input channels grouped by offset_group via shared GatherND bilinear kernel.
+    x_sp = emit('Reshape', x, vector([og_batch, c_og, height, width]))
+    x_sp = emit('Transpose', x_sp, perm=[0, 2, 3, 1])
+    samples = _sample_points(x_sp, [height, width], og_batch, c_og, u, count,
+                             b'linear', b'zeros', 0, emit, vector, lit, reduce, round_even)
+    if mask:
+        m = emit('Reshape', mask, vector([og_batch, k, pos]))
+        m = emit('Transpose', m, perm=[0, 2, 1])
+        m = emit('Reshape', m, vector([og_batch, count, 1, 1]))
+        samples = emit('Mul', samples, m)
+
+    # Stage 2: regroup sampled taps by channel group and apply grouped MatMul + optional bias.
+    oc_group = outputs // group
+    inner = c_group * k
+    if offset_group == 1 and group == 1:
+        # samples is already [N * pos, k * C]; align W to [k * C, oC].
+        samples = emit('Reshape', samples, vector([batch * pos, inner]))
+        wt = emit('Transpose', emit('Reshape', w, vector([outputs, channels, k])), perm=[2, 1, 0])
+        wt = emit('Reshape', wt, vector([inner, outputs]))
+    elif offset_group == group:
+        # Both groupings coincide: samples[N, G, pos, k, c_g] -> [G, N * pos, k * c_g].
+        if batch > 1:
+            samples = emit('Reshape', samples, vector([batch, group, count, c_group]))
+            samples = emit('Transpose', samples, perm=[1, 0, 2, 3])
+        samples = emit('Reshape', samples, vector([group, batch * pos, inner]))
+        wt = emit('Transpose', emit('Reshape', w, vector([group, oc_group, c_group, k])), perm=[0, 3, 2, 1])
+        wt = emit('Reshape', wt, vector([group, inner, oc_group]))
+    elif offset_group == 1:
+        # One offset group feeds multiple channel groups: [N, pos, k, G, c_g] -> [G, N * pos, k * c_g].
+        samples = emit('Reshape', samples, vector([batch, pos, k, group, c_group]))
+        samples = emit('Transpose', samples, perm=[3, 0, 1, 2, 4])
+        samples = emit('Reshape', samples, vector([group, batch * pos, inner]))
+        wt = emit('Transpose', emit('Reshape', w, vector([group, oc_group, c_group, k])), perm=[0, 3, 2, 1])
+        wt = emit('Reshape', wt, vector([group, inner, oc_group]))
+    else:
+        # Arbitrary offset_group != group: merge (og, c_og) back into C before partitioning by group.
+        samples = emit('Reshape', samples, vector([batch, offset_group, pos, k, c_og]))
+        samples = emit('Transpose', samples, perm=[0, 2, 1, 4, 3])
+        if group == 1:
+            samples = emit('Reshape', samples, vector([batch * pos, inner]))
+            wt = emit('Transpose', emit('Reshape', w, vector([outputs, inner])), perm=[1, 0])
+        else:
+            samples = emit('Reshape', samples, vector([batch * pos, group, inner]))
+            samples = emit('Transpose', samples, perm=[1, 0, 2])
+            wt = emit('Transpose', emit('Reshape', w, vector([group, oc_group, inner])), perm=[0, 2, 1])
+
+    out = emit('MatMul', samples, wt)
+    if group > 1:
+        out = emit('Reshape', emit('Transpose', out, perm=[1, 0, 2]), vector([batch * pos, outputs]))
+    if bias:
+        out = emit('Add', out, bias)
+    out = emit('Transpose', emit('Reshape', out, vector([batch, pos, outputs])), perm=[0, 2, 1])
+    emit('Reshape', out, vector(ys), dst=y)
+
+
+def affine_grid(n, a, values, constants, emit, vector, lit):
+    """Lower ONNX AffineGrid (2D/3D) separably by broadcasting one 1-D ramp per axis."""
+    if len(n.input) != 2 or not n.input[0] or not n.input[1] or len(n.output) != 1 or not n.output[0]:
+        raise ValueError('AffineGrid requires theta, size and one grid output')
+    align = a.get('align_corners', 0)
+    if align not in (0, 1):
+        raise ValueError('AffineGrid requires binary align_corners')
+    theta, size_name = n.input
+    t = values.get(theta)
+    if t is None or t.elem_type != T.FLOAT or not t.HasField('shape'):
+        raise ValueError('AffineGrid requires floating-point theta with fixed shape')
+    t_dims = [d.dim_value for d in t.shape.dim]
+    if (len(t_dims) != 3 or t_dims[0] <= 0 or t_dims[1] not in (2, 3)
+            or t_dims[2] != t_dims[1] + 1):
+        raise ValueError('AffineGrid requires theta of shape [N, 2, 3] or [N, 3, 4]')
+    batch, axes = t_dims[0], t_dims[1]
+
+    out = values.get(n.output[0])
+    if out is not None and out.elem_type and out.elem_type != T.FLOAT:
+        raise ValueError('AffineGrid requires floating-point output')
+    out_shape = out.shape.dim if out is not None and out.HasField('shape') else None
+    if out_shape is not None and len(out_shape) != axes + 2:
+        raise ValueError('AffineGrid output rank disagrees with theta')
+
+    if size_name in constants:
+        v = constants[size_name]
+        if (v.data_location or v.external_data or v.HasField('segment')
+                or v.data_type != T.INT64 or list(v.dims) != [axes + 2]):
+            raise ValueError('AffineGrid size must be an inline INT64 vector [N, C, ...]')
+        size = numpy_helper.to_array(v).tolist()
+        if size[0] != batch or min(size) <= 0:
+            raise ValueError('invalid AffineGrid size dimensions')
+        spatial = size[2:]
+        if out_shape is not None and any(
+                d.HasField('dim_value') and d.dim_value != expected
+                for d, expected in zip(out_shape, [batch, *spatial, axes])):
+            raise ValueError('AffineGrid output shape disagrees with constant size')
+    else:
+        # Runtime size is an input-shape contract fixed by the declared output shape;
+        # callers must supply tensors matching the compiled extents.
+        sv = values.get(size_name)
+        if (sv is None or sv.elem_type != T.INT64 or not sv.HasField('shape')
+                or len(sv.shape.dim) != 1 or not sv.shape.dim[0].HasField('dim_value')
+                or sv.shape.dim[0].dim_value != axes + 2):
+            raise ValueError('AffineGrid size must be an INT64 vector matching theta rank')
+        out_dims = ([d.dim_value for d in out_shape]
+                    if out_shape is not None and all(d.HasField('dim_value') for d in out_shape) else None)
+        if out_dims is None or out_dims[0] != batch or out_dims[-1] != axes or min(out_dims) <= 0:
+            raise ValueError('AffineGrid with runtime size requires fixed positive output dimensions')
+        spatial = out_dims[1:-1]
+
+    grid_dims = [batch, *spatial, axes]
+    if math.prod(grid_dims) * 4 >= 2**32:
+        raise ValueError('AffineGrid exceeds the tensor address limit')
+
+    def col(k):
+        return emit('Slice', theta, vector([k]), vector([k + 1]), vector([2]))
+
+    def ramp(length):
+        denom = length - 1 if align else length
+        if length <= 65535:
+            vals = ((2 * np.arange(length, dtype=np.float64) - (length - 1)) / denom).astype(np.float32)
+            return vector(vals.tolist(), T.FLOAT)
+        # Generate 0..length-1 on device to keep host memory O(1) for wide axes.
+        ones = emit('Expand', vector([1], T.INT32), vector([length]))
+        idx = emit('Cast', emit('CumSum', ones, lit(0, T.INT32), exclusive=1), to=T.FLOAT)
+        centered = emit('Sub', emit('Mul', idx, lit(2)), lit(length - 1))
+        return emit('Div', centered, lit(denom))
+
+    # Theta columns 0..axes-1 multiply normalized coordinates (x, y[, z]),
+    # corresponding to spatial dimensions in reverse order (W, H[, D]).
+    # Singleton spatial axes have base coordinate 0 regardless of align_corners.
+    bias = col(axes)
+    active = [(axes - 1 - j, j, size) for j, size in enumerate(spatial) if size > 1]
+    if not active:
+        emit('Reshape', bias, vector(grid_dims), dst=n.output[0])
+        return
+    # Add bias to the shortest active axis and pair the two shortest first in 3-D
+    # to minimize intermediate tensor size.
+    active.sort(key=lambda item: item[2])
+
+    terms = []
+    for i, (k, axis, length) in enumerate(active):
+        term = emit('Mul', col(k), ramp(length))
+        if i == 0:
+            term = emit('Add', term, bias)
+        term = emit('Transpose', term, perm=[0, 2, 1])
+        view = [batch] + [length if j == axis else 1 for j in range(axes)] + [axes]
+        final = len(active) == 1
+        terms.append(emit('Reshape', term, vector(view), dst=n.output[0] if final else None))
+    if len(terms) == 1:
+        return
+    acc = terms[0]
+    for term in terms[1:-1]:
+        acc = emit('Add', acc, term)
+    emit('Add', acc, terms[-1], dst=n.output[0])
