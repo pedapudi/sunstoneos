@@ -60,7 +60,10 @@ def _scale(x, encode, emit, u, saturate, rounding):
         inc = emit('GreaterOrEqual', emit('BitwiseAnd', bits, u(0x7fffff)), bound)
         exp = emit('Where', inc, emit('Add', exp, u(1)), exp)
     code = emit('Min', exp, u(254 if saturate else 255))
-    special = emit('Greater', bits, u(0x7f800000)) if saturate else emit('Equal', bits, u(0))
+    # Check the unrounded input. With saturation disabled, even a value
+    # just outside the representable interval must map to NaN.
+    special = (emit('Greater', bits, u(0x7f800000)) if saturate else
+               emit('Or', emit('Less', bits, u(1 << 22)), emit('Greater', bits, u(254 << 23))))
     return emit('Cast', emit('Where', special, u(255), code), to=T.UINT8)
 
 

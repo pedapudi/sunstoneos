@@ -81,14 +81,20 @@ The December 30 results use ONNX 1.24.0's 1,575 original node cases with
 NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
-for floats. Refreshing 104 affected cases raised the recorded matches from
-1,154 to 1,173. No rerun lost a match. The compiler rejected 397 cases.
+for floats. Refreshing the affected conversion, quantization and attention
+cases raised matches from 1,173 to 1,307. The compiler rejected 263 cases.
 All four compiled LogCumSumExp cases passed, including NaN prefixes. Four BF16
 attention cases and an inverse DFT exceeded tolerance. Rounding after
 each BF16 partial sum reproduced the attention references. We keep the
 wider accumulator. The inverse DFT returned exact zeros where the fixture
 had residuals up to 1.91 × 10⁻⁷. The corpus includes training and text.
 These counts do not measure parity with the SDK.
+
+All 143 Cast, CastLike, QuantizeLinear and DequantizeLinear cases matched.
+Separate checks covered 14,206 values near rounding and range boundaries,
+including binary64, FP8 and FP4. Compare NaNs by class. The pinned compiler
+rejected four unquantized input probes for INT2, INT4, FP4 and FP8. Its
+DOUBLE to FLOAT probe exposed a half-precision input in the binary.
 
 Check the decoded tensor descriptors with
 [`npu-nbg-census.py`](../tools/npu-nbg-census.py) before comparing an
@@ -130,6 +136,14 @@ gathered order. The 45% improvement applies to this batch. The largest
 direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
+
+On 3-1, [run 1798619346029786365-6a1c8afd](evidence/npu.jsonl) matched
+all 800 bytes of eight outputs from a single submission of 75 graphs
+and 100 links in 190 µs. The 32 binary32 inputs included signed zeros,
+subnormals and ties. The paths converted through binary64 to half,
+through E4M3FN and E2M1 back to binary32, and through signed INT4
+with scale 0.5 and zero point 0. Each output started with the complement
+of the expected bytes.
 
 On 3-1, [run 1798617968151949177-26e87b21](evidence/npu.jsonl) matched
 all 768 bytes across INT64 negation, absolute value, sign, ReLU, and

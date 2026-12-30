@@ -737,6 +737,12 @@ def inline_functions(model):
     if any(op.domain for op in model.opset_import):
         result = onnx.ModelProto()
         result.CopyFrom(model)
+        # Use the schema's function body before checking for foreign calls.
+        preview = {(n.domain, n.op_type) for n in result.graph.node if n.domain == 'ai.onnx.preview'}
+        if preview:
+            onnx.checker.check_model(result)
+            result = onnx.shape_inference.infer_shapes(result, check_type=True, strict_mode=True)
+            result = inliner.inline_selected_functions(result, sorted(preview), inline_schema_functions=True)
         if any(n.domain for n in result.graph.node):
             _expand_qlinear(result)
         del result.opset_import[:]
@@ -1170,10 +1176,10 @@ def _shape_parameters(graph, version):
             continue
         dst = outputs[0]
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
-        if (op in ('CumSum', 'CumProd') and src and dst == src and not dims
+        if (op in ('CumSum', 'CumProd') and src and dst == src and dims in ((), (1,))
                 and inputs[name] in (TensorProto.INT32, TensorProto.INT64)):
             if len(src) == 1:
-                fixed[name] = np.array(0, dtype=helper.tensor_dtype_to_np_dtype(inputs[name]))
+                fixed[name] = np.zeros(dims, dtype=helper.tensor_dtype_to_np_dtype(inputs[name]))
             else:
                 controls[n.output[0]] = (len(src), inputs[name])
             continue
@@ -1408,6 +1414,8 @@ def expand_standard(model, scale_casts):
     # An earlier opset may declare the source type but lack BitCast.
     kinds = {v.type.tensor_type.elem_type for v in (*model.graph.input, *model.graph.output, *model.graph.value_info)}
     kinds.update(t.data_type for t in model.graph.initializer)
+    kinds.update(a.t.data_type for n in model.graph.node if n.op_type == 'Constant'
+                 for a in n.attribute if a.name == 'value')
     kinds.update(a.i for n in model.graph.node for a in n.attribute if a.name in ('to', 'output_dtype'))
     conversions = bool(kinds & (CODES | {onnx.TensorProto.DOUBLE}))
     if conversions and version < 26 and kinds & (SMALL | {onnx.TensorProto.DOUBLE}):

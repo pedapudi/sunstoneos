@@ -2262,6 +2262,19 @@ else:
             out = emulate(d / 'weights', work / 'npucc', dict(x=x))
             assert out['y'] == (x @ ((w.astype('f') - 1) * scales[[0, 0, 1, 1, 2]])).tobytes()
 
+        if defs.has('BitCast') and hasattr(T, 'FLOAT8E8M0'):
+            # The same live input tests the E8M0 range before rounding,
+            # upward ties and a separate saturating IEEE conversion.
+            x = np.array([0, 2.**-128, 2.**-127, 3, 2.**127, np.inf], '<f4')
+            nodes = [node('Cast', ['x'], ['q'], to=T.FLOAT8E8M0, round_mode='nearest', saturate=0),
+                     node('Cast', ['x'], ['v'], to=T.FLOAT8E5M2)]
+            outs = [info('q', T.FLOAT8E8M0, x.shape), info('v', T.FLOAT8E5M2, x.shape)]
+            g = helper.make_graph(nodes, 'codes', [info('x', T.FLOAT, x.shape)], outs)
+            compile_sequence(helper.make_model(g), None, work / 'npucc', d / 'codes', fuse=True)
+            out = emulate(d / 'codes', work / 'npucc', dict(x=x))
+            assert out['q'] == bytes([255, 255, 0, 129, 254, 255])
+            assert out['v'] == bytes([0, 0, 0, 0x42, 0x7b, 0x7b])
+
         # Halfway values round before adding the odd zero point. Keep the
         # codes observable as they feed a second per-axis conversion.
         x = np.array([[-1.25, -500], [.75, 1], [500, 5]], 'f')

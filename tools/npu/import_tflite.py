@@ -617,7 +617,10 @@ def _emit_space_batch(kind, x, y, before, after, block, table, pad_zero, nodes, 
 
 
 def checked_model(graph):
-    result = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 19)])
+    int4 = getattr(onnx.TensorProto, 'INT4', -1)
+    narrow = (any(t.data_type == int4 for t in graph.initializer) or
+              any(v.type.tensor_type.elem_type == int4 for v in (*graph.input, *graph.value_info, *graph.output)))
+    result = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 21 if narrow else 19)])
     onnx.checker.check_model(result, full_check=True)
     return result
 
@@ -626,6 +629,8 @@ def checked_model(graph):
 PLAIN = {tf.TensorType.FLOAT32: '<f4', tf.TensorType.FLOAT16: '<f2', tf.TensorType.BOOL: '?',
          tf.TensorType.INT8: 'i1', tf.TensorType.INT16: '<i2', tf.TensorType.INT32: '<i4', tf.TensorType.INT64: '<i8',
          tf.TensorType.UINT8: 'u1', tf.TensorType.UINT16: '<u2', tf.TensorType.UINT32: '<u4', tf.TensorType.UINT64: '<u8'}
+if hasattr(tf.TensorType, 'INT4') and hasattr(onnx.TensorProto, 'INT4'):
+    PLAIN[tf.TensorType.INT4] = helper.tensor_dtype_to_np_dtype(onnx.TensorProto.INT4)
 REDUCE = {OP.MEAN: 'ReduceMean', OP.SUM: 'ReduceSum', OP.REDUCE_PROD: 'ReduceProd',
           OP.REDUCE_MAX: 'ReduceMax', OP.REDUCE_MIN: 'ReduceMin'}
 FLOAT_OPS = {
@@ -783,7 +788,13 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                 buf = model.Buffers(t.Buffer())
                 if not buf.DataLength():
                     raise ValueError(f'missing producer for tensor {j}')
-                store(name(j), buf.DataAsNumpy().view(PLAIN[t.Type()]).reshape(shape(t)))
+                data = buf.DataAsNumpy()
+                if t.Type() == getattr(tf.TensorType, 'INT4', -1):
+                    # LiteRT and ONNX store the first code in the low nibble.
+                    packed = helper.make_tensor(name(j), onnx.TensorProto.INT4, shape(t), data.tobytes(), raw=True)
+                    store(name(j), numpy_helper.to_array(packed))
+                else:
+                    store(name(j), data.view(PLAIN[t.Type()]).reshape(shape(t)))
         for j in results:
             if j not in aliases:
                 define(j)
@@ -1032,7 +1043,10 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                 raise ValueError('expected broadcast shape matching the output')
             xs[1] = store(y + '_shape', dims)
         elif kind == OP.CUMSUM:
-            xs[1] = store(y + '_axis', integers(args[1]).reshape(()))
+            if xs[1] in constants:
+                xs[1] = store(y + '_axis', integers(args[1]).reshape(()))
+            elif shape(g.Tensors(args[1])) not in ((), (1,)):
+                raise ValueError('CumSum expects a single runtime axis')
             if opts:
                 attrs.update(reverse=int(opts.Reverse()), exclusive=int(opts.Exclusive()))
         elif kind in (OP.ARG_MAX, OP.ARG_MIN):

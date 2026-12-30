@@ -57,6 +57,14 @@ The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for
 the difference between host and device checks.
 
+Use the plan's `input_formats` and `output_formats` to distinguish the
+model's `onnx_type` from its port storage. Each INT2, INT4, UINT2, UINT4,
+FP4 or FP8 value occupies one byte at the port with the code in the low
+bits. The importer unpacks sub-byte initializers. [Numeric conversion](numeric.py)
+uses device expressions for casts and quantization. Binary64 conversions
+do not imply general binary64 arithmetic. The emulator reads graph ranges
+directly from `models.region` without copying each graph to a temporary file.
+
 Use `--shape image=1,3,224,224` to fix dimensions for a live ONNX input.
 Repeat the flag for other inputs. Dimensions with the same symbolic name
 must agree throughout the graph. Each compiled plan uses one shape.
