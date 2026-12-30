@@ -1987,11 +1987,18 @@ size_t npu_gather_axis(struct npu_buffer out, unsigned rank, const u32 *sizes, u
     return npu_encode_gather(out, rank, sizes, axis, index_rank, shape, count, EX_F16, GATHER_CONSTANT, indices);
 }
 
+/* All 64-bit formats transfer as two adjacent words, including binary64. */
+static int gather_type(unsigned type)
+{
+    return type == EX_F16 || type == EX_F32 || type == EX_I32 || type == EX_U32 ||
+           nbg_format_bits(type) == 64;
+}
+
 size_t npu_encode_gather(struct npu_buffer out, unsigned rank, const u32 *sizes, unsigned axis,
                          unsigned index_rank, const u32 *shape, u32 count,
                          unsigned type, enum gather_indices format, const void *table)
 {
-    if (type != EX_F16 && type != EX_F32 && type != EX_I32 && type != EX_U32 && !expression_wide(type)) return 0;
+    if (!gather_type(type)) return 0;
     u32 total = elements(rank, sizes);
     if (!total || axis >= rank || index_rank > 7 - rank ||
         !count || count > UINT32_MAX / (format == GATHER_I64 ? 8 : 4) ||
@@ -2050,8 +2057,7 @@ size_t npu_encode_index(struct npu_buffer out, unsigned per_cell, unsigned axis,
      * non-batch index axes, leaving the trailing columns intact. */
     u32 total = elements(rank, sizes), indices = elements(index_rank, shape);
     if (!total || !indices || axis >= rank || axis >= index_rank ||
-        (format != GATHER_I32 && format != GATHER_I64) ||
-        (type != EX_F16 && type != EX_F32 && type != EX_I32 && type != EX_U32 && !expression_wide(type))) return 0;
+        (format != GATHER_I32 && format != GATHER_I64) || !gather_type(type)) return 0;
     u32 depth = per_cell ? 1 : shape[0];
     if (depth > rank - axis ||
         memcmp(sizes + rank - axis, shape + index_rank - axis, axis * sizeof(u32))) return 0;

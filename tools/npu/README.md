@@ -386,7 +386,7 @@ A failed wait or acquisition leaves ownership with the queue.
 | `matmul [B ...] R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
 | `floor DIMS...`, `exp DIMS...`, `sin DIMS...` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
-| `gather-axis [TYPE] AXIS RANK DIMS... [INDEX_DIMS...]` | `f16` by default, `f32` or `i32`, constant INT32 indices on stdin | Replace the selected axis with the index shape |
+| `gather-axis [TYPE] AXIS RANK DIMS... [INDEX_DIMS...]` | `f16` by default, `f32`, `i32`, `u32`, `i64`, `u64` or `f64`, constant INT32 indices on stdin | Replace the selected axis with the index shape |
 | `gather-i32 TYPE AXIS RANK DIMS... [INDEX_DIMS...]` | Same data types with runtime INT32 indices, or `gather-i64` for INT64 | Same shape rule as `gather-axis` |
 | `gather-elements TYPE INDEX_TYPE AXIS RANK DIMS... INDEX_DIMS...` | Runtime index per result cell, matching dimensions outside the axis | Index shape |
 | `gather-nd TYPE INDEX_TYPE BATCH_DIMS RANK DIMS... INDEX_DIMS...` | Runtime tuples in the last index dimension, matching batch prefixes | Index shape without tuple length, followed by unindexed dimensions |

@@ -425,6 +425,13 @@ assert run('emulate', graph, data=table.tobytes() + indices.tobytes()) == expect
 run('compile', 'gather-i64', 'i32', 0, 1, 1, 2**29, reject=True)  # index byte overflow
 run('compile', 'gather-i32', 'i64', 0, 1, 1, 2**29, reject=True)  # output byte overflow
 
+# Gathering binary64 moves both halves, including signed zero and NaN payloads.
+words = np.array([0x8000000000000000, 0x7ff8000000000003, 0x3ff0000000000001], '<u8')
+idx = np.array([1, -1, 0], '<i4')
+graph.write_bytes(run('compile', 'gather-i32', 'f64', 0, 1, len(words), len(idx)))
+assert run('emulate', graph, data=words.tobytes() + idx.tobytes()) == words[idx].tobytes()
+run('compile', 'gather-nd', 'f64', 'f64', 0, 2, 3, 2, 1, 1, reject=True)
+
 # Both the image and its transposed grid have more rows than a 16-bit
 # image height. A bad first component must clear all three channels.
 pixels = np.arange(240 * 320 * 3, dtype='<f4').reshape(240, 320, 3)

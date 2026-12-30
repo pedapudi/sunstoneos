@@ -22,6 +22,7 @@ TYPES = {
 
 
 _WIDE = {'i64', 'u64'}
+_GATHER = {'f16', 'f32', 'i32', 'u32', 'f64'} | _WIDE
 _INTEGER = {'i8', 'u8', 'i16', 'u16', 'i32', 'u32', 'bool'} | _WIDE
 
 
@@ -470,7 +471,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
             if any(i != axis and size > src[i] for i, size in enumerate(idx)):
                 raise ValueError('ScatterElements indices exceed a non-indexed dimension')
         return [['compile', op, fmt, index, str(axis), str(len(src)), *map(str, src + idx), mode]], None
-    if n.op_type in ('GatherND', 'GatherElements') and fmt in ('f16', 'f32', 'i32', 'u32', 'i64', 'u64') and len(graph.input) == 2:
+    if n.op_type in ('GatherND', 'GatherElements') and fmt in _GATHER and len(graph.input) == 2:
         src, idx = shape(x), shape(graph.input[1])
         kind = storage(graph.input[1])
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
@@ -497,7 +498,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
                 src = src[:i] + (size,) + src[i+1:]
         commands.append(['compile', op, fmt, kind, str(axis), str(len(src)), *map(str, src + idx)])
         return commands, None
-    if n.op_type == 'Gather' and fmt in ('f16', 'f32', 'i32', 'u32', 'i64', 'u64') and n.input[0] == x.name:
+    if n.op_type == 'Gather' and fmt in _GATHER and n.input[0] == x.name:
         if len(graph.input) == 2:
             return [gather(graph, fmt)], None
         from import_onnx import reindex

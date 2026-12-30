@@ -152,6 +152,12 @@ direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
 
+On 3-1, [run 1798622654398442253-dd66cf1a](evidence/npu.jsonl) decoded
+six Q5_1 blocks into a 2×3×32 FP32 tensor and wrote it into a 2×5×32
+circular cache at positions 2⁶² + 1 and 4. The 49 linked graphs took
+160 µs. All 768 decoded bytes and 1,280 cache bytes matched independent
+unpacking and indexing, including positive and negative subnormal scales.
+
 [Run 1798621048277101799-85909ad7](evidence/npu.jsonl) on 3-1 sign-extended
 65,537 elements each from INT8, INT16 and INT32 to INT64. A split launch
 guards the last row against transfers beyond the port. All 1,572,888
