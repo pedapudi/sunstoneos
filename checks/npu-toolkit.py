@@ -1833,6 +1833,18 @@ else:
             assert emulate(path, work / 'npucc', feeds) == {
                 v.name: a.tobytes() for v, a in zip(outputs, expected, strict=True)}
 
+        # A first step can concatenate an empty cache without a device port.
+        args = [info('past', 1, [1, 'n']), info('next', 1, [1, 3])]
+        concat = node('Concat', ['past', 'next'], ['y'], axis=-1)
+        graph = helper.make_graph([concat], 'empty-cache', args, [info('y', 1, [1, 'out'])])
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 18)])
+        with np.testing.assert_raises(ValueError):
+            bind_inputs(model, {}, shapes={'past': (1, -1)})
+        fixed = bind_inputs(model, {}, shapes={'past': (1, 0)})
+        compile_sequence(fixed, None, work / 'npucc', d / 'empty-cache', fuse=True)
+        live = np.array([[1, -2, 3]], '<f4')
+        assert emulate(d / 'empty-cache', work / 'npucc', {'next': live}) == {'y': live.tobytes()}
+
         # A second register batch must resume after the previous tie.
         # Keep indices public while the gather uses them to read both words.
         x = np.array([2**40+1, -2**40, 3, 2**40, 0, -1, 3, 3, 3, 3, 3, 3], '<i8')

@@ -576,8 +576,8 @@ def bind_inputs(model, tensors, *, shapes=None):
         return spec
 
     for name, dims in shapes.items():
-        if any(n <= 0 or n >= 1 << 63 for n in dims):
-            raise ValueError(f'expected positive extents for {name!r}')
+        if any(n < 0 or n >= 1 << 63 for n in dims):
+            raise ValueError(f'expected nonnegative int64 extents for {name!r}')
         spec = specialize(name, dims)
         spec.shape.Clear()
         spec.shape.SetInParent()
@@ -1437,7 +1437,8 @@ def _empty_inputs(model):
                 continue
             rank = len(shapes[n.input[0]])
             axis = attrs['axis']
-            if not -rank <= axis < rank or any(len(shapes[x]) != rank for x in n.input):
+            first_axis = -rank if model.opset_import[0].version >= 11 else 0
+            if not first_axis <= axis < rank or any(len(shapes[x]) != rank for x in n.input):
                 raise ValueError('invalid empty Concat axis or rank')
             keep = [x for x in n.input if shapes[x][axis]]
             if len(keep) == 1:

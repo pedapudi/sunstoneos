@@ -134,6 +134,15 @@ Floor division gives a quotient of −3 and a remainder of −0.5, as in
 the LiteRT interpreter and native implementation. The simulator's
 truncating remainder is unsuitable as a reference for this operation.
 
+Ten of the twelve exports kept comparable input and output types.
+With byte-identical inputs, the native NPU met the independent criteria
+for 172 of 172 elements and the SDK simulator for 131. The SDK importer
+replaced the requested OneHot values −2 and 3 with 0 and 1 (24 differences).
+For TopK with K = 3 on [0, 4, −6, 3, 5] the simulator returned [5, 4, 0],
+omitting 3. Across both rows three values and four indices differed.
+The remaining differences were in FLOOR_MOD (2), HardSwish (2) and
+LogSoftmax (6). These counts describe the pinned tools and inputs only.
+
 The host emulator also matched 2,682,921 raw output bytes across twelve
 [LiteRT models](sources.md#image-classifier-references), one input each.
 Draw full-range integers in original layout with a fresh NumPy

@@ -75,6 +75,9 @@ directly from `models.region` without copying each graph to a temporary file.
 Use `--shape image=1,3,224,224` to fix dimensions for a live ONNX input.
 Repeat the flag for other inputs. Dimensions with the same symbolic name
 must agree throughout the graph. Each compiled plan uses one shape.
+A zero extent is valid when the compiler can eliminate the empty operand.
+For example, `--shape past=1,0` removes an empty cache from a first-step
+concatenation. No buffer is needed for that input.
 Use `--bind parameters.npz` to supply fixed values
 such as reduction axes or split lengths. The archive keys must be input
 names and each array must match its declared type and dimensions. For
