@@ -102,7 +102,8 @@ NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
 for floats. Refreshing the affected cases raised matches from 1,173 to
-1,483. The compiler rejected 86 cases. All seven numeric `TfIdfVectorizer`
+1,487. The compiler rejected 82 cases. Both TreeEnsemble and all five
+Col2Im cases matched. All seven numeric `TfIdfVectorizer`
 cases matched, including skipped tokens. All ten original `Unique` cases
 passed, including declared output lengths. For variable outputs compare
 the returned shape and values, allowing spare capacity in the device
@@ -292,6 +293,12 @@ comparing NaNs by class. With a fused leading-zero count,
 640 bytes in 635 µs with 181 graphs and 315 edges. [Shorter shader
 sequences](evidence/npu.jsonl) in run 1798628640181764524-911595ca
 matched those bytes in 631 µs. These single runs cannot resolve a 4 µs gain.
+
+[Run 1798654397463919458-ce4c7d90](evidence/npu.jsonl) on 3-3 reconstructed
+images from columns using block sizes supplied at execution. A 2×3 block
+used stride two, dilation two and one pixel of padding. A 3×2 block added
+overlapping INT64 values. All 344 bytes matched an independent pixel sum
+in one 870 µs job.
 
 On 3-1, NonZero selected eight coordinates and Compress selected two
 columns. The NPU computed both counts. All 152 valid bytes matched
