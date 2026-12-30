@@ -33,9 +33,9 @@ static u32 *vector(u32 *p, u32 op, u32 type, u32 dst, u32 src, u32 group, u32 rh
     return p + 4;
 }
 
-static u32 *scale_q31(u32 *p, u32 group, u32 slot, int right_only)
+static u32 *scale_q31_reg(u32 *p, u32 reg, u32 group, u32 slot, int right_only)
 {
-    if (!right_only) p = vector(p, LSHIFT, S32, 2, 2, group, slot, Y);
+    if (!right_only) p = vector(p, LSHIFT, S32, reg, reg, group, slot, Y);
 
     /* For signed product P = 2^32 H + L with unsigned L, the rounded
      * high product is 2H + (((L >> 30) + 1) >> 1). Ties round up.
@@ -43,7 +43,7 @@ static u32 *scale_q31(u32 *p, u32 group, u32 slot, int right_only)
     for (u32 lane = 0; lane < 4; ++lane)
         for (u32 i = 0; i < 2; ++i, p += 4) {
             shader_instruction(p, i ? MULHI : MULLO, S32, 3+i, 1u << lane);
-            shader_source(p, 0, TEMP, 2, lane * Y);
+            shader_source(p, 0, TEMP, reg, lane * Y);
             shader_source(p, 1, group, slot, X);
         }
     p = vector(p, RSHIFT, U32, 3, 3, IMMEDIATE, 30, 0);
@@ -55,14 +55,19 @@ static u32 *scale_q31(u32 *p, u32 group, u32 slot, int right_only)
     /* Round the magnitude in unsigned arithmetic so adding the half
      * divisor cannot overflow. Restore the sign for ties away from zero. */
     p = vector(p, RSHIFT, S32, 3, 4, IMMEDIATE, 31, 0);
-    shader_instruction(p, ABS, S32, 2, 15);
+    shader_instruction(p, ABS, S32, reg, 15);
     shader_source(p, 2, TEMP, 4, XYZW);
-    p = vector(p + 4, ADD, U32, 2, 2, group, slot, W);
-    p = vector(p, RSHIFT, U32, 2, 2, group, slot, Z);
-    p = vector(p, XOR, S32, 2, 2, TEMP, 3, XYZW);
-    p = vector(p, ADD, S32, 2, 2, TEMP, 3, XYZW);
+    p = vector(p + 4, ADD, U32, reg, reg, group, slot, W);
+    p = vector(p, RSHIFT, U32, reg, reg, group, slot, Z);
+    p = vector(p, XOR, S32, reg, reg, TEMP, 3, XYZW);
+    p = vector(p, ADD, S32, reg, reg, TEMP, 3, XYZW);
     p[-1] |= 1u << 22;
     return p;
+}
+
+static u32 *scale_q31(u32 *p, u32 group, u32 slot, int right_only)
+{
+    return scale_q31_reg(p, 2, group, slot, right_only);
 }
 
 static u32 *shader_scale_q31(u32 *p, int sign, int right_only)
@@ -93,32 +98,36 @@ static u32 *shader_scale_q31(u32 *p, int sign, int right_only)
     return scale_q31(p + 8, TEMP, 1, right_only);
 }
 
-static u32 *shader_pack_i8(u32 *p, u32 limit)
+static u32 *shader_pack_i8(u32 *p, u32 reg, int add_min)
 {
     /* Shift the activation range to [0, high-low] for CLAMP. */
-    p = vector(p, ADDSAT, S32, 2, 2, UNIFORM, limit, Z);
-    shader_instruction(p, CLAMP, S32, 2, 15);
+    p = vector(p, ADDSAT, S32, reg, reg, UNIFORM, LIMIT, Z);
+    shader_instruction(p, CLAMP, S32, reg, 15);
     p[1] |= 1u << 10;
-    shader_source(p, 0, TEMP, 2, XYZW);
-    shader_source(p, 1, UNIFORM, limit, Y);
+    shader_source(p, 0, TEMP, reg, XYZW);
+    shader_source(p, 1, UNIFORM, LIMIT, Y);
     p += 4;
-    p = vector(p, ADD, S32, 2, 2, UNIFORM, limit, X);
-    shader_instruction(p, SWIZZLE, U8, 2, 15);
-    shader_source(p, 0, TEMP, 2, XYZW);
-    shader_source(p, 1, UNIFORM, limit, W);
+    if (add_min) p = vector(p, ADD, S32, reg, reg, UNIFORM, LIMIT, X);
+    shader_instruction(p, SWIZZLE, U8, reg, 15);
+    shader_source(p, 0, TEMP, reg, XYZW);
+    shader_source(p, 1, UNIFORM, LIMIT, W);
     immediate(p, 15);
+    return p + 4;
+}
+
+static u32 *store_u8_reg(u32 *p, u32 reg)
+{
+    shader_instruction(p, STORE, U8, UINT32_MAX, 0);
+    p[0] |= 3u << 27 | 1u << 11;
+    shader_source(p, 0, UNIFORM, OUTPUT, XYZW);
+    shader_source(p, 1, TEMP, 0, XYWW);
+    shader_source(p, 2, TEMP, reg, XYZW);
     return p + 4;
 }
 
 static u32 *store_i8(u32 *p)
 {
-    p = shader_pack_i8(p, LIMIT);
-    shader_instruction(p, STORE, U8, UINT32_MAX, 0);
-    p[0] |= 3u << 27 | 1u << 11;
-    shader_source(p, 0, UNIFORM, OUTPUT, XYZW);
-    shader_source(p, 1, TEMP, 0, XYWW);
-    shader_source(p, 2, TEMP, 2, XYZW);
-    return p + 4;
+    return store_u8_reg(shader_pack_i8(p, 2, 1), 2);
 }
 
 /* Round the 53 significant bits of a positive binary64 scale to 31.
@@ -562,31 +571,60 @@ u32 shader_dot_bytes(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
     return instructions*16;
 }
 
-static u32 *load_i16(u32 *p, u32 dst, u32 unpack)
+static u32 *unpack_i16(u32 *p, u32 dst, u32 src, u32 swizzle, u32 unpack)
+{
+    shader_instruction(p, LSHIFT, U32, dst, 15);
+    shader_source(p, 0, TEMP, src, swizzle);
+    shader_source(p, 2, UNIFORM, unpack, XYZW);
+    return vector(p + 4, RSHIFT, S32, dst, dst, IMMEDIATE, 16, 0);
+}
+
+static u32 *load_i16(u32 *p, u32 dst, u32 cells)
 {
     shader_instruction(p, LOAD, S16, dst, 0);
-    p[0] |= 3u << 27;
+    p[0] |= (cells - 1u) << 27;
     shader_source(p, 0, UNIFORM, INPUT, XYZW);
     shader_source(p, 1, TEMP, 0, XYWW);
     immediate(p, 0);
-    /* Sign-extend four packed int16 values from two words into four signed lanes. */
-    shader_instruction(p + 4, LSHIFT, U32, dst, 15);
-    shader_source(p + 4, 0, TEMP, dst, 0x50); /* xxyy */
-    shader_source(p + 4, 2, UNIFORM, unpack, XYZW);
-    return vector(p + 8, RSHIFT, S32, dst, dst, IMMEDIATE, 16, 0);
+    return p + 4;
 }
 
+static u32 *advance_plane(u32 *p)
+{
+    shader_instruction(p, ADD, U32, 0, 8);
+    shader_source(p, 0, TEMP, 0, W);
+    shader_source(p, 2, UNIFORM, INPUT + 1, X);
+    return p + 4;
+}
+
+static u32 *add_plane(u32 *p, int wide, u32 unpack)
+{
+    u32 raw = wide ? 4 : 3;
+    p = load_i16(p, raw, wide ? 8 : 4);
+    p = unpack_i16(p, 3, raw, 0x50, unpack);
+    p = vector(p, ADD, S32, 2, 2, TEMP, 3, XYZW);
+    if (wide) {
+        p = unpack_i16(p, 4, raw, 0xfa, unpack);
+        p = vector(p, ADD, S32, 5, 5, TEMP, 4, XYZW);
+    }
+    return p;
+}
+
+/* Process eight horizontal pixels per thread when width > 4 (one 16-byte
+ * LOAD S16 per window, one shared channel TABLE_LOAD and Q31 shift setup),
+ * and unroll straight-line plane sums for up to four windows. */
 u32 shader_requant_u8(u32 points, u32 rows, u32 channels, u32 windows,
                       int zero, u32 *code, u32 *state, int right_only)
 {
-    enum { UNPACK = 8 };
+    enum { UNPACK = 8, UNROLL = 4 };
+    int wide = points > 4;
+    u32 cells = wide ? 8 : 4;
     memset(code, 0, REQUANT_PROGRAM_BYTES);
     u32 *p = skip_edge(code, 0, X, OUTPUT);
     if (windows == 1) {
         plane(p, INPUT, 0);
-        p = load_i16(p + 4, 2, UNPACK);
+        p += 4;
     } else {
-        /* Sum B consecutive channel-major int16 planes into t2 before adding K_const. */
         shader_instruction(p, MULLO, U32, 1, 1);
         shader_source(p, 0, TEMP, 0, Z);
         shader_source(p, 1, UNIFORM, STEP, W);
@@ -594,28 +632,45 @@ u32 shader_requant_u8(u32 points, u32 rows, u32 channels, u32 windows,
         shader_source(p + 4, 0, TEMP, 1, X);
         shader_source(p + 4, 1, UNIFORM, INPUT + 1, X);
         shader_source(p + 4, 2, UNIFORM, INPUT, X);
-        shader_instruction(p + 8, MOV, S32, 2, 15);
-        immediate(p + 8, 0);
-        shader_instruction(p + 12, MOV, U32, 1, 1);
-        immediate(p + 12, 0);
-        p += 16;
-        u32 loop = (p - code) / 4;
-        p = load_i16(p, 3, UNPACK);
-        p = vector(p, ADD, S32, 2, 2, TEMP, 3, XYZW);
-        shader_instruction(p, ADD, U32, 0, 8);
-        shader_source(p, 0, TEMP, 0, W);
-        shader_source(p, 2, UNIFORM, INPUT + 1, X);
-        shader_instruction(p + 4, ADD, U32, 1, 1);
-        shader_source(p + 4, 0, TEMP, 1, X);
-        immediate(p + 4, 1);
-        shader_instruction(p + 8, BRANCH, U32, UINT32_MAX, 0);
-        p[8] |= 2u << 6; /* LT */
-        shader_source(p + 8, 0, TEMP, 1, X);
-        shader_source(p + 8, 1, UNIFORM, STEP, W);
-        p[11] |= loop << 7;
-        p += 12;
+        p += 8;
     }
-    /* Load this channel's [multiplier, shift, K_const, 0] row into t1. */
+    if (windows <= UNROLL) {
+        /* Window 0 initializes t2 (and t5 when wide) directly without zeroing. */
+        u32 raw0 = wide ? 5 : 2;
+        p = load_i16(p, raw0, cells);
+        p = unpack_i16(p, 2, raw0, 0x50, UNPACK);
+        if (wide) p = unpack_i16(p, 5, raw0, 0xfa, UNPACK);
+        for (u32 w = 1; w < windows; ++w) {
+            p = advance_plane(p);
+            p = add_plane(p, wide, UNPACK);
+        }
+    } else {
+        /* General B > 4 loop: sum B consecutive channel-major int16 planes. */
+        shader_instruction(p, MOV, S32, 2, 15);
+        immediate(p, 0);
+        p += 4;
+        if (wide) {
+            shader_instruction(p, MOV, S32, 5, 15);
+            immediate(p, 0);
+            p += 4;
+        }
+        shader_instruction(p, MOV, U32, 1, 1);
+        immediate(p, 0);
+        p += 4;
+        u32 loop = (p - code) / 4;
+        p = add_plane(p, wide, UNPACK);
+        p = advance_plane(p);
+        shader_instruction(p, ADD, U32, 1, 1);
+        shader_source(p, 0, TEMP, 1, X);
+        immediate(p, 1);
+        shader_instruction(p + 4, BRANCH, U32, UINT32_MAX, 0);
+        p[4] |= 2u << 6; /* LT */
+        shader_source(p + 4, 0, TEMP, 1, X);
+        shader_source(p + 4, 1, UNIFORM, STEP, W);
+        p[7] |= loop << 7;
+        p += 8;
+    }
+    /* Load this channel's [multiplier, shift, K_const, 0] row once into t1. */
     shader_instruction(p, MOV, S32, 1, 1);
     immediate(p, 0);
     shader_instruction(p + 4, MOV, S32, 1, 2);
@@ -626,10 +681,32 @@ u32 shader_requant_u8(u32 points, u32 rows, u32 channels, u32 windows,
     shader_source(p + 8, 1, TEMP, 1, 0x54); /* xyyy */
     immediate(p + 8, 0);
     p = vector(p + 12, ADD, S32, 2, 2, TEMP, 1, Z);
+    if (wide) p = vector(p, ADD, S32, 5, 5, TEMP, 1, Z);
+    /* Prepare t1.yzw once, then apply scale_q31 and U8 pack to each vec4. */
     p = shader_scale_q31(p, 0, right_only);
+    p = shader_pack_i8(p, 2, 0);
+    if (wide) {
+        p = scale_q31_reg(p, 5, TEMP, 1, right_only);
+        p = shader_pack_i8(p, 5, 0);
+    }
     plane(p, OUTPUT, 0);
-    u32 instructions = (store_i8(p + 4) - code) / 4;
+    p = store_u8_reg(p + 4, 2);
+    u32 *tail = NULL;
+    if (wide) {
+        shader_instruction(p, ADD, S32, 0, 1);
+        shader_source(p, 0, TEMP, 0, X);
+        immediate(p, 4);
+        p += 4;
+        /* A partial group may have no second vector to store. */
+        if (points % 8 && points % 8 <= 4) {
+            tail = p;
+            p = skip_edge(p, 0, X, OUTPUT);
+        }
+        p = store_u8_reg(p, 5);
+    }
+    u32 instructions = (p - code) / 4;
     code[3] |= instructions << 7;
+    if (tail) tail[3] |= instructions << 7;
 
     p = shader_prologue(state);
     u32 depth = channels * windows;
@@ -643,9 +720,9 @@ u32 shader_requant_u8(u32 points, u32 rows, u32 channels, u32 windows,
     p = shader_uniform(p, LIMIT * 4, (u32[]){0, 255, zero, 0xc840});
     p = shader_uniform(p, STEP * 4, (u32[]){31, 1, 0, windows == 1 ? 0 : windows});
     p = shader_uniform(p, UNPACK * 4, (u32[]){16, 0, 16, 0});
-    u32 y = shader_group(rows), z = shader_group(channels);
-    shader_dispatch_group(shader_setup(p), instructions, 5, 4, y, z,
-                          (points + 15) / 16, rows / y, channels / z);
+    u32 y = shader_group(rows), z = shader_group(channels), step = 4 * cells;
+    shader_dispatch_group(shader_setup(p), instructions, wide ? 6 : 5, cells, y, z,
+                          (points + step - 1) / step, rows / y, channels / z);
     return instructions * 16;
 }
 
