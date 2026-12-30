@@ -1914,6 +1914,21 @@ def lower_math(model, scale_casts, byte):
                 result.append(n)
                 emit('Cast', n.output[0], to=dtype, dst=y)
                 continue
+        if op in numeric.DOUBLE_OPS:
+            data = n.input[1:] if op == 'Where' else n.input
+            expected = 3 if op == 'Where' else 1 if op in ('Abs', 'Neg', 'IsNaN', 'IsInf') else 2
+            if (len(n.input) == expected and len(n.output) == 1
+                    and all(x in values for x in (*n.input, n.output[0]))
+                    and values[data[0]].elem_type == T.DOUBLE):
+                out_type = T.DOUBLE if op in ('Abs', 'Neg', 'Where') else T.BOOL
+                if ((op == 'Where' and values[n.input[0]].elem_type != T.BOOL)
+                        or any(values[x].elem_type != T.DOUBLE for x in data)
+                        or values[n.output[0]].elem_type != out_type):
+                    raise ValueError(f'incompatible {op} operand or output types')
+                attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+                numeric.double(op, n.input, attrs, emit, lit)
+                result[-1].output[0] = n.output[0]
+                continue
         if op == 'IsInf' and len(n.attribute) == 2 and all(a.i == 0 for a in n.attribute):
             inf = emit('IsInf', n.input[0])
             emit('Xor', inf, inf, dst=n.output[0])

@@ -129,6 +129,11 @@ applied those criteria on the board. All 184 values passed in 429 µs
 with a maximum absolute error of 9.54 × 10⁻⁷. The compiled pack was
 unchanged and the two physical runs produced identical 760-byte results.
 
+Replaying the same binaries through the host instruction interpreter and
+NumPy views of the 38 transfer descriptors matched all 184 values within
+those tolerances. Of 90 shader stages, 89 matched graph emulation exactly.
+One intermediate FP32 value differed by one rounding step.
+
 For LiteRT `FLOOR_MOD` the SDK simulator returned +1.5 for +5.5 and −2.
 Floor division gives a quotient of −3 and a remainder of −0.5, as in
 the LiteRT interpreter and native implementation. The simulator's

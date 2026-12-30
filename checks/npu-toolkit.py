@@ -230,6 +230,8 @@ graph.write_bytes(run('compile', 'expression-i64', 2, 1, len(x), 'add', 0, 1,
 assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == np.maximum(x, x+y).tobytes()
 graph.write_bytes(run('compile', 'expression-i64', 2, 1, len(x), 'mul', 0, 1))
 assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == (x*y).tobytes()
+assert run('emulate-sh', 5000, graph, data=x.tobytes() + y.tobytes()) == (x*y).tobytes()
+run('emulate-sh', 1, graph, data=x.tobytes() + y.tobytes(), reject=True)
 for fmt, values in (('i64', x), ('u64', x.view('<u8'))):
     counts = np.array([0, 31, 32, 63, 64], dtype=values.dtype)
     graph.write_bytes(run('compile', 'expression-' + fmt, 2, 1, len(x), 'shr', 0, 1))
@@ -1844,6 +1846,19 @@ else:
         compile_sequence(fixed, None, work / 'npucc', d / 'empty-cache', fuse=True)
         live = np.array([[1, -2, 3]], '<f4')
         assert emulate(d / 'empty-cache', work / 'npucc', {'next': live}) == {'y': live.tobytes()}
+
+        # Preserve subnormal order, signed zeros and the selected NaN payload.
+        a = np.array([-0., -5e-324, np.inf, -np.inf, np.nan], '<f8')
+        b = np.array([0., 0., np.inf, 1., -np.nan], '<f8')
+        b.view('<u8')[-1] |= np.uint64(17)
+        ops = [node('Less', ['a', 'b'], ['lt']), node('Neg', ['a'], ['neg']),
+               node('Where', ['lt', 'neg', 'b'], ['y'])]
+        graph = helper.make_graph(ops, 'wide', [info(k, 11, a.shape) for k in ('a', 'b')],
+                                  [info('y', 11, a.shape)])
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 18)])
+        compile_sequence(model, None, work / 'npucc', d / 'wide-select', fuse=True)
+        assert emulate(d / 'wide-select', work / 'npucc', dict(a=a, b=b)) == {
+            'y': np.where(a < b, -a, b).tobytes()}
 
         # A second register batch must resume after the previous tie.
         # Keep indices public while the gather uses them to read both words.

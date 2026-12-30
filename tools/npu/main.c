@@ -1,5 +1,6 @@
 #include "encoding.h"
 #include "gather.h"
+#include "sh_eval.h"
 #include "legacy.h"
 #include "softmax.h"
 #include "nbg_assembly.h"
@@ -1110,7 +1111,70 @@ static int run_vision(const struct nbg_model *m, const uint8_t *input, uint8_t *
     return ok;
 }
 
-static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
+/* open_graph has checked the command packets, program length, patch
+ * destinations and tensor indices. Bind the actual shader images to host
+ * spans. No operator names or reconstructed shader instructions are used. */
+static int run_sh(const struct nbg_model *m, uint8_t *input, uint8_t *output, uint32_t steps)
+{
+    struct nbg_span shaders;
+    if (!steps || m->header.operation_count < 2 || m->header.output_count != 1 ||
+        m->header.pool_bytes || !nbg_model_section(m, NBG_SH, &shaders)) return 0;
+    struct sh_view ports[9];
+    for (unsigned i = 0; i <= m->header.input_count; ++i) {
+        struct nbg_tensor t;
+        int out = i == m->header.input_count;
+        if (!nbg_model_tensor(m, out ? NBG_OUTPUT : NBG_INPUT, out ? 0 : i, &t)) return 0;
+        ports[i] = (struct sh_view){0, 0, out ? output : input, t.logical_bytes, out};
+        if (!out) input += t.logical_bytes;
+    }
+    for (uint32_t i = 1; i < m->header.operation_count; ++i) {
+        struct nbg_operation op;
+        struct nbg_span code, state;
+        if (!nbg_model_operation(m, i, &op) || op.kind != 1 ||
+            (uint64_t)op.index * 8 + 8 > shaders.bytes) return 0;
+        uint32_t program;
+        memcpy(&program, shaders.data + 8*op.index, 4);
+        if (!nbg_model_table(m, NBG_PPU_INSTR_TABLE, program, &code) ||
+            !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &state) ||
+            (uintptr_t)state.data % 4 || (uintptr_t)code.data % 4) return 0;
+        const uint32_t *words = (const uint32_t *)state.data;
+        struct sh_view views[64]; /* 256 uniform words, four per slot. */
+        unsigned count = 0, writes = 0;
+        uint64_t base = 4096;
+        for (uint32_t j = 0; j < op.patch_count; ++j) {
+            struct nbg_patch p;
+            if (!nbg_model_patch(m, op.first_patch + j, &p)) return 0;
+            if (!p.source) continue; /* program */
+            /* The address must start a vec4 packet after the six-word prologue. */
+            if (p.transformed || p.destination < 28 || (p.destination - 28) % 24 ||
+                count == 64) return 0;
+            uint32_t reg = words[p.destination/4 - 1] - 0x0804d800;
+            if (reg >= 256 || reg % 4) return 0;
+            struct sh_view v;
+            if (p.source == 1 || p.source == 2) {
+                v = ports[p.source == 1 ? (unsigned)p.index : m->header.input_count];
+            } else if (p.source == 5) {
+                struct nbg_span coeff;
+                if (!nbg_model_table(m, NBG_COEFF_TABLE, p.index, &coeff)) return 0;
+                v = (struct sh_view){0, 0, (uint8_t *)coeff.data, coeff.bytes, 0};
+            } else return 0;
+            if (p.source_offset >= v.bytes) return 0;
+            v.data += p.source_offset;
+            v.bytes -= p.source_offset;
+            v.slot = reg / 4;
+            if (base + v.bytes > UINT32_MAX) return 0;
+            v.base = (uint32_t)base;
+            base += (v.bytes + UINT64_C(4095)) & ~UINT64_C(4095);
+            writes += v.writable;
+            views[count++] = v;
+        }
+        if (writes != 1 || !sh_run((const uint32_t *)code.data, code.bytes/16,
+                                    words, state.bytes/4, views, count, steps)) return 0;
+    }
+    return 1;
+}
+
+static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, uint32_t steps)
 {
     if (m->header.input_count > 8 || m->header.output_count > 4) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
@@ -1148,7 +1212,10 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
             }
         }
     }
-    if (output && (sdk || (image && m->sections[NBG_MEMORY_POOL].bytes)))
+    if (output && steps) {
+        memset(output, 0, out_bytes);
+        ok = run_sh(m, input, output, steps);
+    } else if (output && (sdk || (image && m->sections[NBG_MEMORY_POOL].bytes)))
         ok = run_vision(m, input, output, sdk);
     else if (output) {
         struct npu_buffer b = {scratch.decoded.canonical, sizeof scratch.decoded.canonical};
@@ -1166,9 +1233,12 @@ int main(int argc, char **argv)
 {
     struct nbg_model model;
     int extract = argc == 3 && !strcmp(argv[1], "extract-conv");
-    int emulate = argc >= 3 && !strcmp(argv[1], "emulate");
+    int shader = argc >= 4 && !strcmp(argv[1], "emulate-sh");
+    uint32_t steps = shader ? number(argv[2]) : 0;
+    if (shader && (!steps || steps == UINT32_MAX)) return 2;
+    int emulate = shader || (argc >= 3 && !strcmp(argv[1], "emulate"));
     int device_sin = emulate && !strcmp(argv[2], "--device-sin");
-    int file = 2 + device_sin;
+    int file = 2 + device_sin + shader;
     int range = emulate && argc == file + 3;
     int report = argc == 3 && !strcmp(argv[1], "inspect");
     int ok = 0;
@@ -1204,12 +1274,12 @@ int main(int argc, char **argv)
         if (data && !fseek(f, start, SEEK_SET) &&
             (range ? fread(data, 1, n, f) == n : exact(f, data, n))) {
             if (open_graph(data, n, &model, NULL, report, 0) ||
-                (!report && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
+                (!report && !shader && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
                  npu_extended_model(&model) && npu_published_model(&model))) {
                 if (extract) {
                     size_t bytes = npu_legacy_parameters(&scratch, &model);
                     ok = bytes && write_all(scratch.decoded.canonical, bytes);
-                } else ok = report || evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK);
+                } else ok = report || evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK, steps);
             }
         } else if (report) fprintf(stderr, "Cannot read a nonempty graph from %s.\n", path);
         free(data);
@@ -1301,7 +1371,8 @@ int main(int argc, char **argv)
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
               "npucc compile dual-i8 (W H IN OUT XS XZ YS YZ) x2 < weights-bias-scales-per-branch\n"
               "npucc extract-conv published.nb > banks\n"
-              "npucc inspect graph.nb|models.region\nnpucc emulate [--device-sin] FILE [OFFSET BYTES] < inputs > outputs\n", stderr);
+              "npucc inspect graph.nb|models.region\nnpucc emulate-sh STEPS FILE [OFFSET BYTES] < inputs > outputs\n"
+              "npucc emulate [--device-sin] FILE [OFFSET BYTES] < inputs > outputs\n", stderr);
         return 2;
     }
     if (!ok) fputs("Unsupported graph, invalid parameters or tensor I/O error.\n", stderr);

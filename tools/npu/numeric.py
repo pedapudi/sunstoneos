@@ -227,6 +227,72 @@ def cast(x, src, dst, attrs, emit, lit):
     return emit('Cast', x, to=dst)
 
 
+DOUBLE_OPS = frozenset({
+    'Abs', 'Neg', 'IsNaN', 'IsInf', 'Where',
+    'Equal', 'Less', 'LessOrEqual', 'Greater', 'GreaterOrEqual',
+})
+
+
+def double(op, args, attrs, emit, lit):
+    """Lower exact IEEE binary64 sign, classification, ordering and selection via UINT64."""
+    sign = 1 << 63
+    mag = sign - 1
+    inf = 0x7ff0000000000000
+
+    def u(v):
+        return lit(v, T.UINT64)
+
+    def bits(x):
+        return emit('BitCast', x, to=T.UINT64)
+
+    if op == 'IsInf':
+        if set(attrs) - {'detect_positive', 'detect_negative'}:
+            raise ValueError('unsupported IsInf attribute')
+        pos, neg = attrs.get('detect_positive', 1), attrs.get('detect_negative', 1)
+        if pos not in (0, 1) or neg not in (0, 1):
+            raise ValueError('expected binary IsInf flags')
+        b = bits(args[0])
+        if pos and neg:
+            return emit('Equal', emit('BitwiseAnd', b, u(mag)), u(inf))
+        if pos or neg:
+            return emit('Equal', b, u(inf if pos else sign | inf))
+        return emit('Less', b, u(0))
+    if attrs:
+        raise ValueError(f'unsupported {op} attribute')
+    if op == 'Abs':
+        return emit('BitCast', emit('BitwiseAnd', bits(args[0]), u(mag)), to=T.DOUBLE)
+    if op == 'Neg':
+        return emit('BitCast', emit('BitwiseXor', bits(args[0]), u(sign)), to=T.DOUBLE)
+    if op == 'IsNaN':
+        return emit('Greater', emit('BitwiseAnd', bits(args[0]), u(mag)), u(inf))
+    if op == 'Where':
+        cond, x, y = args
+        bx = bits(x)
+        by = bx if y == x else bits(y)
+        return emit('BitCast', emit('Where', cond, bx, by), to=T.DOUBLE)
+
+    x, y = args
+    bx = bits(x)
+    by = bx if y == x else bits(y)
+    mx = emit('BitwiseAnd', bx, u(mag))
+    if op == 'Equal' and y == x:
+        return emit('LessOrEqual', mx, u(inf))
+    my = mx if y == x else emit('BitwiseAnd', by, u(mag))
+    if op == 'Equal':
+        same = emit('Equal', bx, by)
+        both_zero = emit('Equal', emit('BitwiseOr', mx, my), u(0))
+        return emit('And', emit('LessOrEqual', mx, u(inf)), emit('Or', same, both_zero))
+
+    # Map non-NaN binary64 values monotonically into UINT64 with -0 and +0 both at 2^63.
+    def key(b, m):
+        return emit('Where', emit('Less', b, u(sign)), emit('BitwiseOr', b, u(sign)), emit('Sub', u(sign), m))
+
+    ordered = emit('LessOrEqual', emit('Max', mx, my), u(inf))
+    kx = key(bx, mx)
+    ky = kx if y == x else key(by, my)
+    return emit('And', ordered, emit(op, kx, ky))
+
+
 _IQ4_NL = (-127.0, -104.0, -83.0, -65.0, -49.0, -35.0, -22.0, -10.0,
            1.0, 13.0, 25.0, 38.0, 53.0, 69.0, 89.0, 113.0)
 _MXFP4 = (0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0,

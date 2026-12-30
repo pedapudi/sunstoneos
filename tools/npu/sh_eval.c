@@ -62,8 +62,8 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
 {
     const struct sh_view *v = k->image[slot];
     int store = op == STORE || op == WRITE, explicit_base = op == LOAD || op == STORE;
-    u32 cell = type == F32 ? 4 : type == S16 ? 2 : 1;
-    u32 format = cell == 4 ? 0x44404032 : cell == 2 ? 0x44404071 : 0x444041f0;
+    u32 cell = type == F32 || type == S32 ? 4 : type == S16 ? 2 : 1;
+    u32 format = type == S32 ? 0x321000b2 : cell == 4 ? 0x44404032 : cell == 2 ? 0x44404071 : 0x444041f0;
     if (!v || store != v->writable || cells * cell > sizeof(vec)) return 0;
     u32 x = coord[0], y = coord[1], width = desc[2] & 65535, height = desc[2] >> 16;
     if ((desc[3] & ~0x1000u) != format || (!(desc[3] & 0x1000) && height != 1)) return 0;
@@ -71,12 +71,17 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
      * a wider row, in which case the descriptor has width one. */
     u32 pitch = desc[1], base = explicit_base ? coord[2] : desc[0];
     if (!width || y >= height || pitch < width*cell || pitch % cell || base % cell ||
-        base < v->base || base - v->base >= v->bytes || coord[2] != coord[3]) return 0;
+        base < v->base || base - v->base >= v->bytes || (explicit_base && coord[2] != coord[3])) return 0;
     if (pitch != width*cell && !(explicit_base && cell == 4 && desc[2] == 0x10001)) return 0;
     if (!store) memset(data, 0, sizeof(vec));
     /* The byte kernels and implicit images rely on horizontal clipping.
      * Explicit word kernels branch around padded threads before access. */
-    if (x >= width) return (!explicit_base || cell == 1) && x / k->group_width == (width-1) / k->group_width;
+    if (x >= width) {
+        /* GatherElements reads two adjacent index words per INT64
+         * coordinate. Padded threads can read either word of that cell. */
+        u32 group = k->group_width * (type == S32 ? 2 : 1);
+        return (!explicit_base || cell == 1) && x / group == (width-1) / group;
+    }
     if (cells > width - x) cells = width - x;
     uint64_t offset = (base - v->base) + (uint64_t)y * pitch + x * cell;
     u32 bytes = cells * cell;
@@ -126,6 +131,7 @@ static int predicate(u32 cond, u32 type, u32 x, u32 y)
     case 5: return a == b;
     case 6: return a != b;
     case 11: return a != 0;
+    case 15: return a < 0;
     default: return 0;
     }
 }
@@ -383,7 +389,8 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             (a & (op == DOT ? 0x00400000u : 0x0040e000u)) || (op != BRANCH && (d & 0x81002000))) return 0;
         int compare = op == BRANCH || op == CMP || op == SELECT || op == SET;
         if ((compare && !cond) || (cond && !compare && op != MOV) ||
-            (cond > 6 && !(op == SELECT && cond == 11))) return 0;
+            (cond > 6 && !(op == SELECT && cond == 11) &&
+             !(op == MOV && type == S32 && cond == 15))) return 0;
         /* Snapshot all operands before any masked writeback. The branch
          * target and the DP16 control map occupy the third source. */
         vec x = {0}, y = {0}, z = {0};
@@ -433,7 +440,11 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
         if (op == LOAD || op == TABLE || op == STORE || op == WRITE) {
             /* Scalar word transfers carry mask xyzw. Narrow transfers
              * encode the element count minus one above the mask. */
-            if (type == F32) {
+            if (type == S32) {
+                /* Direct gather indices use the X lane of a signed word image. */
+                if (op != TABLE || mode != 1024 || mask != 1 || a >> 27 || (a & 2048) ||
+                    first + 1 >= UNIFORMS || k->uniform[first+1][2] != 0x10d910b0) return 0;
+            } else if (type == F32) {
                 if (mode != 1024 || mask != 15 || a >> 27 || (a & 2048)) return 0;
             } else if ((type != U8 && type != S8 && type != S16) || mode != 4 ||
                        mask || (a >> 11 & 1) == write) return 0;
