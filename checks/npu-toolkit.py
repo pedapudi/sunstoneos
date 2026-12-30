@@ -1617,6 +1617,29 @@ else:
         assert emulate(path, work / 'npucc', dict(x=x)) == dict(
             values=np.take_along_axis(x, idx, 0).tobytes(), indices=idx.astype('<i8').tobytes())
 
+        # The counts stay fixed while both positions and sampled values change.
+        nodes = [node('Range', ['start', 'limit', 'step'], ['items']),
+                 node('NonZero', ['mask'], ['coords']),
+                 node('Reshape', ['mask', 'length'], ['flat']),
+                 node('Compress', ['items', 'flat'], ['kept'])]
+        inputs = [info(k, 6, []) for k in ('start', 'limit', 'step')] + [info('mask', 9, [3, 4])]
+        outputs = [info('coords', 7, [2, 3]), info('kept', 6, [3])]
+        params = [numpy_helper.from_array(np.array([12], '<i8'), 'length')]
+        g = helper.make_graph(nodes, 'selection', inputs, outputs, params, value_info=[info('items', 6, [12])])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'selection'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        for step, pos in ((2, [0, 2, 11]), (-3, [3, 4, 7])):
+            mask = np.isin(np.arange(12).reshape(3, 4), pos)
+            feeds = dict(start=np.int32(5), step=np.int32(step), mask=mask)
+            got = emulate(path, work / 'npucc', feeds)
+            items = np.arange(5, 5 + 12 * step, step, dtype='<i4')
+            assert got == dict(coords=np.array(np.nonzero(mask), '<i8').tobytes(), kept=items[pos].tobytes())
+
+        model.graph.output[0].type.tensor_type.shape.dim[1].dim_param = 'count'
+        with np.testing.assert_raises_regex(ValueError, 'nonempty device tensors'):
+            compile_sequence(model, None, work / 'npucc', d / 'unknown-count', fuse=True)
+
         # Crop the trailing dimension for per-cell indexing. Check that
         # each batch reads its own tuples and rejects a bad high word.
         inputs = [info('x', 1, [2, 3, 4]), info('i', 6, [2, 4, 3]), info('j', 7, [2, 2, 2])]

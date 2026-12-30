@@ -39,7 +39,11 @@ opset. The [typed lowering](tensor_ops.py) handles scalar results, packed
 views, permutations, joins, positive-stride slices, Split, runtime Gather, GatherElements and GatherND,
 casts, reductions, floating-point and integer expressions and [matrix products and
 image windows](../../docs/npu-compiler.md#matrix-products-and-windows). A split or normalization
-can expose several results. Fusion keeps public and shared values alive.
+can expose several results. TopK preserves index order on ties. Scatter
+reductions retain all updates to a repeated index. The [spectral
+lowering](spectral.py) factors DFT and STFT into matrix products and
+chooses a chirp convolution when it needs fewer multiply-adds. Fusion
+keeps public and shared values alive.
 The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for
 the difference between host and device checks.
@@ -63,6 +67,12 @@ while keeping dimensions determines axis 1. If axes are ambiguous,
 bind them explicitly. A fixed branch, a loop with a known trip count
 and invariant continuation, or a fixed-length scan can be expanded
 before scheduling. Runtime-dependent termination needs another path.
+
+For `Compress`, `NonZero` and `Range`, declare the exact positive result
+length in the output or intermediate tensor type. A constant mask can
+also supply the count. Each submission must yield that many elements.
+The pack has no runtime length check or padding convention. Positions
+and values can change. For `Range`, the length replaces the limit input.
 
 Device tensors have one to six positive extents. The plan records
 scalars separately from one-element vectors. A model that needs an

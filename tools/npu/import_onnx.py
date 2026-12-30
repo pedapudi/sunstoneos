@@ -951,7 +951,7 @@ def _shape_parameters(graph):
     fixed, controls = {}, {}
     for n in graph.node:
         op = n.op_type
-        pos = 1
+        pos = 0 if op == 'ConstantOfShape' else 1
         if op == 'Resize':
             pos = 3 if len(n.input) > 3 and n.input[3] else 2
         if len(n.input) <= pos or (name := n.input[pos]) not in inputs:
@@ -992,7 +992,7 @@ def _shape_parameters(graph):
             continue
         if inputs[name] != TensorProto.INT64 or len(dims) != 1:
             continue
-        if op in ('Reshape', 'Expand'):
+        if op in ('Reshape', 'Expand', 'ConstantOfShape'):
             data = dst
         elif op == 'Tile':
             if len(src) != len(dst) or any(b % a for a, b in zip(src, dst)):
@@ -1100,9 +1100,8 @@ def expand_standard(model, scale_casts):
         if controls:
             _lower_controls(model.graph, controls)
     lower = _PROMOTE | _QUANT | {'Slice'}
-    preserve = lower | {'Range'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain
-                 and s.name not in preserve and (s.has_function or s.has_context_dependent_function)}
+                 and s.name not in lower and (s.has_function or s.has_context_dependent_function)}
     control = {'If', 'Loop', 'Scan'}
     byte = None
     while True:

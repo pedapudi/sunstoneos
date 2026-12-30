@@ -744,7 +744,7 @@ def regions(stages, values, constants, formats, conversions, uses, version, fuse
 _WINDOWS = {'Conv', 'ConvTranspose', 'AveragePool', 'MaxPool', 'Pad', 'CenterCropPad', 'Col2Im', 'LRN'}
 _NORMALIZE = {'BatchNormalization', 'InstanceNormalization', 'MeanVarianceNormalization',
               'LayerNormalization', 'RMSNormalization', 'GroupNormalization', 'LpNormalization'}
-_INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile'}
+_INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile', 'Range', 'Compress', 'NonZero', 'EyeLike'}
 _TAPERS = {'HannWindow', 'HammingWindow', 'BlackmanWindow'}
 _COMPOSITES = _INDEXING | _TAPERS | _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
                           'Resize', 'GridSample', 'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
@@ -1180,6 +1180,91 @@ def lower_math(model, scale_casts, byte):
 
         dims = shape(x)
         arg = n.input[1] if len(n.input) > 1 else ''
+        if op == 'Range':
+            # Limit determines only the length. Start and delta still
+            # determine every sample of the declared output.
+            target = shape(y)
+            if len(target) != 1 or any(shape(v) for v in n.input):
+                raise ValueError('Range requires scalars and a fixed output length')
+            step = n.input[2]
+            if step in constants and not coefficient(step).item():
+                raise ValueError('zero Range delta')
+            axis = emit('Squeeze', vector([0], T.INT32))
+            dtype = values[x].elem_type
+            if dtype == T.FLOAT and a.get('stash_type', T.FLOAT) == T.FLOAT:
+                # Avoid accumulation error in a floating progression.
+                ones = emit('Expand', vector([1], T.INT32), vector(target))
+                j = emit('CumSum', ones, axis, exclusive=1)
+                offsets = emit('Mul', emit('Cast', j, to=T.FLOAT), step)
+            elif dtype in (T.INT16, T.INT32, T.INT64):
+                if dtype == T.INT16:
+                    x, step = emit('Cast', x, to=T.INT32), emit('Cast', step, to=T.INT32)
+                offsets = emit('CumSum', emit('Expand', step, vector(target)), axis, exclusive=1)
+            else:
+                raise ValueError('unsupported Range arithmetic')
+            if dtype == T.INT16:
+                emit('Cast', emit('Add', x, offsets), to=T.INT16, dst=y)
+            else:
+                emit('Add', x, offsets, dst=y)
+            return
+        if op in ('Compress', 'NonZero'):
+            # The declared length is the exact true count. TopK breaks
+            # ties by input position, preserving the original order.
+            if op == 'Compress':
+                if 'axis' not in a:
+                    dims = [math.prod(dims)]
+                    x = emit('Reshape', x, vector(dims))
+                axis = a.get('axis', 0)
+                if not -len(dims) <= axis < len(dims) or len(shape(arg)) != 1:
+                    raise ValueError('invalid Compress axis or condition rank')
+                axis %= len(dims)
+                mask, length = arg, shape(arg)[0]
+                if mask in constants:
+                    import numpy as np
+                    selected = np.flatnonzero(coefficient(mask))
+                    if not selected.size or selected[-1] >= dims[axis]:
+                        raise ValueError('expected a nonempty Compress selection within the axis')
+                    index = fresh()
+                    g.initializer.append(numpy_helper.from_array(selected.astype('int64', copy=False), index))
+                    emit('Gather', x, index, axis=axis, dst=y)
+                    return
+                dst = shape(y)
+                if len(dst) != len(dims) or dst[:axis] + dst[axis+1:] != dims[:axis] + dims[axis+1:]:
+                    raise ValueError('Compress changed a non-selected dimension')
+                count = dst[axis]
+                length = min(length, dims[axis])
+            else:
+                if x in constants:
+                    import numpy as np
+                    coords = np.asarray(np.nonzero(coefficient(x)), dtype=np.int64)
+                    if not coords.size:
+                        raise ValueError('expected nonempty NonZero coordinates')
+                    g.initializer.append(numpy_helper.from_array(coords, y))
+                    return
+                dst = shape(y)
+                if len(dst) != 2 or dst[0] != len(dims):
+                    raise ValueError('NonZero needs one row per input dimension')
+                count, length = dst[1], math.prod(dims)
+                mask = x if values[x].elem_type == T.BOOL else emit('Cast', x, to=T.BOOL)
+            if count > length:
+                raise ValueError(f'{op} result exceeds the number of positions')
+            scores = emit('Cast', mask, to=T.FLOAT)
+            if op == 'NonZero' and len(dims) != 1:
+                scores = emit('Reshape', scores, vector([length]))
+            index = fresh()
+            args = [scores, vector([count])] if version >= 10 else [scores]
+            result.append(helper.make_node('TopK', args, [fresh(), index], **({'k': count} if version < 10 else {})))
+            if op == 'Compress':
+                emit('Gather', x, index, axis=axis, dst=y)
+                return
+            # Unravel just the selected flat positions, from the last axis.
+            rows = []
+            for size in reversed(dims[1:]):
+                rows.append(emit('Mod', index, vector([size])))
+                index = emit('Div', index, vector([size]))
+            flat = emit('Concat', index, *reversed(rows), axis=0) if rows else index
+            emit('Reshape', flat, vector(dst), dst=y)
+            return
         if op in ('Tile', 'OneHot'):
             if arg not in constants:
                 raise ValueError(f'{op} requires a fixed shape parameter')
@@ -1232,6 +1317,13 @@ def lower_math(model, scale_casts, byte):
             return
         if len(dims) < 2:
             raise ValueError(f'{op} requires rank two or higher')
+        if op == 'EyeLike':
+            if len(dims) != 2:
+                raise ValueError('EyeLike requires a matrix')
+            diagonal = emit('Sub', coordinates(dims, 1), coordinates(dims, 0))
+            mask = emit('Equal', diagonal, vector([a.get('k', 0)]))
+            emit('Cast', mask, to=values[y].elem_type, dst=y)
+            return
         if op == 'Trilu':
             upper = a.get('upper', 1)
             if upper not in (0, 1) or (arg and shape(arg)):

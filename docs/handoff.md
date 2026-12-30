@@ -18,8 +18,8 @@ silicon in low bits on inverse trigonometric functions and Erf.
 On [Inception](npu-conformance.md#inception), shared SRAM rings and
 streaming filters beat the reference by 1.8% with identical score codes.
 The [signed classifier](npu-conformance.md#signed-image-classifier)
-still takes 7.8% longer. Keep the observed rounding differences separate
-from scheduling changes.
+now runs in one job at 130.45 µs per frame versus 162.12 µs on 3-1.
+Both binaries preserve their own scores. They still round differently.
 Earlier linked FP32 products,
 attention, convolution and pooling agreed with ONNX and LiteRT within
 9.54 × 10⁻⁷. Attention

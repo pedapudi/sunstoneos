@@ -24,6 +24,14 @@ direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
 
+[Run 1798602017080604610-9db510a6](evidence/npu.jsonl) returned 14
+outputs from 27 linked graphs on 3-1. All 524,968 integer bytes matched,
+including a 65,537-element two-word expression, unsigned division, TopK
+with ties and two scatter reductions. The largest relative error for
+the trigonometric and hyperbolic results was 1.75 × 10⁻⁷. Two STFT
+windows had at most 1.20 × 10⁻⁷ absolute error. Ten result bytes
+differed from emulation.
+
 In [run 1798600317184854806-c19d4242](evidence/npu.jsonl), the final
 18 bytes of a 65,537-row FP16 GatherND differed on 3-1. The first
 difference was the untouched fill byte. Emulation had passed. Splitting
@@ -120,11 +128,16 @@ negative indices and the extension that zeros invalid rows
 
 The A733 flushes subnormal arithmetic operands to signed zero. Exp and Log
 use base conversion and can differ in low bits. The emulator accepts
-negative infinity in FP32 expressions, min, max and Softmax. It rejects
-NaN, positive infinity and invalid arithmetic domains in those paths.
-Cast has a separate bit-level path.
+negative infinity in FP32 expressions, min, max and Softmax. Classification,
+selection and bit casts handle nonfinite values separately. General
+arithmetic still rejects NaN, positive infinity and invalid domains.
 
 ## Replay without Docker
+
+The source decoder also replayed 64 saved SDK inputs through four
+planar byte graphs. All 1,704 output bytes matched. The two earlier
+MobileNet graphs each retained all 1,001 scores. These host comparisons
+exercise the decoder independently of native code generation.
 
 With the [board fixtures](../tools/npu-conformance-references.json) installed,
 build the source compiler and run the offline comparison.
@@ -745,6 +758,18 @@ observed native bytes. On 3-1 each compiler matched its own predictions
 over the 48-frame comparison. The native and SDK means were 175.12 and
 162.40 µs per frame, including 159.89 and 147.69 µs of device time.
 The two compilers still differ on the inputs above.
+
+Reducing four filter passes left traffic and latency effectively
+unchanged at 175.22 µs, so we removed that change
+(`1798602298656225980-23a5b30d`). Keeping five live residuals in SRAM
+cut the schedule to 11 jobs and 147.98 µs (`1798602770068077216-1210290e`).
+For the remaining branches the compiler can pad channels with exact
+identity filters in SRAM. [Run 1798602964431122256-fd0e7756](evidence/npu.jsonl)
+then took one job and 130.45 µs per frame versus 162.12 µs for the SDK,
+19.5% less wall time. The respective device times were 115.74 and
+147.27 µs. Read counts were 24,056 and 22,348. Both write counts were
+four. The same three inputs and 48 interleaved frames reproduced each
+compiler's own predictions. This establishes a scheduling gain only.
 
 The first filter differed at column 20 on the random input. The
 accumulator was 3,180. A single scale and rounding step took 6.499562
