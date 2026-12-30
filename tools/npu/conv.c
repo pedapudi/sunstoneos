@@ -349,15 +349,23 @@ static unsigned input_cache(const struct npu_conv *c, struct tile *tile, unsigne
     return (2 * ((area + 15) & ~15u) * c->inputs + 255) & ~255u;
 }
 
-/* Size independent output banks after reserving their input. Budget
- * one header, three read-ahead lines, bias alignment and per core two
- * count bytes, one odd lane (13 bits each), 12 drain bits and alignment. */
+/* The plain stream assigns the shortest prefixes to the most common
+ * lengths. Its average cost cannot exceed the cost of assigning them
+ * to the longest payloads instead. Pairing payloads 7,6,5,4,3,2,1,1
+ * with prefix costs 2,2,3,3,3,4,5,5 bounds every pair by nine bits.
+ * The run encoding is chosen only if it fits in the same space. */
+static unsigned filter_bytes(const struct npu_conv *c)
+{
+    return (c->channel_scale ? 8 : 4) + (9 * padded(taps(c)) + 7) / 8;
+}
+
+/* Include the header, three read-ahead lines, bias and cache alignment.
+ * Each core adds two count bytes, one odd lane, drain bits and alignment. */
 unsigned npu_conv_block(const struct npu_conv *c)
 {
     if (!valid_shape(c) || c->groups > 1) return 0;
-    unsigned fixed = 4*BLOCK + (BLOCK - 1) + CORES*((3*13 + 12 + 7)/8 + BLOCK - 1);
-    /* INT8 stores a multiplier alongside every bias. */
-    unsigned each = (c->channel_scale ? 8 : 4) + (13*padded(taps(c)) + 7)/8;
+    unsigned fixed = 4*BLOCK + (BLOCK - 1) + 255 + CORES*((3*13 + 12 + 7)/8 + BLOCK - 1);
+    unsigned each = filter_bytes(c);
     unsigned minimum = (fixed + each + 255) & ~255u;
     if (minimum < MIN_CACHE) minimum = MIN_CACHE;
     if (minimum >= CACHE - BASE) return 0;
@@ -378,7 +386,8 @@ unsigned npu_conv_block(const struct npu_conv *c)
 unsigned npu_conv_resident_block(const struct npu_conv *c)
 {
     if (!valid_shape(c) || !c->accumulator || c->groups > 1) return 0;
-    unsigned k = kernel(c), plane = 2 * npu_conv_width(c) * npu_conv_height(c);
+    unsigned k = kernel(c), u = npu_conv_width(c), v = npu_conv_height(c);
+    unsigned plane = 2 * u * v;
     if (plane > CACHE - BASE) return 0;
     struct tile tile = tiling(c);
     unsigned image = input_cache(c, &tile, k, CACHE - BASE);
@@ -389,7 +398,12 @@ unsigned npu_conv_resident_block(const struct npu_conv *c)
     unsigned refill = 2 * ((area + 15) & ~15u) * c->inputs;
     if (refill < image) image = (refill + 255) & ~255u;
     if (image + MIN_CACHE >= CACHE - BASE) return 0;
-    unsigned each = plane + 4 + (13*padded(taps(c)) + 7)/8;
+    /* When tiling() fits the whole pointwise plane in four accumulator
+     * lines for every bank, layout() needs only the staging window. */
+    unsigned rows = u <= 16 ? 4 : u <= 32 ? 2 : 1;
+    int streamed = k == 1 && spacing(c) == 1 && u <= 64 && (v + rows - 1) / rows <= 4 &&
+                   c->width * c->height * c->inputs <= CACHE - BASE - MIN_CACHE;
+    unsigned each = plane + (streamed ? 0 : filter_bytes(c));
     unsigned block = (CACHE - BASE - image - MIN_CACHE) / each;
     if (block > NPU_CONV_WEIGHTS / taps(c)) block = NPU_CONV_WEIGHTS / taps(c);
     return block > NPU_CONV_OUTPUTS ? NPU_CONV_OUTPUTS : block;

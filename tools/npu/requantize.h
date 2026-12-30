@@ -56,7 +56,7 @@ uint32_t shader_dw5(struct npu_dw_i8, int output_zero, uint32_t *code, uint32_t 
 uint32_t shader_dot_bytes(uint32_t points, uint32_t rows, uint32_t k, uint32_t outputs, uint32_t groups,
                           int sign, int out_sign, int wz, int zero, uint32_t *code, uint32_t *state, int right_only);
 enum {
-    REQUANT_PROGRAM_BYTES = 96 * 16,
+    REQUANT_PROGRAM_BYTES = 144 * 16,
     REQUANT_DISPATCH = 6 + 13 * 6 + 8,
     REQUANT_STATE_BYTES = (REQUANT_DISPATCH + 74) * 4,
     REQUANT_PATCH_PROGRAM = (REQUANT_DISPATCH + 5) * 4
