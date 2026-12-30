@@ -18,12 +18,43 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 The compiler and emulator need no container. The optional [ONNX importer](import_onnx.py)
 uses Python, NumPy and ONNX (tested with ONNX 1.24.0). For example, run
 `python3 tools/npu/import_onnx.py fragment.onnx --formats f16,f16,q12 > sum.nb`.
-Use static float32 tensors in the default domain. The importer checks
+Use a static graph in the default domain. The importer checks
 the model against the installed ONNX schemas before inlining tensor
 constants and resolving Identity aliases. It rejects unsupported operators,
 formats and shapes. See `--help` for format tuples.
 
 ### Connected graphs
+
+Compile on the host. An application supplies the named input buffers on
+the board and submits the resulting pack to the NPU.
+
+```sh
+python3 tools/npu/import_onnx.py model.onnx --sequence model --fuse
+python3 tools/npu/import_tflite.py model.tflite --sequence lite
+```
+
+Without precision flags the importer keeps the declared storage. It can
+inline local ONNX functions and use standard definitions at the model's
+opset. The [typed lowering](tensor_ops.py) handles scalar results, packed
+views, permutations, joins, positive-stride slices, Split, runtime Gather,
+casts, reductions and floating-point expressions. A split or normalization
+can expose several results. Fusion keeps public and shared values alive.
+The same lowering consumes unquantized LiteRT graphs in their original axis
+order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for
+the difference between host and device checks.
+
+Use `--bind parameters.npz` on an ONNX import to supply fixed values
+such as reduction axes or split lengths. The archive keys must be input
+names and each array must match its declared type and dimensions. For
+example, `numpy.savez("parameters.npz", axes=numpy.array([-1], dtype="int64"))`
+sets an input named `axes`. Only buffers listed in `plan.json` need data
+at inference. Shape metadata needs no buffer. Changing a bound value
+requires recompilation. Leave changing data such as row indices unbound.
+
+Device tensors have one to six positive extents. The plan records
+scalars separately from one-element vectors. A model that needs an
+unimplemented operation, runtime allocation or a custom function with no
+definition fails compilation. There is no automatic CPU fallback.
 
 For two runtime matrix products with an intervening ReLU, run
 
@@ -225,6 +256,11 @@ are dictionaries of raw tensor bytes by name.
 | `swish DIMS... [qI qO]` | QI (default Q13) | QO (default Q13) |
 | `deep R C` | Q13, Q12, Q13 | Q10 ReLU of w × (x × z + w) |
 | `expression INPUTS RANK DIMS... OP A [B] ...` | Equal-shaped finite binary16 tensors, operands numbered from zero | Last operation's binary16 result |
+| `expression-f32 INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Binary32 operands, then optional constant buffers on compiler stdin | Binary32, or BOOL with `expression-f32-bool` |
+| `cast FROM TO DIMS...` | `f16`, `f32`, `i32` or `bool` | Same shape in another of these types |
+| `reduce-f32 OP DIMS... to OUT_DIMS...` | Contiguous rows, `sum`, `mean`, `max` or `min` | One binary32 value per row. Use `reduce` for binary16 |
+| `expand TYPE RANK DIMS... OUT_DIMS...` | Packed tensor | Broadcast to the target shape |
+| `slice TYPE AXIS START COUNT STEP DIMS...` | Packed tensor with a positive step | Selected elements of one axis |
 | `softmax DIMS... [cols=N\|row]` | Binary16 rows | Binary16 probabilities |
 | `softmax-u8 DIMS... XS XZ [cols=N\|row] [u8]` | Affine UINT8 rows | Binary16 or UINT8 probabilities (scale 1/256, zero point 0) |
 | `softmax-i8 DIMS... XS XZ [cols=N\|row] [i8]` | Affine INT8 rows | Binary16 or INT8 probabilities (scale 1/256, zero point −128) |
@@ -233,7 +269,8 @@ are dictionaries of raw tensor bytes by name.
 | `matmul [B ...] R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
 | `floor DIMS...`, `exp DIMS...`, `sin DIMS...` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
-| `gather-axis AXIS RANK DIMS... [INDEX_DIMS...]` | Binary16, constant INT32 indices on stdin | Replace the selected axis with the index shape |
+| `gather-axis [TYPE] AXIS RANK DIMS... [INDEX_DIMS...]` | `f16` by default, `f32` or `i32`, constant INT32 indices on stdin | Replace the selected axis with the index shape |
+| `gather-i32 TYPE AXIS RANK DIMS... [INDEX_DIMS...]` | Same data types with runtime INT32 indices, or `gather-i64` for INT64 | Same shape rule as `gather-axis` |
 | `resize W H C [OUT_W OUT_H]` | Binary16 NCHW image | Nearest neighbors, default 2× |
 | `pad W H C [F [TOP LEFT BOTTOM RIGHT [CODE]]]` | Signed QF NCHW image (default Q13) | Crop or fill a constant border |
 | `maxpool W H C K S` | Finite binary16, NCHW batch one | Binary16 maxima in K × K windows |
@@ -276,7 +313,7 @@ of rank one to six. Each transpose exchanges two adjacent groups of axes.
 Leading axes count independent matrices and trailing axes form one cell.
 For example, swapping the two middle axes of [2,3,5,7] uses two matrices
 of 3×5 cells, each seven bytes wide. More complex permutations need at most
-rank minus one linked transposes. Each row pitch must fit 28 bits.
+rank minus one linked transposes. A forward row pitch must fit signed 28 bits.
 
 For binary16 sums and differences, use `f16,f16,f16` in ONNX. The stream
 processor rounds ties to even and flushes subnormals to signed zero.
@@ -336,7 +373,10 @@ of the two Sin factors. That choice has no effect on the new shaders.
 Gather uses a separate row for each index and batch. The flattened width,
 the input row count times the batch count and the output row count times
 the batch count must each fit 16 bits. The CLI accepts zero-based axes and
-scalar or shaped indices. Resize maps each output coordinate x
+scalar or shaped indices. Negative indices count from the end. Invalid
+constant indices fail compilation. For a bad runtime index the shader
+selects a safe address before loading and clears that result row. Valid
+ONNX inputs must stay in range. Resize maps each output coordinate x
 to floor(x × input extent / output extent). Width and height use 16 bits.
 Each image must fit a 32-bit byte count. ONNX Resize accepts one NCHW
 image with `--formats f16,f16`, asymmetric coordinates and floor rounding.
@@ -412,8 +452,8 @@ All dimensions outside the selected axis must match. Use the same
 `f16` or `qN` format for every floating-point port. Byte tensors must
 agree on signedness, scale and zero point. The compiler
 copies each contiguous run directly to its output offset and advances by
-the full output stride between runs. A row pitch has 28 bits. The
-single-row copy can use all 32 bits of the plane stride. The compiler
+the full output stride between runs. An active row pitch has 28 signed
+bits and an active plane stride has 28 unsigned bits. The compiler
 splits long runs and groups of more than 8,191 planes into multiple
 launches. The ONNX sequence planner splits wide joins into ordered
 groups. The short CLI form joins two NCHW images along

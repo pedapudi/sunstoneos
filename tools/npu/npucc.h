@@ -38,6 +38,10 @@ size_t npu_activation(struct npu_buffer, enum npu_op, unsigned rank, const uint3
 /* Convert between binary16 (-1) and signed 16-bit fixed point.
  * Fixed inputs use Q0..Q126, fixed outputs Q0..Q112. */
 size_t npu_convert(struct npu_buffer, unsigned rank, const uint32_t *sizes, int input, int output);
+/* Unquantized, distinct EX_F16, EX_F32, EX_I32 and EX_BOOL ports.
+ * Float results round to nearest even, with signed canonical quiet NaNs.
+ * INT32 truncates and saturates, NaN maps to zero. BOOL tests nonzero. */
+size_t npu_cast(struct npu_buffer, unsigned rank, const uint32_t *sizes, unsigned input, unsigned output);
 /* Add, Sub and Mul broadcast singleton and missing axes. Only Mul uses
  * the two input positions. Supply each operand once in its original shape. */
 size_t npu_binary(struct npu_buffer, enum npu_op, unsigned na, const uint32_t *a,
@@ -75,6 +79,10 @@ size_t npu_softmax_u8_codes(struct npu_buffer, unsigned rank, const uint32_t *si
                             float scale, unsigned zero);
 size_t npu_layernorm(struct npu_buffer, unsigned rank, const uint32_t *sizes, const float *beta, const float *gamma,
                      unsigned input_fl, unsigned output_fl);
+/* Broadcast singleton and missing axes to a resolved output shape.
+ * Both ports use the same unquantized NBG format, innermost axis first. */
+size_t npu_expand(struct npu_buffer, unsigned rank, const uint32_t *shape,
+                  unsigned out_rank, const uint32_t *result, unsigned format);
 /* Fraction -1 selects binary16 input and output. Otherwise Q0..Q15 to Q15. */
 size_t npu_reciprocal(struct npu_buffer, unsigned rank, const uint32_t *sizes, int fraction);
 size_t npu_unary(struct npu_buffer, enum shader_op, unsigned rank, const uint32_t *sizes);
@@ -83,7 +91,7 @@ size_t npu_gather(struct npu_buffer, uint32_t rows, uint32_t cols, uint32_t coun
 /* Axis and extents are innermost first. Scalar indices have rank zero. */
 size_t npu_gather_axis(struct npu_buffer, unsigned rank, const uint32_t *sizes, unsigned axis,
                        unsigned index_rank, const uint32_t *shape, uint32_t count, const void *indices);
-/* Packed binary16 shapes, rank extents per input. Axis and extents
+/* Packed tensors, rank extents per input. Axis and extents
  * are innermost first. The emulator has eight input slots. */
 enum { NPU_CONCAT_INPUTS = 8 };
 struct npu_affine { float scale; int zero; };
@@ -97,8 +105,16 @@ size_t npu_softmax_bytes(struct npu_buffer, unsigned rank, const uint32_t *sizes
  * Shapes and axis count from the fastest dimension. */
 size_t npu_concat_affine(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
                          const uint32_t *shapes, const struct npu_affine *q, int sign);
-/* Interpret the same bytes as [planes, rows, cols, cell] with rows
- * inferred from the tensor size. Exchange rows and columns. */
+/* Select count blocks starting at first, with a positive step. Axis
+ * and extents count from the fastest dimension. Format as for transpose. */
+size_t npu_slice_axis(struct npu_buffer, unsigned rank, const uint32_t *shape, unsigned axis,
+                      uint32_t first, uint32_t count, uint32_t step, unsigned format, const struct npu_affine *q);
+/* Exchange rows and columns of [planes, rows, cols, cell]. Cell counts
+ * elements of the NBG wire format. Infer rows from the tensor shape.
+ * Only the byte formats accept an optional affine. */
+size_t npu_transpose(struct npu_buffer, unsigned rank, const uint32_t *shape,
+                     uint32_t planes, uint32_t cols, uint32_t cell,
+                     unsigned out_rank, const uint32_t *result, unsigned format, const struct npu_affine *q);
 size_t npu_transpose_blocks(struct npu_buffer, unsigned rank, const uint32_t *shape,
                             uint32_t planes, uint32_t cols, uint32_t cell,
                             unsigned out_rank, const uint32_t *result, struct npu_affine q, int sign);
@@ -110,6 +126,9 @@ size_t npu_lookup_bytes(struct npu_buffer, unsigned rank, const uint32_t *shape,
 /* The probability output has scale 1/256 and the lowest code as zero. */
 size_t npu_sigmoid_bytes(struct npu_buffer, unsigned rank, const uint32_t *shape,
                          struct npu_affine q, int sign);
+/* Unquantized, byte-addressable NBG wire format. The axis shorthand uses binary16. */
+size_t npu_concat_typed(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
+                        const uint32_t *shapes, unsigned format);
 size_t npu_concat_axis(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
                        const uint32_t *shapes);
 /* The copy preserves codes. All ports share one signed INT16 position

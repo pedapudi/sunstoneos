@@ -125,6 +125,39 @@ expected = struct.pack('<9e', 2**-14, 0., -65504, 2**-10, -1.40625, 0., 0., -2.4
 assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == expected
 run('compile', 'expression', 2, 1, 8, 'add', 0, 2, reject=True)
 
+# Keep binary32 intermediates across a comparison and selection.
+# A733 compares and multiplies subnormal inputs as signed zeros.
+x = np.array([2**-149, -2**-149, 1 + 2**-23, -2**30, 1.25], dtype='<f4')
+y = np.array([1., 1., 1., 2., -2.], dtype='<f4')
+graph.write_bytes(run('compile', 'expression-f32', 2, 1, len(x), 'mul', 0, 1,
+                      'gt', 2, 1, 'sign', 2, 'where', 3, 2, 4))
+assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == struct.pack('<5f', 0., 0., 1 + 2**-23, -1., -1.)
+run('compile', 'expression-f32', 2, 1, 8, 'add', 0, 1, 'where', 2, 0, 1, reject=True)
+run('compile', 'expression-f32', 1, 1, 2**30, 'neg', 0, reject=True)
+
+# The mask tail starts after 65,536 bytes, while each input advances
+# by four times as many bytes. The last comparison is true.
+mask = run('compile', 'expression-f32-bool', 2, 1, 65537, 'lt', 0, 1)
+graph.write_bytes(mask)
+x = np.arange(65537, dtype='<f4')
+y = x + np.where(x % 2 == 0, 1, -1).astype('<f4')
+assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == (x < y).tobytes()
+# The first dispatch starts at byte 40. Its output image begins at
+# byte 124. A binary32 store would overrun the one-byte output.
+graph.write_bytes(nbg_fixture.rewrite(mask, lambda s: struct.pack_into(
+    '<I', s[nbg_fixture.STATES], 40+124+12, 0x44405032)))
+run('inspect', graph, reject=True)
+run('compile', 'expression-f32-bool', 2, 1, 8, 'add', 0, 1, reject=True)
+
+# The SDK simulator allowed an integer descriptor that did not write
+# the result on silicon. Keep the word store when widening narrow data.
+widen = run('compile', 'cast', 'bool', 'i32', 3)
+graph.write_bytes(widen)
+assert run('emulate', graph, data=b'\0\1\1') == struct.pack('<3i', 0, 1, 1)
+graph.write_bytes(nbg_fixture.rewrite(widen, lambda s: struct.pack_into(
+    '<I', s[nbg_fixture.STATES], 40+76+12, 0x444040b2)))
+run('inspect', graph, reject=True)
+
 # All finite half codes in unsigned order, including both zeros. The SDK
 # ran 62 batches of 1024 per op. The emulator can handle them in one call.
 codes = np.arange(65536, dtype='<u2')
@@ -459,6 +492,7 @@ run('compile', 'concat-axis', 2, 3, 2, 3, 5, 2, 4, 7, reject=True)
 # without allocating a half-gigabyte activation for one border row.
 nb = run('compile', 'windows-u8', 8192, 32768, 2, 8192, 32769, 1, 1, 1, 1, 0, 1, 1, 0, 0)
 desc = struct.unpack_from('<48I', sections_of(nb)[7])
+assert desc[4] == 1  # Larger strides require distinct plane addresses.
 assert (desc[8] >> 16 | desc[12] >> 12 << 16) == 8192*32769
 assert (desc[17] & 65535 | (desc[12] & 4095) << 16) == 8192
 
@@ -999,11 +1033,47 @@ else:
 
     with TemporaryDirectory(dir=work) as tmp:
         d = Path(tmp)
+        from onnx.reference import ReferenceEvaluator
+        from import_onnx import bind_inputs, checked_graph
+        node, info = helper.make_node, helper.make_tensor_value_info
+
+        # Only the split lengths are fixed. The mask is both public and a
+        # Where input, and Gather must read a new signed index on each run.
+        columns = np.array([1, 3], '<i8')
+        inputs = [info('x', 1, [2, 4]), info('indices', 7, [2]), info('lengths', 7, [2])]
+        outputs = [info('mask', 9, [2, 1]), info('p', 10, [2, 3]), info('mean', 1, [])]
+        nodes = [node('Gather', ['x', 'indices'], ['rows']),
+                 node('Split', ['rows', 'lengths'], ['left', 'right'], axis=1),
+                 node('Constant', [], ['offset'], value_float=0.5),
+                 node('Greater', ['left', 'offset'], ['mask']),
+                 node('Where', ['mask', 'right', 'offset'], ['selected']),
+                 node('Cast', ['selected'], ['p'], to=10),
+                 node('ReduceMean', ['selected'], ['mean'], keepdims=0)]
+        model = helper.make_model(helper.make_graph(nodes, 'typed', inputs, outputs),
+                                  opset_imports=[helper.make_opsetid('', 18)])
+        with np.testing.assert_raises(ValueError):
+            bind_inputs(model, {'lengths': columns.astype('<i4')})
+        path = d / 'typed'
+        compile_sequence(bind_inputs(model, {'lengths': columns}), None, work / 'npucc', path, fuse=True)
+        x = np.arange(8, dtype='<f4').reshape(2, 4)
+        for indices in ([-1, 0], [0, 1]):
+            feeds = dict(x=x, indices=np.array(indices, '<i8'))
+            expected = ReferenceEvaluator(model).run(None, dict(feeds, lengths=columns))
+            assert emulate(path, work / 'npucc', feeds) == {
+                v.name: a.tobytes() for v, a in zip(outputs, expected, strict=True)}
+
+        # Probabilities near one expose rounding the denominator too early.
+        x = np.array([0, -18, -18], dtype='<f4')
+        model = helper.make_model(helper.make_graph([node('LogSoftmax', ['x'], ['y'])], 'logp',
+                                  [info('x', 1, [3])], [info('y', 1, [3])]),
+                                  opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'logp'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        actual = np.frombuffer(emulate(path, work / 'npucc', dict(x=x))['y'], '<f4')
+        np.testing.assert_allclose(actual, x - np.log1p(2*np.exp(-18.0)), rtol=1e-5, atol=0)
+
         # The exported shape expression reads only metadata. Keep both byte
         # views visible, including the singleton axis on the first output.
-        from onnx.reference import ReferenceEvaluator
-        from import_onnx import checked_graph
-        node, info = helper.make_node, helper.make_tensor_value_info
         x = np.arange(-12, 12, dtype='i1').reshape(1, 2, 3, 4)
         nodes = [node('Shape', ['x'], ['dims']), node('Size', ['x'], ['size']),
                  node('Constant', [], ['zero'], value_ints=[0]),

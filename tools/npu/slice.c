@@ -10,10 +10,9 @@ enum { SRAM_BASE = 96 * 1024, SRAM_END = 512 * 1024 };
  * row and plane pitches between words 16-17, 8 and 11-12. */
 static void tile(u32 *d, u32 planes, u32 rows, u32 bytes, u32 pitch, u32 src, u32 dst)
 {
-    /* A transposed column writes one row per plane. Plane strides
-     * have 32 bits, row strides only 28. For a wide gap use the
-     * actual row length so high row bits cannot corrupt the plane. */
-    u32 row = dst < (1u << 28) ? dst : rows * bytes;
+    /* A transposed column writes one row per plane. For a wide gap
+     * use the actual row length to keep the row pitch positive. */
+    u32 row = dst < (1u << 27) ? dst : rows * bytes;
     memset(d, 0, 48 * sizeof *d);
     d[0] = 1u << 31;
     d[1] = rows << 19 | 1u << 6;
@@ -21,9 +20,9 @@ static void tile(u32 *d, u32 planes, u32 rows, u32 bytes, u32 pitch, u32 src, u3
     d[4] = planes;
     d[5] = bytes;
     d[8] = dst << 16;
-    d[11] = (src >> 16) << 12;
+    d[11] = (src >> 16) << 12 | (pitch >> 16);
     d[12] = (dst >> 16) << 12 | (row >> 16);
-    d[16] = src << 16 | pitch;
+    d[16] = src << 16 | (pitch & 0xffff);
     d[17] = row & 0xffff;
     d[27] = 0x15000;
     d[31] = 2;

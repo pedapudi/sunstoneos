@@ -1,4 +1,5 @@
 #include "encoding.h"
+#include "gather.h"
 #include "legacy.h"
 #include "softmax.h"
 #include "nbg_assembly.h"
@@ -23,6 +24,15 @@ static unsigned number(const char *s)
     if (!*s || strspn(s, "0123456789") != strlen(s)) return UINT32_MAX;
     unsigned long v = strtoul(s, NULL, 10);
     return v < UINT32_MAX ? (unsigned)v : UINT32_MAX;
+}
+
+static unsigned wire_format(const char *type)
+{
+    static const char *const types[] = {"f32","f16","u8","i8","u16","i16","char","bf16",
+                                        "i32","u32","i64","u64","f64",[16]="bool"};
+    for (unsigned i = 0; i < sizeof types / sizeof *types; ++i)
+        if (types[i] && !strcmp(type, types[i])) return i;
+    return UINT32_MAX;
 }
 
 static float scale(const char *s)
@@ -257,11 +267,17 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         return size;
     }
     int gather = n == 4 && !strcmp(a[0], "gather");
-    if (gather || (n >= 4 && n <= 10 && !strcmp(a[0], "gather-axis"))) {
+    enum gather_indices format = !strcmp(a[0], "gather-i32") ? GATHER_I32 :
+                                 !strcmp(a[0], "gather-i64") ? GATHER_I64 : GATHER_CONSTANT;
+    if (gather || (n >= 4 && n <= 11 && (format || !strcmp(a[0], "gather-axis")))) {
+        unsigned type = gather ? UINT32_MAX : wire_format(a[1]);
+        if (type == UINT32_MAX) type = EX_F16;
+        else { ++a; --n; }
         unsigned axis = gather ? 0 : number(a[1]), rank = gather ? 2 : number(a[2]);
         unsigned first = gather ? 1 : 3;
         if (rank > 6 || axis >= rank || first + rank > (unsigned)n) return 0;
         unsigned index_rank = n - first - rank;
+        if (index_rank > 7 - rank) return 0;
         uint32_t sizes[6], shape[6], count = 1;
         for (unsigned i = 0; i < rank; ++i) sizes[i] = number(a[first+rank-1-i]);
         for (unsigned i = 0; i < index_rank; ++i) {
@@ -270,11 +286,24 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             count *= shape[i];
         }
         size_t bytes = count * sizeof(int32_t);
-        int32_t *indices = malloc(bytes);
-        size_t len = indices && exact(stdin, indices, bytes) ?
-            npu_gather_axis(b, rank, sizes, rank-1-axis, index_rank, shape, count, indices) : 0;
+        int32_t *indices = format ? NULL : malloc(bytes);
+        size_t len = format || (indices && exact(stdin, indices, bytes)) ?
+            npu_encode_gather(b, rank, sizes, rank-1-axis, index_rank, shape, count, type, format, indices) : 0;
         free(indices);
         return len;
+    }
+    if (n >= 4 && n <= 9 && !strcmp(a[0], "cast")) {
+        uint32_t sizes[6];
+        for (int i = 0; i < n-3; ++i) sizes[i] = number(a[n-1-i]);
+        return npu_cast(b, n-3, sizes, wire_format(a[1]), wire_format(a[2]));
+    }
+    if (n >= 5 && !strcmp(a[0], "expand")) {
+        unsigned rank = number(a[2]);
+        if (!rank || rank > 6 || n < 3+2*(int)rank || n > 9+(int)rank) return 0;
+        uint32_t shape[6], result[6];
+        for (unsigned i = 0; i < rank; ++i) shape[i] = number(a[2+rank-i]);
+        for (int i = 0; i < n-3-(int)rank; ++i) result[i] = number(a[n-1-i]);
+        return npu_expand(b, rank, shape, n-3-rank, result, wire_format(a[1]));
     }
     if (n >= 8 && n <= 13 && !strcmp(a[0], "lookup")) {
         int xs = !strcmp(a[1], "i8"), ys = !strcmp(a[4], "i8");
@@ -291,21 +320,45 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         for (int i = 0; i < n-3; ++i) shape[i] = number(a[n-1-i]);
         return npu_sigmoid_bytes(b, n-3, shape, affine(a+1, sign), sign);
     }
-    if (n >= 7 && (!strcmp(a[0], "transpose-u8") || !strcmp(a[0], "transpose-i8"))) {
+    if (n >= 7 && !strcmp(a[0], "slice")) {
+        unsigned format = wire_format(a[1]), axis = number(a[2]);
+        struct npu_affine q;
+        int quant = n >= 10 && !strcmp(a[n-3], "affine");
+        if (quant) {
+            q = affine(a+n-2, format == 3);
+            n -= 3;
+        }
+        unsigned rank = n-6;
+        if (rank > 6 || axis >= rank) return 0;
+        uint32_t shape[6];
+        for (unsigned i = 0; i < rank; ++i) shape[i] = number(a[n-1-i]);
+        return npu_slice_axis(b, rank, shape, rank-1-axis, number(a[3]), number(a[4]), number(a[5]),
+                              format, quant ? &q : NULL);
+    }
+    int typed = !strcmp(a[0], "transpose");
+    if ((typed && n >= 6) || (n >= 7 && (!strcmp(a[0], "transpose-u8") || !strcmp(a[0], "transpose-i8")))) {
         int sign = !strcmp(a[0], "transpose-i8");
-        unsigned planes = 1, cell = 1;
-        if (n >= 10 && !strcmp(a[n-3], "blocks")) {
+        unsigned format = 2+sign, planes = 1, cell = 1;
+        struct npu_affine q;
+        if (typed) {
+            format = wire_format(a[1]);
+            if (format == UINT32_MAX) return 0;
+        } else q = affine(a+1, sign);
+        int prefix = typed ? 2 : 3;
+        a += prefix;
+        n -= prefix;
+        if (n >= 7 && !strcmp(a[n-3], "blocks")) {
             planes = number(a[n-2]);
             cell = number(a[n-1]);
             n -= 3;
         }
-        unsigned rank = number(a[4]);
-        if (!rank || rank > 6 || n <= 5+(int)rank || n > 11+(int)rank) return 0;
+        unsigned rank = number(a[1]);
+        if (!rank || rank > 6 || n <= 2+(int)rank || n > 8+(int)rank) return 0;
         uint32_t shape[6], output[6];
-        for (unsigned i = 0; i < rank; ++i) shape[i] = number(a[4+rank-i]);
-        for (int i = 0; i < n-5-(int)rank; ++i) output[i] = number(a[n-1-i]);
-        return npu_transpose_blocks(b, rank, shape, planes, number(a[3]), cell,
-                                    n-5-rank, output, affine(a+1, sign), sign);
+        for (unsigned i = 0; i < rank; ++i) shape[i] = number(a[1+rank-i]);
+        for (int i = 0; i < n-2-(int)rank; ++i) output[i] = number(a[n-1-i]);
+        return npu_transpose(b, rank, shape, planes, number(a[0]), cell,
+                             n-2-rank, output, format, typed ? NULL : &q);
     }
     if (n >= 8 && (!strcmp(a[0], "join-u8") || !strcmp(a[0], "join-i8"))) {
         int sign = !strcmp(a[0], "join-i8");
@@ -345,9 +398,11 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
                                 zero_point(a[8], sign));
     }
     int concat_i8 = !strcmp(a[0], "concat-i8"), concat_u8 = !strcmp(a[0], "concat-u8");
-    int concat_q = !strcmp(a[0], "concat-q");
-    if (concat_i8 || concat_u8 || concat_q || !strcmp(a[0], "concat-axis")) {
-        int first = concat_i8 || concat_u8 ? 5 : concat_q ? 4 : 3;
+    int concat_q = !strcmp(a[0], "concat-q"), concat_typed = !strcmp(a[0], "concat");
+    if (concat_typed && n == 5 && number(a[1]) != UINT32_MAX)
+        return npu_concat(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]));
+    if (concat_i8 || concat_u8 || concat_q || concat_typed || !strcmp(a[0], "concat-axis")) {
+        int first = concat_i8 || concat_u8 ? 5 : concat_q || concat_typed ? 4 : 3;
         if (n <= first) return 0;
         unsigned axis = number(a[first-2]), rank = number(a[first-1]);
         if (rank > 6 || axis >= rank || (n - first) % rank) return 0;
@@ -357,6 +412,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         for (unsigned i = 0; i < count; ++i)
             for (unsigned j = 0; j < rank; ++j)
                 shapes[i*rank+j] = number(a[first + (i+1)*rank - 1 - j]);
+        if (concat_typed)
+            return npu_concat_typed(b, rank, rank-1-axis, count, shapes, wire_format(a[1]));
         if (concat_q) {
             int pos;
             if (!position(a[1], &pos)) return 0;
@@ -371,8 +428,6 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             return npu_concat_u8(b, rank, rank-1-axis, count, shapes, scale(a[1]), number(a[2]));
         return npu_concat_axis(b, rank, rank-1-axis, count, shapes);
     }
-    if (n == 5 && !strcmp(a[0], "concat"))
-        return npu_concat(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]));
     int matmul_relu = !strcmp(a[0], "matmul-relu");
     if (n >= 7 && n <= 17 && (matmul_relu || !strcmp(a[0], "matmul"))) {
         uint32_t x[6], z[6];
@@ -447,24 +502,62 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         [SHADER_FLOOR]="floor", [SHADER_EXP]="exp", [SHADER_SIN]="sin",
         [SHADER_REFERENCE_EXP]="exp-reference", [SHADER_REFERENCE_SIN]="sin-reference"
     };
-    if (n >= 6 && !strcmp(a[0], "expression")) {
-        static const char *const names[] = {"add","sub","mul","min","max","floor","neg","abs","relu"};
+    if (n >= 6 && (!strcmp(a[0], "expression") || !strcmp(a[0], "expression-f32") ||
+                   !strcmp(a[0], "expression-f32-bool"))) {
+        static const char *const names[] = {"add","sub","mul","min","max","floor","neg","abs","relu",
+                                             "ceil","sign","gt","lt","ge","le","eq","ne","where",
+                                             "div","sqrt","rsqrt","reciprocal","exp","log"};
         unsigned inputs = number(a[1]), rank = number(a[2]), count = 0;
-        if (!rank || rank > 6 || rank + 3 >= (unsigned)n) return 0;
+        if (!inputs || inputs > 8 || !rank || rank > 6 || rank + 3 >= (unsigned)n) return 0;
         uint32_t sizes[6];
         for (unsigned i = 0; i < rank; ++i) sizes[i] = number(a[rank+2-i]);
-        struct shader_node nodes[256];
-        for (int i = rank + 3; i < n; ) {
-            unsigned op = 0;
-            while (op <= EX_RELU && strcmp(a[i], names[op])) ++op;
-            ++i;
-            if (op > EX_RELU || n-i < 1 + (op <= EX_MAX) || count == 256) return 0;
-            unsigned x = number(a[i++]);
-            unsigned y = op <= EX_MAX ? number(a[i++]) : x;
-            if (x > UINT8_MAX || y > UINT8_MAX) return 0;
-            nodes[count++] = (struct shader_node){op,x,y};
+        unsigned format = !strcmp(a[0], "expression") ? EX_F16 :
+                          !strcmp(a[0], "expression-f32") ? EX_F32 : EX_BOOL;
+        struct nbg_span table[8];
+        unsigned constants = 0, cell = format == EX_F16 ? 2 : 4;
+        size_t bytes = 0;
+        int first = rank + 3;
+        if (!strcmp(a[first], "const")) {
+            ++first;
+            while (first < n && number(a[first]) != UINT32_MAX) {
+                unsigned size = number(a[first++]);
+                if (!size || inputs >= 8 - constants || size > (UINT32_MAX - bytes)/cell) return 0;
+                table[constants++].bytes = size * cell;
+                bytes += size * cell;
+            }
+            if (!constants) return 0;
         }
-        return npu_expression(b, rank, sizes, inputs, count, nodes);
+        struct shader_node nodes[256];
+        for (int i = first; i < n; ) {
+            unsigned op = 0;
+            while (op < EX_COUNT && strcmp(a[i], names[op])) ++op;
+            ++i;
+            int has_b = expression_has_b(op);
+            if (op == EX_COUNT || n-i < 1 + has_b + (op == EX_WHERE) || count == 256) return 0;
+            unsigned x = number(a[i++]);
+            unsigned y = has_b ? number(a[i++]) : x;
+            unsigned z = op == EX_WHERE ? number(a[i++]) : x;
+            if (x > UINT8_MAX || y > UINT8_MAX || z > UINT8_MAX) return 0;
+            nodes[count++] = (struct shader_node){op,x,y,z};
+        }
+        if (!constants) return npu_expression(b, format, rank, sizes, inputs, 0, NULL, count, nodes);
+        uint8_t *data = malloc(bytes);
+        size_t size = 0;
+        if (data && exact(stdin, data, bytes)) {
+            size_t at = 0;
+            for (unsigned i = 0; i < constants; ++i) {
+                table[i].data = data + at;
+                at += table[i].bytes;
+            }
+            size_t overhead = NPU_SMALL_BYTES + shader_expression_bytes(format, inputs+constants, count, nodes);
+            if (bytes <= UINT32_MAX - overhead && bytes + overhead > out->bytes) {
+                out->bytes = bytes + overhead;
+                out->words = malloc(out->bytes);
+            }
+            size = npu_expression(*out, format, rank, sizes, inputs, constants, table, count, nodes);
+        }
+        free(data);
+        return size;
     }
     if (n >= 3 && n <= 8 && !strcmp(a[0], "reciprocal")) {
         uint32_t sizes[6];
@@ -502,6 +595,19 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         }
         if (half) return npu_half_binary(b, binary, na, x, nb, z);
         return npu_binary(b, binary, na, x, nb, z, q[0], q[1], q[2]);
+    }
+    if (n >= 5 && (!strcmp(a[0], "reduce") || !strcmp(a[0], "reduce-f32"))) {
+        unsigned op = 0;
+        while (op <= REDUCE_MIN && strcmp(a[1], npu_reductions[op])) ++op;
+        int split = 2;
+        while (split < n && strcmp(a[split], "to")) ++split;
+        int nx = split - 2, ny = n - split - 1;
+        if (op > REDUCE_MIN || nx < 1 || nx > 6 || ny < 1 || ny > 6) return 0;
+        uint32_t x[6], y[6];
+        for (int i = 0; i < nx; ++i) x[i] = number(a[split-1-i]);
+        for (int i = 0; i < ny; ++i) y[i] = number(a[n-1-i]);
+        if (!strcmp(a[0], "reduce-f32")) return npu_reduce_f32(b, op, nx, x, ny, y);
+        return npu_reduce(b, op, nx, x, ny, y);
     }
     if (!strcmp(a[0], "softmax-u8") || !strcmp(a[0], "softmax-i8") || !strcmp(a[0], "softmax")) {
         int sign = !strcmp(a[0], "softmax-i8"), bytes = sign || !strcmp(a[0], "softmax-u8");
@@ -857,23 +963,29 @@ int main(int argc, char **argv)
               "npucc compile relu DIMS... F\n"
               "npucc compile glu ROWS COLS [INPUT_F] OUTPUT_F\n"
               "npucc compile reciprocal DIMS... f16|F\n"
+              "npucc compile reduce[-f32] sum|mean|max|min DIMS... to DIMS...\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
               "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row] [u8]\n"
               "npucc compile softmax-i8 DIMS... XS XZ [cols=N|row] [i8]\n"
               "npucc compile deep ROWS COLS\n"
-              "npucc compile expression INPUTS RANK DIMS... OP A [B] ...\n"
+              "npucc compile expression[-f32[-bool]] INPUTS RANK DIMS... [const SIZE ...] OP A [B [C]] ...\n"
               "npucc compile floor|exp|sin|exp-reference|sin-reference DIMS...\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
-              "npucc compile gather-axis AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
+              "npucc compile gather-i32|gather-i64 [f16|f32|i32] AXIS RANK DIMS... [INDEX_DIMS...]\n"
+              "npucc compile gather-axis [f16|f32|i32] AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
+              "npucc compile expand TYPE RANK DIMS... OUT_DIMS...\n"
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"
+              "npucc compile concat TYPE AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat-axis AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat-q POSITION AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat-u8|concat-i8 SCALE ZERO AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile join-u8|join-i8 YS YZ AXIS RANK XS XZ DIMS... [XS XZ DIMS...]\n"
+              "npucc compile transpose TYPE COLS RANK DIMS... OUT_DIMS... [blocks PLANES CELL]\n"
               "npucc compile transpose-u8|transpose-i8 SCALE ZERO COLS RANK DIMS... OUT_DIMS... [blocks PLANES CELL]\n"
               "npucc compile lookup u8|i8 XS XZ u8|i8 YS YZ DIMS... < 256-codes\n"
               "npucc compile sigmoid-u8|sigmoid-i8 SCALE ZERO DIMS...\n"
               "npucc compile windows-u8|windows-i8 W H C OW OH KW KH SX SY LEFT TOP SCALE ZERO VALUE [DX DY]\n"
+              "npucc compile slice TYPE AXIS START COUNT STEP DIMS... [affine SCALE ZERO]\n"
               "npucc compile slice-u8|slice-i8 W H C START COUNT SCALE ZERO\n"
               "npucc compile channels-u8|channels-i8 W H C BEFORE AFTER SCALE ZERO VALUE\n"
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
@@ -897,6 +1009,7 @@ int main(int argc, char **argv)
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear|linear-q ROWS K N XS YS < weights-bias-scales\n"
+              "npucc compile cast INPUT_FORMAT OUTPUT_FORMAT DIMS...\n"
               "npucc compile convert|relu DIMS... IN_FORMAT OUT_FORMAT\n"
               "npucc compile convert DIMS... u8|i8 SCALE ZERO qF (or qF u8|i8 SCALE ZERO)\n"
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"

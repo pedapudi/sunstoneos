@@ -376,41 +376,133 @@ static uint16_t code(const uint8_t *p)
     return value;
 }
 
+static float expression_floor(float x)
+{
+    /* Larger finite binary32 numbers are already integral. */
+    if (x == 0 || __builtin_fabsf(x) >= 0x1p23f) return x;
+    return (int)x - (x < (int)x);
+}
+
+/* On A733 an arithmetic or comparison source treats a binary32
+ * subnormal as signed zero. A selected value still travels unmodified. */
+static float arithmetic_operand(float x)
+{
+    return __builtin_fabsf(x) < 0x1p-126f ? __builtin_copysignf(0.f, x) : x;
+}
+
+static int cast(const struct run *r)
+{
+    unsigned src = r->x->format, dst = r->y->format;
+    if (!matches(r, npu_cast(r->canonical, r->x->dimensions, r->x->sizes, src, dst))) return 0;
+    unsigned x = nbg_format_bits(src)/8, y = nbg_format_bits(dst)/8;
+    for (size_t i = 0; i < r->x->logical_bytes/x; ++i) {
+        const uint8_t *in = r->input + i*x;
+        uint8_t *out = r->output + i*y;
+        float f;
+        if (src == EX_F16) {
+            _Float16 h;
+            memcpy(&h, in, 2);
+            f = h;
+        } else if (src == EX_I32) {
+            int32_t n;
+            memcpy(&n, in, 4);
+            f = (float)n;
+        } else if (src == EX_BOOL) f = !!*in;
+        else memcpy(&f, in, 4);
+
+        if (dst == EX_BOOL) *out = f != 0;
+        else if (dst == EX_I32) {
+            int32_t n = __builtin_isnan(f) ? 0 : f >= 0x1p31f ? INT32_MAX :
+                        f <= -0x1p31f ? INT32_MIN : (int32_t)f;
+            memcpy(out, &n, 4);
+        } else {
+            if (__builtin_isnan(f)) f = __builtin_copysignf(__builtin_nanf(""), f);
+            if (dst == EX_F16) {
+                _Float16 h = (_Float16)f;
+                memcpy(out, &h, 2);
+            } else memcpy(out, &f, 4);
+        }
+    }
+    return 1;
+}
+
 static int expression(const struct run *r)
 {
     struct shader_node nodes[256];
     struct nbg_span program;
     if (!nbg_model_table(&r->model, NBG_PPU_INSTR_TABLE, 0, &program)) return 0;
-    unsigned inputs = r->model.header.input_count;
-    unsigned count = shader_decode_expression(inputs, program.data, program.bytes, nodes);
-    if (!matches(r, npu_expression(r->canonical, r->x->dimensions, r->x->sizes, inputs, count, nodes)))
-        return 0;
-    size_t bytes = r->y->logical_bytes;
-    for (size_t j = 0; j < bytes; j += 2) {
-        uint16_t value[256];
+    unsigned runtime = r->model.header.input_count, constants = r->model.sections[NBG_COEFF_TABLE].bytes / 8;
+    unsigned format = r->y->format, inputs = runtime + constants, scalars;
+    unsigned count = shader_decode_expression(format, inputs, program.data, program.bytes, nodes, &scalars);
+    if (!count) return 0;
+    struct nbg_span table[8];
+    for (unsigned i = 0; i < constants; ++i) {
+        if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, i, table+i)) return 0;
+        /* A half scalar uses one replicated vector and ZZZZ coordinates. */
+        if (format == EX_F16 && table[i].bytes == 16 && (scalars & (1u << (runtime+i))))
+            table[i].bytes = 2;
+    }
+    if (!matches(r, npu_expression(r->canonical, format, r->x->dimensions, r->x->sizes,
+                                   runtime, constants, table, count, nodes))) return 0;
+    size_t bytes = r->x->logical_bytes, cell = format == EX_F16 ? 2 : 4;
+    for (size_t j = 0; j < bytes; j += cell) {
+        float value[256];
         for (unsigned i = 0; i < inputs; ++i) {
-            value[i] = code(r->input + i*bytes + j);
-            if ((value[i] & 0x7c00) == 0x7c00) return 0;
+            const uint8_t *p = i < runtime ? r->input + i*bytes + j :
+                               table[i-runtime].data + j % table[i-runtime].bytes;
+            if (format != EX_F16) {
+                memcpy(&value[i], p, 4);
+                if (!__builtin_isfinite(value[i])) return 0;
+            } else {
+                uint16_t h = code(p);
+                if ((h & 0x7c00) == 0x7c00) return 0;
+                value[i] = sp_half(h);
+            }
         }
         for (unsigned i = 0; i < count; ++i) {
             struct shader_node n = nodes[i];
-            float x = sp_half(value[n.a]), y = sp_half(value[n.b]);
+            float x = arithmetic_operand(value[n.a]), y = arithmetic_operand(value[n.b]);
             float z;
             switch (n.op) {
-            case EX_ADD: z = x + y; break;
-            case EX_SUB: z = x - y; break;
-            case EX_MUL: z = x * y; break;
-            case EX_MIN: z = x < y ? x : y; break;
-            case EX_MAX: z = x > y ? x : y; break;
-            case EX_NEG: z = -x; break;
-            case EX_ABS: z = x < 0 ? -x : x; break;
-            case EX_RELU: z = x < 0 ? 0 : x; break;
-            case EX_FLOOR: z = (int)x - (x < (int)x); break;
+            case EX_ADD: z = arithmetic_operand(x + y); break;
+            case EX_SUB: z = arithmetic_operand(x - y); break;
+            case EX_MUL: z = arithmetic_operand(x * y); break;
+            case EX_DIV: if (!y) return 0; z = arithmetic_operand(x / y); break;
+            case EX_RECIPROCAL: if (!x) return 0; z = arithmetic_operand(1.f / x); break;
+            case EX_SQRT:
+                if (x < 0) return 0;
+                z = x == 0 ? x : x * npu_inverse_root(x);
+                break;
+            case EX_RSQRT: if (x <= 0) return 0; z = npu_inverse_root(x); break;
+            case EX_LOG: if (x <= 0) return 0; z = shader_expression_log(x); break;
+            case EX_EXP: z = shader_expression_exp(x); break;
+            case EX_MIN: z = value[x > y ? n.b : n.a]; break;
+            case EX_MAX: z = value[x < y ? n.b : n.a]; break;
+            case EX_NEG: z = -value[n.a]; break;
+            case EX_ABS: z = __builtin_fabsf(value[n.a]); break;
+            case EX_RELU: z = x < 0 ? 0 : value[n.a]; break;
+            case EX_FLOOR: z = expression_floor(x); break;
+            case EX_CEIL: z = -expression_floor(-x); break;
+            case EX_SIGN: z = (x > 0) - (x < 0); break;
+            case EX_GT: z = x > y; break;
+            case EX_LT: z = x < y; break;
+            case EX_GE: z = x >= y; break;
+            case EX_LE: z = x <= y; break;
+            case EX_EQ: z = x == y; break;
+            case EX_NE: z = x != y; break;
+            case EX_WHERE: z = value[x != 0 ? n.b : n.c]; break;
             default: return 0;
             }
-            value[inputs+i] = shader_narrow(z);
+            if (!__builtin_isfinite(z)) return 0;
+            value[inputs+i] = format == EX_F16 ? sp_half(shader_narrow(z)) : z;
         }
-        memcpy(r->output + j, value + inputs + count - 1, 2);
+        float result = value[inputs + count - 1];
+        if (format == EX_BOOL) r->output[j/4] = (uint8_t)result;
+        else if (format == EX_F32) memcpy(r->output + j, &result, 4);
+        else {
+            uint16_t h = shader_narrow(result);
+            memcpy(r->output + j, &h, 2);
+        }
     }
     return 1;
 }
@@ -837,27 +929,35 @@ static int dot_i8(struct run *r)
 
 static int gather(struct run *r)
 {
-    struct nbg_span table, state;
+    struct nbg_span table = {0}, state;
     const struct nbg_tensor *x = r->x, *y = r->y;
-    if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table) || table.bytes % 4 ||
-        !nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
+    enum gather_indices format = GATHER_CONSTANT;
+    if (r->model.header.input_count == 2) {
+        format = x[1].format;
+        if (format != GATHER_I32 && format != GATHER_I64) return 0;
+    } else if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table)) return 0;
+    if (!nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
         state.bytes != SHADER_GATHER_STATE_BYTES || y->dimensions + 1 < x->dimensions) return 0;
     /* The descriptor width and per-batch height distinguish the selected
      * axis even when all port dimensions are unchanged. */
-    uint32_t image, rows;
+    uint32_t image, rows, count;
     memcpy(&image, state.data + 9 * 4, 4);
     memcpy(&rows, state.data + 43 * 4, 4);
-    unsigned cols = image & UINT16_MAX, count = table.bytes / 4;
+    memcpy(&count, state.data + 45 * 4, 4);
+    unsigned cols = image & UINT16_MAX;
+    if (!format && table.bytes != (uint64_t)4 * count) return 0;
     unsigned rank = y->dimensions + 1 - x->dimensions;
     unsigned width = 1;
     for (unsigned axis = 0; axis < x->dimensions; width *= x->sizes[axis++]) {
         if (width != cols || x->sizes[axis] != rows ||
+            (format && memcmp(x[1].sizes, y->sizes + axis, rank * 4)) ||
             memcmp(x->sizes, y->sizes, axis * 4) ||
             memcmp(x->sizes + axis + 1, y->sizes + axis + rank, (x->dimensions - axis - 1) * 4)) continue;
-        if (!matches(r, npu_gather_axis(r->canonical, x->dimensions, x->sizes, axis,
-                                        rank, y->sizes + axis, count, table.data))) return 0;
-        return shader_gather_run(x->logical_bytes / 2 / cols / rows, rows, cols, count,
-                                 table.data, r->input, r->output);
+        if (!matches(r, npu_encode_gather(r->canonical, x->dimensions, x->sizes, axis,
+                                          rank, y->sizes + axis, count, x->format, format, table.data))) return 0;
+        unsigned cell = nbg_format_bits(x->format) / 8;
+        return shader_gather_run(x->logical_bytes / cell / cols / rows, rows, cols, count, cell, format,
+                                 format ? r->input + x->logical_bytes : table.data, r->input, r->output);
     }
     return 0;
 }
@@ -913,6 +1013,23 @@ static int convert(const struct run *r)
     return 1;
 }
 
+/* Execute external one-column NT tiles only after a canonical match. */
+static int copy_tiles(const struct run *r, const uint8_t *fill)
+{
+    const uint32_t *d = words(r, NBG_NN), *patch = words(r, NBG_PATCH) + 7;
+    for (unsigned k = 0; k < r->model.sections[NBG_NN].bytes/192; ++k, d += 48, patch += 21) {
+        const uint8_t *src = (patch[9] == 6 ? fill : patch[9] == 2 ? r->output : r->input) + patch[11];
+        uint8_t *dst = r->output + patch[18];
+        unsigned in = (d[16] >> 16) | (d[11] >> 12 << 16);
+        unsigned out = (d[8] >> 16) | (d[12] >> 12 << 16);
+        unsigned pitch = (d[16] & 65535) | ((d[11] & 4095) << 16);
+        for (unsigned c = 0; c < d[4]; ++c)
+            for (unsigned i = 0; i < d[1] >> 19; ++i)
+                memcpy(dst + c*out + i*d[5], src + c*in + i*pitch, d[5]);
+    }
+    return 1;
+}
+
 static int windows_bytes(const struct run *r)
 {
     const struct nbg_tensor *x = r->x, *y = r->y;
@@ -924,17 +1041,29 @@ static int windows_bytes(const struct run *r)
     unsigned w = y->sizes[0], h = y->sizes[1], fill = row.bytes == sizeof s ? 0 : row.data[0];
     if (!matches(r, npu_windows_bytes(r->canonical, x->sizes, w, h, s, affine(x), x->format == 3, fill)))
         return 0;
-    const uint32_t *d = words(r, NBG_NN), *patch = words(r, NBG_PATCH) + 7;
-    for (unsigned k = 0; k < r->model.sections[NBG_NN].bytes/192; ++k, d += 48, patch += 21) {
-        const uint8_t *src = (patch[9] == 6 ? row.data : r->input) + patch[11];
-        uint8_t *dst = r->output + patch[18];
-        unsigned in = (d[16] >> 16) | (d[11] >> 12 << 16);
-        unsigned out = (d[8] >> 16) | (d[12] >> 12 << 16);
-        for (unsigned c = 0; c < d[4]; ++c)
-            for (unsigned i = 0; i < d[1] >> 19; ++i)
-                memcpy(dst + c*out + i*d[5], src + c*in + i*(d[16] & 65535), d[5]);
-    }
-    return 1;
+    return copy_tiles(r, row.data);
+}
+
+static int slice_axis(const struct run *r)
+{
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    struct nbg_span nn;
+    struct nbg_patch src;
+    uint32_t d[17];
+    if (x->dimensions != y->dimensions || !nbg_model_patch(&r->model, 2, &src) ||
+        !nbg_model_section(&r->model, NBG_NN, &nn) || nn.bytes < sizeof d) return 0;
+    memcpy(d, nn.data, sizeof d);
+    unsigned axis = 0;
+    uint32_t cell = nbg_format_bits(x->format) / 8;
+    while (axis+1 < x->dimensions && x->sizes[axis] == y->sizes[axis])
+        cell *= x->sizes[axis++];
+    /* A packed run uses its own length as the source row pitch. */
+    uint32_t pitch = (d[16] & 65535) | ((d[11] & 4095) << 16);
+    struct npu_affine q = affine(x);
+    if (!cell || !matches(r, npu_slice_axis(r->canonical, x->dimensions, x->sizes, axis,
+            src.source_offset / cell, y->sizes[axis], pitch == d[5] ? 1 : pitch / cell,
+            x->format, x->quantization ? &q : NULL))) return 0;
+    return copy_tiles(r, NULL);
 }
 
 static int slice_channels(const struct run *r)
@@ -971,6 +1100,77 @@ static int pad_channels(const struct run *r)
     return 1;
 }
 
+static int reduce_f32(const struct run *r, enum npu_reduction op)
+{
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    if (!matches(r, npu_reduce_f32(r->canonical, op, x->dimensions, x->sizes, y->dimensions, y->sizes))) return 0;
+    unsigned cols = x->logical_bytes / y->logical_bytes;
+    const uint8_t *src = r->input;
+    for (unsigned row = 0; row < y->logical_bytes / 4; ++row) {
+        float value = 0, error = 0;
+        for (unsigned i = 0; i < cols; ++i, src += 4) {
+            float input;
+            memcpy(&input, src, 4);
+            if (!__builtin_isfinite(input)) return 0;
+            if (!i) { value = input; continue; }
+            float a = arithmetic_operand(value), b = arithmetic_operand(input);
+            if (op <= REDUCE_MEAN) {
+                value = arithmetic_operand(a + b);
+                float v = arithmetic_operand(value - a);
+                float hi = arithmetic_operand(a - arithmetic_operand(value - v));
+                float lo = arithmetic_operand(b - v);
+                error = arithmetic_operand(error + arithmetic_operand(hi + lo));
+            } else if (op == REDUCE_MIN ? a > b : a < b) value = input;
+        }
+        if (cols > 1 && op <= REDUCE_MEAN) {
+            value = arithmetic_operand(value + error);
+            if (op == REDUCE_MEAN) value = arithmetic_operand(value * (1.f / cols));
+            if (!__builtin_isfinite(value)) return 0;
+        }
+        memcpy(r->output + 4*row, &value, 4);
+    }
+    return 1;
+}
+
+static int reduce(const struct run *r, enum npu_reduction op)
+{
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    if (!matches(r, npu_reduce(r->canonical, op, x->dimensions, x->sizes, y->dimensions, y->sizes))) return 0;
+    unsigned cols = x->logical_bytes / y->logical_bytes;
+    float gain = op == REDUCE_MEAN ? 1.f / cols : 1;
+    const uint8_t *src = r->input;
+    for (unsigned row = 0; row < y->logical_bytes / 2; ++row) {
+        float value = 0;
+        /* Each 127-column tile starts a new group of 16 lanes. */
+        for (unsigned tile = 0; tile < cols; tile += 127) {
+            unsigned end = tile + 127 < cols ? tile + 127 : cols;
+            for (unsigned start = tile; start < end; start += 16) {
+                float lanes[16] = {0};
+                float best = 0;
+                for (unsigned i = 0; i < 16 && start + i < end; ++i, src += 2) {
+                    uint16_t h;
+                    memcpy(&h, src, 2);
+                    if ((h & 0x7c00) == 0x7c00) return 0;
+                    float v = sp_half(h);
+                    if (op <= REDUCE_MEAN) lanes[i] = v;
+                    else {
+                        if (!v && h >> 15) v = -0.f;
+                        if (op == REDUCE_MIN) v = -v;
+                        if (!i || v > best || (!v && !best && !__builtin_signbit(v))) best = v;
+                    }
+                }
+                /* A733 Max chooses +0 on a signed-zero tie. Min applies
+                 * the same comparison to negated operands. */
+                if (op <= REDUCE_MEAN) value += sp_sum16(lanes);
+                else if (!start || best > value || (!best && !value && !__builtin_signbit(best))) value = best;
+            }
+        }
+        uint16_t result = sp_narrow(op == REDUCE_MIN ? -value : value * gain);
+        memcpy(r->output + 2*row, &result, 2);
+    }
+    return 1;
+}
+
 static int mean_bytes(const struct run *r, int away)
 {
     const struct nbg_tensor *x = r->x, *y = r->y;
@@ -1002,10 +1202,12 @@ static int transpose_bytes(const struct run *r)
     uint32_t src = (d[16] & 65535) | ((d[11] & 4095) << 16);
     uint32_t plane = (d[16] >> 16) | (d[11] >> 12 << 16), cell = d[5];
     const struct nbg_tensor *x = r->x, *y = r->y;
-    if (!plane || x->logical_bytes % plane || !cell || src % cell ||
-        !matches(r, npu_transpose_blocks(r->canonical, x->dimensions, x->sizes,
-                                         x->logical_bytes / plane, src / cell, cell,
-                                         y->dimensions, y->sizes, affine(x), x->format == 3))) return 0;
+    uint32_t bytes = nbg_format_bits(x->format) / 8;
+    struct npu_affine q = affine(x);
+    if (!plane || x->logical_bytes % plane || !cell || src % cell || !bytes || cell % bytes ||
+        !matches(r, npu_transpose(r->canonical, x->dimensions, x->sizes,
+                                  x->logical_bytes / plane, src / cell, cell / bytes,
+                                  y->dimensions, y->sizes, x->format, x->quantization ? &q : NULL))) return 0;
     const uint32_t *tile = words(r, NBG_NN), *patch = words(r, NBG_PATCH) + 7;
     for (unsigned k = 0; k < nn.bytes/192; ++k, tile += 48, patch += 21) {
         uint32_t dst = (tile[17] & 65535) | ((tile[12] & 4095) << 16);
@@ -1049,14 +1251,14 @@ static int concat(const struct run *r)
     struct npu_affine q[NPU_CONCAT_INPUTS + 1];
     int sign = y->format == 3;
     size_t encoded;
-    switch (y->format) {
-    case 1: encoded = npu_concat_axis(r->canonical, rank, axis, count, shapes); break;
-    case 2: case 3:
+    switch (y->quantization) {
+    case 0: encoded = npu_concat_typed(r->canonical, rank, axis, count, shapes, y->format); break;
+    case 1: encoded = npu_concat_q(r->canonical, rank, axis, count, shapes, y->fixed_position); break;
+    case 2:
         for (unsigned i = 0; i < count; ++i) q[i] = affine(r->x + i);
         q[count] = affine(y);
         encoded = npu_concat_affine(r->canonical, rank, axis, count, shapes, q, sign);
         break;
-    case 5: encoded = npu_concat_q(r->canonical, rank, axis, count, shapes, y->fixed_position); break;
     default: return 0;
     }
     if (!matches(r, encoded)) return 0;
@@ -1116,15 +1318,29 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
         r.canonical = standalone;
         struct nbg_span layer;
         if (op.kind == 1 && nbg_model_section(&r.model, NBG_LAYER, &layer) &&
-            layer.bytes >= sizeof "Expression" && !memcmp(layer.data, "Expression", sizeof "Expression"))
-            return expression(&r);
+            layer.bytes >= sizeof "TensorGather") {
+            if (!memcmp(layer.data, "Cast", sizeof "Cast")) return cast(&r);
+            if (!memcmp(layer.data, "Expression", sizeof "Expression")) return expression(&r);
+            if (!memcmp(layer.data, "TensorGather", sizeof "TensorGather")) return gather(&r);
+            if (h->input_count == 1 && r.x->format == EX_F32)
+                for (unsigned i = 0; i <= REDUCE_MIN; ++i)
+                    if (!memcmp(layer.data, npu_reductions[i], sizeof npu_reductions[i])) return reduce_f32(&r, i);
+        }
         if (!memcmp(network.data, "concat_NCHW", sizeof "concat_NCHW")) return concat(&r);
         if (h->input_count == 1 && !memcmp(network.data, "windows_NCHW", sizeof "windows_NCHW"))
             return windows_bytes(&r);
+        if (h->input_count == 1 && !memcmp(network.data, "slice_axis_NCHW", sizeof "slice_axis_NCHW"))
+            return slice_axis(&r);
         if (h->input_count == 1 && !memcmp(network.data, "slice_NCHW", sizeof "slice_NCHW"))
             return slice_channels(&r);
+        if (h->input_count == 1 && !memcmp(network.data, "expand_NCHW", sizeof "expand_NCHW"))
+            return matches(&r, npu_expand(r.canonical, r.x->dimensions, r.x->sizes,
+                                          r.y->dimensions, r.y->sizes, r.x->format)) && copy_tiles(&r, NULL);
         if (h->input_count == 1 && !memcmp(network.data, "transpose_NCHW", sizeof "transpose_NCHW"))
             return transpose_bytes(&r);
+        if (h->input_count == 1 && r.x->format == 1)
+            for (unsigned i = 0; i <= REDUCE_MIN; ++i)
+                if (!memcmp(network.data, npu_reductions[i], sizeof npu_reductions[i])) return reduce(&r, i);
         if (h->input_count == 1 && !memcmp(network.data, "mean_NCHW", sizeof "mean_NCHW"))
             return mean_bytes(&r, 0);
         if (h->input_count == 1 && !memcmp(network.data, "avgpool_NCHW", sizeof "avgpool_NCHW"))
@@ -1213,8 +1429,6 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
         return matches(&r, npu_reciprocal(r.canonical, r.x[0].dimensions, r.x[0].sizes, f)) &&
                shader_division_run(in_bytes / 2, f, input, output);
     }
-    if (op.kind == 1 && h->input_count == 1 && r.model.sections[NBG_COEFF_TABLE].bytes &&
-        !r.model.sections[NBG_DYNA_IO].bytes) return gather(&r);
     if (op.kind == 1 && h->input_count == 1 && r.x[0].format == 1) {
         if (in_bytes != out_bytes) return 0;
         struct nbg_span span;

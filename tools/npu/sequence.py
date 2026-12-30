@@ -76,6 +76,7 @@ def _schedule(nodes, uses, formats, conversions):
 
 def stages(graph, formats, conversions, uses, values, fuse):
     from conv_onnx import q31_rounding
+    from onnx import TensorProto
     # Do not erase an observable value or move an intermediate rounding point.
     constants = {t.name for t in graph.initializer}
     outputs = {v.name for v in graph.output}
@@ -87,7 +88,10 @@ def stages(graph, formats, conversions, uses, values, fuse):
         i += 1
         if formats is None:
             if node.op_type == 'Cast' and uses[x] == 1 and i < len(nodes):
-                if nodes[i].op_type == 'Gather' and nodes[i].input[1] == x:
+                if (nodes[i].op_type == 'Gather' and nodes[i].input[1] == x
+                        and nodes[i].input[0] in constants and node.input[0] in values
+                        and values[node.input[0]].type.tensor_type.elem_type in
+                        (TensorProto.UINT8, TensorProto.INT8)):
                     yield [node, nodes[i]]
                     i += 1
                     continue
@@ -317,84 +321,6 @@ def _split_joins(graph, constants, values, formats):
             graph.node.insert(i, part)
 
 
-def _image_slices(graph, constants, values):
-    """Normalize byte Split and Slice to single-result reads before scheduling."""
-    from onnx import helper, numpy_helper
-
-    if not any(n.op_type in ('Split', 'Slice') for n in graph.node):
-        return
-
-    def shape(name):
-        if name not in values:
-            raise ValueError('expected a runtime image')
-        dims = [d.dim_value for d in values[name].type.tensor_type.shape.dim]
-        if len(dims) != 4 or dims[0] != 1 or min(dims) <= 0:
-            raise ValueError('expected one static NCHW image')
-        return dims
-
-    nodes = []
-    for n in graph.node:
-        if n.op_type not in ('Split', 'Slice'):
-            nodes.append(n)
-            continue
-        x = n.input[0]
-        src = shape(x)
-        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
-        keys = ('split',) if n.op_type == 'Split' else ('starts', 'ends', 'axes', 'steps')
-        for key, name in zip(keys, n.input[1:]):
-            if name:
-                if name not in constants or len(constants[name].dims) != 1:
-                    raise ValueError('expected constant slice vectors')
-                attrs[key] = numpy_helper.to_array(constants[name]).tolist()
-        if n.op_type == 'Split':
-            axis = attrs.get('axis', 0)
-            if not -4 <= axis < 4:
-                raise ValueError('split axis outside image')
-            # Inference handles equal parts and a shorter final part. Check
-            # explicit lengths too, since constants may have been aliased.
-            sizes = [shape(y)[axis] for y in n.output]
-            if sum(sizes) != src[axis] or attrs.get('split', sizes) != sizes:
-                raise ValueError('split outputs must partition the input axis')
-            start = [0]*4
-            for y, size in zip(n.output, sizes):
-                dst = src.copy()
-                dst[axis] = size
-                if dst != shape(y):
-                    raise ValueError('split changed a non-split axis')
-                nodes.append(helper.make_node('Slice', [x], [y], starts=start, steps=[1]*4))
-                start[axis] += size
-            continue
-
-        starts, ends = attrs['starts'], attrs['ends']
-        axes = attrs.get('axes', range(len(starts)))
-        steps = attrs.get('steps', [1] * len(starts))
-        if (not len(starts) == len(ends) == len(axes) == len(steps)
-                or any(a < -4 or a >= 4 for a in axes) or len({a % 4 for a in axes}) != len(axes)
-                or any(s <= 0 for s in steps)):
-            raise ValueError('expected a positive-stride slice on distinct axes')
-        y = n.output[0]
-        indices = [range(d) for d in src]
-        for a, lo, hi, step in zip(axes, starts, ends, steps):
-            indices[a] = indices[a][lo:hi:step]
-        dst = shape(y)
-        if dst != list(map(len, indices)) or indices[1].step != 1:
-            raise ValueError('expected a slice of contiguous channels matching the output')
-        start = [r.start for r in indices]
-        stride = [r.step for r in indices]
-        if src[1] != dst[1] and src[2:] != dst[2:]:
-            # Copy only the selected planes before sampling their pixels.
-            tmp = y + '_channels'
-            while tmp in values or tmp in constants:
-                tmp += '_'
-            values[tmp] = helper.make_tensor_value_info(tmp, values[x].type.tensor_type.elem_type,
-                                                        [1, dst[1], *src[2:]])
-            nodes.append(helper.make_node('Slice', [x], [tmp], starts=[0, start[1], 0, 0], steps=[1]*4))
-            x, start[1] = tmp, 0
-        nodes.append(helper.make_node('Slice', [x], [y], starts=start, steps=stride))
-    del graph.node[:]
-    graph.node.extend(nodes)
-
-
 def _code_ranges(graph, constants, values):
     """A code-preserving operation unifies the affines on all its edges."""
     from conv_onnx import scalar_affine
@@ -597,60 +523,6 @@ def _byte_unary(graph, version):
     return ['compile', 'lookup', x, *before, y, *after, *map(str, src)], data
 
 
-def _byte_transform(graph, ranges):
-    """Rotate adjacent groups of packed axes, fixing the order left to right."""
-    from onnx import TensorProto
-
-    if len(graph.input) != 1:
-        raise ValueError('expected one runtime byte tensor')
-    x, y = graph.input[0].type.tensor_type, graph.output[0].type.tensor_type
-    signed = x.elem_type == TensorProto.INT8
-    src, dst = ([d.dim_value for d in t.shape.dim] for t in (x, y))
-    if (not (signed or x.elem_type == TensorProto.UINT8) or y.elem_type != x.elem_type
-            or not src or not dst or min(*src, *dst) <= 0 or math.prod(src) != math.prod(dst)):
-        raise ValueError('expected static byte tensors of equal size and type')
-    scale, zero = ranges.get(graph.output[0].name, (1, 0))
-    op = ['compile', 'transpose-i8' if signed else 'transpose-u8', format(scale, '.9g'), str(zero)]
-    first = graph.node[0]
-    axes = [i for i, n in enumerate(src) if n != 1]
-    order = axes
-    if first.op_type == 'Transpose':
-        perm = next((a.ints for a in first.attribute if a.name == 'perm'), reversed(range(len(src))))
-        perm = list(perm)
-        if sorted(perm) != list(range(len(src))):
-            raise ValueError('expected one entry per transpose axis')
-        order = [i for i in perm if src[i] != 1]
-
-    def extent(group):
-        return math.prod(src[i] for i in group)
-
-    commands = []
-    before = src
-    for i, axis in enumerate(order):
-        if axes[i] == axis:
-            continue
-        # Move the longest consecutive run requested here as one group.
-        # The prefix repeats the matrix. An unchanged suffix travels in
-        # each cell. If it exceeds the scratch pitch, rotate to the end
-        # instead. Either rotation fixes at least the next axis.
-        start = axes.index(axis)
-        end = start + 1
-        while end < len(axes) and axes[end] == order[i + end - start]:
-            end += 1
-        if extent(axes[end:]) > 65535:
-            end = len(axes)
-        planes, cols, cell = extent(axes[:i]), extent(axes[start:end]), extent(axes[end:])
-        axes[i:end] = axes[start:end] + axes[i:start]
-        after = dst if axes == order else [src[j] for j in axes]
-        cmd = [*op, str(cols), str(len(before)), *map(str, before + after)]
-        if planes != 1 or cell != 1:
-            cmd.extend(['blocks', str(planes), str(cell)])
-        commands.append(cmd)
-        before = after
-    # A packed reshape or a move of unit axes only needs a copy.
-    return commands or [[*op, '1', str(len(src)), *map(str, src + dst)]]
-
-
 def _byte_cast(graph, ranges):
     from conv_onnx import _codes_fit
     from onnx import TensorProto, helper, numpy_helper
@@ -728,7 +600,7 @@ def _encoded(fragment, values, ranges):
     if node.op_type == 'Concat' and len(graph.node) == 1:
         from import_onnx import concat_args
         return concat_args(graph, fragment.opset_import[0].version, None, ranges.get(node.output[0], (1, 0)))
-    if node.op_type in ('MaxPool', 'Resize', 'Slice') and len(graph.node) == 1:
+    if node.op_type in ('MaxPool', 'Resize') and len(graph.node) == 1:
         dims = [tuple(d.dim_value for d in v.type.tensor_type.shape.dim) for v in (*graph.input, *graph.output)]
         if len(graph.input) != 1 or node.input[0] != graph.input[0].name:
             raise ValueError('expected one runtime image')
@@ -742,15 +614,6 @@ def _encoded(fragment, values, ranges):
         scale, zero = ranges.get(node.output[0], (1, 0))
         q = [format(scale, '.9g'), str(zero)]
         attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
-        if node.op_type == 'Slice':
-            _, c, h, w = dims[0]
-            _, count, oh, ow = dims[1]
-            _, start, top, left = attrs['starts']
-            if (h, w) == (oh, ow):
-                return ['compile', 'slice'+suffix, *map(str, (w, h, c, start, count)), *q], None
-            _, _, sy, sx = attrs['steps']
-            shape = (w, h, c, ow, oh, 1, 1, sx, sy, -left, -top)
-            return ['compile', 'windows'+suffix, *map(str, shape), *q, str(zero)], None
         if node.op_type == 'Resize':
             from import_onnx import reindex
             cmd, _ = reindex(graph, dims, attrs)
@@ -775,7 +638,9 @@ def _encoded(fragment, values, ranges):
         if node.op_type == 'DequantizeLinear':
             return _byte_unary(graph, fragment.opset_import[0].version)
     if graph.node[0].op_type != 'QLinearConv':
-        raise ValueError('expected a quantized image model, --formats or --calibrate')
+        types = ', '.join(TensorProto.DataType.Name(v.type.tensor_type.elem_type) for v in graph.input)
+        ops = ' -> '.join(n.op_type for n in graph.node)
+        raise ValueError(f'no native lowering for {ops} ({types}) producing {graph.output[0].name!r}')
     if len(graph.node) == 1:
         return compile_args(fragment, None, packed=True)
     # A terminal Flatten may expose the logits of a pointwise projection
@@ -1151,10 +1016,11 @@ def _distinct_inputs(compiler, payloads, ports, tensors, inputs):
                 continue
             t = tensors[x]
             cmd = {'1': 'concat-axis', '2': 'concat-u8', '3': 'concat-i8', '5': 'concat-q'}.get(t['format'])
-            if not cmd:
-                raise ValueError(f'no device copy for repeated input {x!r}')
             dims = t['sizes'].split(',')[:int(t['rank'])]
             params = [t[k] for k in ('scale', 'zero', 'fraction') if k in t]
+            if not params:
+                from tensor_ops import WIRE
+                cmd, params = 'concat', [WIRE[int(t['format'])]]
             copy = subprocess.check_output([compiler, 'compile', cmd, *params, '0', t['rank'], *dims[::-1]])
             if _ports(compiler, [copy], [[x, alias]]) != {x: t, alias: t}:
                 raise ValueError(f'copy changed device tensor for {x!r}')
@@ -1168,11 +1034,16 @@ def _distinct_inputs(compiler, payloads, ports, tensors, inputs):
 
 def compile_sequence(model, formats, compiler, directory, calibration=None, *, fuse=False):
     from onnx import TensorProto, helper
-    from import_onnx import checked_graph, compile_args
+    from import_onnx import checked_graph, compile_args, expand_standard, inline_functions
+    from tensor_ops import regions, shape as extents, slices, typed, storage as wire_type
 
     if directory.exists():
         raise ValueError('choose a new sequence directory')
+    model = inline_functions(model)
+    if formats is None and calibration is None:
+        model = expand_standard(model)
     graph = checked_graph(model, infer=True)
+    version = model.opset_import[0].version
     if any(t.data_location or t.external_data or t.HasField('segment') for t in graph.initializer):
         raise ValueError('sequence compilation requires inline constants')
     if graph.quantization_annotation and (formats is not None or calibration is not None):
@@ -1198,11 +1069,14 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             raise ValueError('expected a format for each tensor in order ' + ', '.join(names))
         dtype = dict(zip(names, parts))
         for x, fmt in dtype.items():
-            if '>' not in fmt:
-                continue
-            if not re.fullmatch(r'f16>q[0-9]+|q[0-9]+>f16', fmt):
-                raise ValueError(f'expected f16>qN or qN>f16 for {x!r}')
-            dtype[x], converted[x] = fmt.split('>')
+            if values[x].type.tensor_type.elem_type != TensorProto.FLOAT:
+                wire_type(values[x], fmt)
+            elif '>' in fmt:
+                if not re.fullmatch(r'f16>q-?[0-9]+|q-?[0-9]+>f16', fmt):
+                    raise ValueError(f'expected f16>qN or qN>f16 for {x!r}')
+                dtype[x], converted[x] = fmt.split('>')
+            elif not re.fullmatch(r'f16|f32|q-?[0-9]+', fmt):
+                raise ValueError(f'expected f32, f16 or qN for {x!r}')
     elif calibration is not None:
         samples = _samples(calibration, inputs)
         for name, data in samples.items():
@@ -1259,8 +1133,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     ranges = {}
     if calibration is None:
         _split_joins(graph, constants, values, dtype)
+        slices(graph, constants, values)
     if dtype is None and calibration is None:
-        _image_slices(graph, constants, values)
         ranges = _code_ranges(graph, constants, values)
         if ranges:
             _fold_image_padding(graph, constants, values, ranges)
@@ -1273,7 +1147,47 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                    and converted[n.input[0]] == dtype[n.output[0]] != 'f16'}
     rgb = {}
     conv_inputs = {n.input[0] for n in graph.node if n.op_type == 'QLinearConv'}
-    for nodes in stages(graph, dtype, converted, readers, values, fuse):
+    parts = stages(graph, dtype, converted, readers, values, fuse)
+    runtime = {k: v for k, v in values.items() if k not in constants}
+    if calibration is None:
+        parts = regions(parts, runtime, constants, dtype, converted, readers, version, fuse)
+        expanded = {}
+    else:
+        parts = ((group, None) for group in parts)
+    for nodes, expression in parts:
+        if expression:
+            args, y, command, fmt, dims = expression
+            sources = []
+            for x in args:
+                if x in converted and x not in produced:
+                    convert(x)
+                source = reader(x)
+                src = extents(values[x]) or (1,)
+                if values[x].type.tensor_type.elem_type == TensorProto.BOOL:
+                    alias = ('mask', source)
+                    if alias not in produced:
+                        commands.append((['compile', 'cast', 'bool', fmt, *map(str, src)], None))
+                        ports.append([source, alias])
+                        produced.add(alias)
+                    source = alias
+                    readers[source] += 1
+                if src != dims:
+                    key = (source, dims)
+                    if key not in expanded:
+                        alias = ('expand', source, dims)
+                        cmd = ['compile', 'expand', fmt, str(len(src)), *map(str, src+dims)]
+                        commands.append((cmd, None))
+                        ports.append([source, alias])
+                        expanded[key] = alias
+                    source = expanded[key]
+                    readers[source] += 1
+                sources.append(source)
+            ports.append([*sources, y])
+            commands.append(command)
+            produced.add(y)
+            if y in converted:
+                convert(y)
+            continue
         # A private NHWC -> NCHW permutation can be absorbed into the
         # first filter's source strides. Never change a shared tensor.
         n = nodes[0]
@@ -1308,22 +1222,13 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         fragment = helper.make_model(part, ir_version=model.ir_version, opset_imports=model.opset_import)
         if calibration is None:
             ports.append([reader(x) for x in operands] + [y])
-        if calibration is None and dtype is None:
-            if n.op_type in ('Transpose', 'Reshape', 'Flatten') and nodes[-1].op_type != 'QuantizeLinear':
-                *prepares, cmd = _byte_transform(fragment.graph, ranges)
-                data = None
-            else:
-                prepares = lower_windows(fragment.graph)
-                cmd, data = _encoded(fragment, values, ranges)
-            for prepare in prepares:
-                source = ports[-1][0]
-                if source in rgb:
-                    raise ValueError('gathered filters require planar input')
-                intermediate = (y, len(commands))
-                commands.append((prepare, None))
-                ports[-1][0] = intermediate
-                ports.insert(-1, [source, intermediate])
-                readers[intermediate] = 1
+        prepares = []
+        lower = None if calibration is not None else typed(part, ranges, dtype, converted, operands, version)
+        if lower:
+            (*prepares, cmd), data = lower
+        elif calibration is None and dtype is None:
+            prepares = lower_windows(fragment.graph)
+            cmd, data = _encoded(fragment, values, ranges)
         elif dtype is not None:
             stage_formats = [converted.get(x, dtype[x]) for x in operands] + [dtype[y]]
             if len(nodes) == 2 and nodes[0].op_type in ('Mul', 'Add'):
@@ -1346,6 +1251,15 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 remaining[name] -= 1
                 if not remaining[name]:
                     del samples[name]
+        for prepare in prepares:
+            source = ports[-1][0]
+            if source in rgb:
+                raise ValueError('gathered filters require planar input')
+            intermediate = (y, len(commands))
+            commands.append((prepare, None))
+            ports[-1][0] = intermediate
+            ports.insert(-1, [source, intermediate])
+            readers[intermediate] = 1
         commands.append((cmd, data))
         produced.add(y)
         if y in converted and ports[-1][-1] == y:
@@ -1364,13 +1278,20 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             else:
                 inputs[x].append([slot, port])
         sources[y] = slot
-    if any(not bindings for bindings in inputs.values()):
-        raise ValueError('expected every sequence input to have a consumer')
+    # Shape, Size and CastLike can use an input's type without reading its
+    # contents on the device. Only expose actual runtime bindings.
+    inputs = {x: bindings for x, bindings in inputs.items() if bindings}
     outputs = {v.name: [sources[reader(y.name)], 0] for v, y in zip(model.graph.output, graph.output)}
     sizes = {x: int(tensors[x]['bytes']) for x in inputs}
     plan = dict(inputs=inputs, input_bytes=sizes, outputs=outputs, edges=edges,
                 input_formats={x: tensors[x] for x in inputs},
                 output_formats={v.name: tensors[reader(y.name)] for v, y in zip(model.graph.output, graph.output)})
+    # A physical [1] port can also carry one logical scalar.
+    for direction, ports in (('inputs', model.graph.input), ('outputs', model.graph.output)):
+        scalars = [v.name for v in ports if v.name in plan[direction] and v.type.tensor_type.HasField('shape')
+                   and not v.type.tensor_type.shape.dim]
+        if scalars:
+            plan['scalar_' + direction] = scalars
     count = len(payloads)
     with TemporaryDirectory(dir=directory.parent) as tmp:
         root = Path(tmp)

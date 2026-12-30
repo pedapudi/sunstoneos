@@ -21,7 +21,7 @@ static float value(u32 word)
 /* Positive normal inputs only. Start at the next power of two above
  * sqrt(x). The initial ratio is at most two, so six Newton steps give
  * more than enough precision for a binary32 result without libm. */
-static double inverse_root(float x)
+double npu_inverse_root(float x)
 {
     int exponent = (int)(bits(x) >> 23) - 127;
     double y = value((u32)((exponent + 254) / 2 + 1) << 23);
@@ -37,11 +37,11 @@ static void variance_table(u32 *table)
     const float epsilon = 1e-5f;
     for (u32 i = 0; i < 1024; ++i) {
         float x = value(i < 255 * 4 ? i << 21 : 0x7f7fffffu);
-        table[i] = (bits(inverse_root(x + epsilon)) + 1024) >> 11;
+        table[i] = (bits(npu_inverse_root(x + epsilon)) + 1024) >> 11;
     }
     table[1024] = bits(0x1p-110f); /* Small-argument cutoff. */
     /* Magnitude of the tangent slope at zero. */
-    table[1025] = table[1026] = bits(inverse_root(epsilon) / (2 * epsilon)) >> 8;
+    table[1025] = table[1026] = bits(npu_inverse_root(epsilon) / (2 * epsilon)) >> 8;
     memset(table + 1027, 0, NPU_LN_COEFF - NPU_LN_TABLE);
 }
 

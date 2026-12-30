@@ -230,20 +230,24 @@ def _canonical_graph(graph):
     aliases = {}
     removed = set()
     nodes = []
+    inputs = {v.name for v in graph.input}
+    outputs = {v.name for v in graph.output}
     for node in graph.node:
         while node.output and not node.output[-1]:
             node.output.pop()
         for i, name in enumerate(node.input):
             node.input[i] = aliases.get(name, name)
-        if node.op_type == 'Identity':
+        if node.op_type == 'Identity' and not (node.output[0] in outputs and node.input[0] in inputs):
             aliases[node.output[0]] = node.input[0]
         elif (node.op_type == 'Constant' and len(node.attribute) == 1
-              and node.attribute[0].name in ('value_int', 'value_ints')):
+              and node.attribute[0].name in ('value_int', 'value_ints', 'value_float', 'value_floats')):
             from onnx import TensorProto, helper
             attr = node.attribute[0]
-            data = [attr.i] if attr.name == 'value_int' else attr.ints
-            dims = [] if attr.name == 'value_int' else [len(data)]
-            graph.initializer.append(helper.make_tensor(node.output[0], TensorProto.INT64, dims, data))
+            data = helper.get_attribute_value(attr)
+            scalar = not attr.name.endswith('s')
+            kind = TensorProto.INT64 if 'int' in attr.name else TensorProto.FLOAT
+            graph.initializer.append(helper.make_tensor(node.output[0], kind, [] if scalar else [len(data)],
+                                                        [data] if scalar else data))
         elif node.op_type == 'Constant' and len(node.attribute) == 1 and node.attribute[0].name == 'value':
             tensor = graph.initializer.add()
             tensor.CopyFrom(node.attribute[0].t)
@@ -268,7 +272,7 @@ def _canonical_graph(graph):
 
 
 def _fold_shapes(model, graph):
-    """Evaluate signed index expressions without reading runtime tensors."""
+    """Fold shape calculations and static coefficients without reading a runtime value."""
     from collections import Counter
     import numpy as np
     from onnx import TensorProto, defs, helper, numpy_helper, shape_inference
@@ -278,10 +282,12 @@ def _fold_shapes(model, graph):
     arithmetic = {'Add': np.add, 'Sub': np.subtract, 'Mul': np.multiply}
     expressions = views | arithmetic.keys() | {'Gather', 'Slice', 'Concat', 'Cast', 'Div'}
     signed = (TensorProto.INT32, TensorProto.INT64)
+    floats = (TensorProto.FLOAT, TensorProto.FLOAT16, TensorProto.DOUBLE)
+    coefficients = views | arithmetic.keys() | {'Cast', 'Neg', 'Abs', 'Sqrt', 'Div', 'Transpose', 'Min', 'Max'}
     constants = {t.name: t for t in graph.initializer}
     integers = {x for x, t in constants.items() if t.data_type in signed}
     if version < 7 or not any(n.op_type in views | {'Shape', 'Size'}
-                              or (n.op_type in expressions and n.input[0] in integers)
+                              or (n.op_type in expressions | coefficients and n.input[0] in constants)
                               for n in graph.node):
         return graph
     if (len(constants) != len(graph.initializer) or constants.keys() & {v.name for v in graph.input}
@@ -300,6 +306,7 @@ def _fold_shapes(model, graph):
     # dimensions into a tensor much larger than all supplied shape data.
     capacity = sum(len(t.tensor_type.shape.dim) for t in types.values()) + len(graph.node)
     capacity += sum(min(math.prod(constants[x].dims), constants[x].ByteSize()) for x in integers)
+    capacity += sum(min(math.prod(t.dims), t.ByteSize()) for t in constants.values() if t.data_type in floats)
     remaining = capacity
     uses = Counter(k for n in graph.node for k in n.input)
     public = {v.name for v in graph.output}
@@ -318,6 +325,9 @@ def _fold_shapes(model, graph):
         x = args[0] if args else None
         known = all(k in constants and constants[k].data_type in signed for k in args)
         expression = op in expressions and known and y not in public
+        coefficient = (op in coefficients and y not in public and all(k in constants for k in args)
+                       and y in types and types[y].tensor_type.elem_type in floats
+                       and all(constants[k].data_type in floats + signed for k in args))
         metadata = op in ('Shape', 'Size') and y not in public
         if op in views or (expression and op == 'Slice'):
             if shape(x) is None or any(k not in constants or len(constants[k].dims) != 1 for k in args[1:]):
@@ -329,7 +339,7 @@ def _fold_shapes(model, graph):
                 if any(not -rank <= i < rank for i in axes) or len({i % rank for i in axes}) != len(axes):
                     raise ValueError('expected distinct Squeeze axes within the input rank')
         # Folded arguments can resolve this shape before the next Shape node.
-        if (expression or op in views or shape(y) is None) and all(k in types for k in args):
+        if (expression or coefficient or op in views or shape(y) is None) and all(k in types for k in args):
             types.update(shape_inference.infer_node_outputs(
                 defs.get_schema(op, version), node, {k: types[k] for k in args}, constants))
         dims = shape(y)
@@ -344,14 +354,14 @@ def _fold_shapes(model, graph):
             if op == 'Size' and data > np.iinfo(np.int64).max:
                 raise ValueError('Size exceeds signed int64')
             result = np.asarray(data, dtype=np.int64)
-        elif expression and dims is not None and types[y].tensor_type.elem_type in signed:
+        elif dims is not None and (coefficient or (expression and types[y].tensor_type.elem_type in signed)):
             if math.prod(dims) > capacity:
                 raise ValueError('index expression exceeds the supplied shape data')
             feeds = {k: numpy_helper.to_array(constants[k]) for k in args}
             dtype = helper.tensor_dtype_to_np_dtype(types[y].tensor_type.elem_type)
             try:
                 # NumPy integer arithmetic and narrowing casts silently wrap.
-                if op in arithmetic or op == 'Cast':
+                if not coefficient and (op in arithmetic or op == 'Cast'):
                     a = feeds[x].astype(object)
                     wide = a if op == 'Cast' else arithmetic[op](a, feeds[args[1]].astype(object))
                     bounds = np.iinfo(dtype)
@@ -364,9 +374,9 @@ def _fold_shapes(model, graph):
                     with np.errstate(all='raise'):
                         result, = ReferenceEvaluator(expr, opsets={'': version}).run([y], feeds)
             except (IndexError, OverflowError, FloatingPointError, TypeError, RuntimeError) as exc:
-                raise ValueError(f'invalid {op} index expression') from exc
+                raise ValueError(f'invalid {op} constant expression') from exc
             if result.shape != dims or result.dtype != dtype:
-                raise ValueError(f'unexpected {op} index shape or type')
+                raise ValueError(f'unexpected {op} constant shape or type')
         else:
             if (op in views and op != 'Reshape' and dims and min(dims) > 0
                     and not (op == 'Flatten' and (y in classifiers or x in projections))):
@@ -400,6 +410,117 @@ def _fold_shapes(model, graph):
     result.initializer.extend(t for k, t in constants.items() if k in needed)
     result.value_info.extend(v for v in graph.value_info if v.name not in folded)
     return shape_inference.infer_shapes(rewritten, check_type=True, strict_mode=True).graph
+
+
+def bind_inputs(model, tensors):
+    """Specialize only parameters explicitly supplied by the caller."""
+    from copy import deepcopy
+    from onnx import checker, numpy_helper
+
+    if not tensors:
+        raise ValueError('expected at least one named tensor to bind')
+    result = deepcopy(model)
+    graph = result.graph
+    inputs = {x.name: x for x in graph.input}
+    symbols = {}
+    for name, array in tensors.items():
+        if name not in inputs:
+            raise ValueError(f'{name!r} is not an input')
+        spec = inputs.pop(name).type.tensor_type
+        data = numpy_helper.from_array(array, name)
+        if data.data_type != spec.elem_type:
+            raise ValueError(f'wrong type for {name!r}')
+        if spec.HasField('shape'):
+            if len(spec.shape.dim) != array.ndim:
+                raise ValueError(f'wrong rank for {name!r}')
+            for dim, n in zip(spec.shape.dim, array.shape):
+                if ((dim.HasField('dim_value') and n != dim.dim_value)
+                        or (dim.dim_param and symbols.setdefault(dim.dim_param, n) != n)):
+                    raise ValueError(f'wrong shape for {name!r}')
+        # A graph input can have a default initializer. A supplied value
+        # replaces that default rather than defining the same name twice.
+        prior = next((t for t in graph.initializer if t.name == name), None)
+        if prior is None:
+            graph.initializer.append(data)
+        else:
+            prior.CopyFrom(data)
+    if not inputs:
+        raise ValueError('leave at least one runtime input')
+    del graph.input[:]
+    graph.input.extend(inputs.values())
+    for value in (*graph.input, *graph.value_info, *graph.output):
+        for dim in value.type.tensor_type.shape.dim:
+            if dim.dim_param in symbols:
+                dim.dim_value = symbols[dim.dim_param]
+    checker.check_model(result)
+    return result
+
+
+def inline_functions(model):
+    """Use ONNX to bind attributes and generate unique names before lowering."""
+    if not model.functions and all(not op.domain for op in model.opset_import):
+        return model
+
+    from graphlib import CycleError, TopologicalSorter
+    import onnx
+    from onnx import inliner
+
+    if model.functions:
+        # The ONNX inliner recursively expands local calls. Check the call
+        # graph first, and leave runtime control flow to its own lowering.
+        deps = TopologicalSorter()
+        for fn in model.functions:
+            if any(a.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS)
+                   for n in fn.node for a in n.attribute):
+                raise ValueError('local ONNX functions with nested control flow are unsupported')
+            deps.add((fn.domain, fn.name, fn.overload),
+                     *((n.domain, n.op_type, n.overload) for n in fn.node))
+        try:
+            deps.prepare()
+        except CycleError as exc:
+            raise ValueError('recursive ONNX function') from exc
+        onnx.checker.check_model(model)
+        try:
+            model = inliner.inline_local_functions(model)
+        except RuntimeError as exc:
+            raise ValueError('cannot inline ONNX functions at the model opset') from exc
+    if any(n.domain for n in model.graph.node) or model.functions:
+        raise ValueError('expected ONNX functions reducible to the default domain')
+    # An inlined graph can retain an unused import for the function domain.
+    if any(op.domain for op in model.opset_import):
+        result = onnx.ModelProto()
+        result.CopyFrom(model)
+        del result.opset_import[:]
+        result.opset_import.extend(op for op in model.opset_import if not op.domain)
+        model = result
+    return model
+
+
+def expand_standard(model):
+    """Expand standard function bodies at the imported opset, preserving native lowerings."""
+    import onnx
+    from onnx import defs, inliner
+
+    if (len(model.opset_import) != 1 or model.opset_import[0].domain
+            or model.graph.quantization_annotation or model.training_info
+            or any(n.domain or n.op_type in ('DequantizeLinear', 'QuantizeLinear', 'QLinearConv')
+                   or any(a.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS)
+                          for a in n.attribute) for n in model.graph.node)):
+        return model
+    version = model.opset_import[0].version
+    if not 7 <= version <= defs.onnx_opset_version():
+        return model
+    from tensor_ops import _FULL, _COMPOSITES, lower_math
+    preserve = _FULL | _COMPOSITES | {'Gemm'}
+    functions = {('', s.name) for s in defs.get_all_schemas() if not s.domain
+                 and s.name not in preserve and (s.has_function or s.has_context_dependent_function)}
+    if any(('', n.op_type) in functions for n in model.graph.node):
+        onnx.checker.check_model(model)
+        try:
+            model = inliner.inline_selected_functions(model, sorted(functions), inline_schema_functions=True)
+        except (RuntimeError, TypeError) as exc:
+            raise ValueError('ONNX could not expand functions at the imported opset') from exc
+    return lower_math(model)
 
 
 def checked_graph(model, infer=False):
@@ -468,7 +589,7 @@ def quantized_binary(graph, shapes, dtype):
 CONCAT_INPUTS = 8  # One native command, NPU_CONCAT_INPUTS in npucc.h.
 
 
-def concat_args(graph, version, formats, affine=(1, 0)):
+def concat_args(graph, version, formats, affine=(1, 0), *, wire=None):
     from onnx import TensorProto
 
     node = graph.node[0]
@@ -479,7 +600,9 @@ def concat_args(graph, version, formats, affine=(1, 0)):
     dtype = ports[0].elem_type
     if any(v.elem_type != dtype for v in ports):
         raise ValueError('Concat must preserve the tensor type')
-    if dtype in (TensorProto.INT8, TensorProto.UINT8) and formats is None:
+    if wire is not None:
+        cmd = ['concat-axis'] if wire == 'f16' else ['concat', wire]
+    elif dtype in (TensorProto.INT8, TensorProto.UINT8) and formats is None:
         # Raw integer tensors have no implicit rescaling.
         scale, zero = affine
         cmd = ['concat-i8' if dtype == TensorProto.INT8 else 'concat-u8', format(scale, '.9g'), str(zero)]
@@ -509,6 +632,7 @@ def concat_args(graph, version, formats, affine=(1, 0)):
 def compile_args(model, formats, affine=None, calibration=None, weight_scales=None, *, positions=None, packed=False):
     import onnx
 
+    model = inline_functions(model)
     graph = checked_graph(model)
     ops = tuple(node.op_type for node in graph.node)
     chain = ops == ('Conv', 'Relu', 'Conv', 'Relu')
@@ -782,6 +906,8 @@ def main():
                              'inputs followed by every remaining node output after constant folding, '
                              'use --calibrate with .npy samples or .npz arrays by input name, or omit flags for a quantized model. '
                              'Quote f16>qN or qN>f16 in --formats to convert a value for all consumers.')
+    parser.add_argument('--bind', type=Path, metavar='FILE.npz',
+                        help='specialize named ONNX inputs to these arrays at compile time')
     parser.add_argument('--fuse', action='store_true',
                         help='Fuse private pointwise arithmetic pairs or calibrated and prequantized image chains.')
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
@@ -803,6 +929,12 @@ def main():
         parser.error(f'ONNX import requires the Python onnx package ({error})')
     try:
         model = onnx.load_model_from_string(args.model.read_bytes())
+        if args.bind:
+            import numpy as np
+            if args.bind.suffix != '.npz':
+                parser.error('--bind needs a named .npz archive')
+            with np.load(args.bind, allow_pickle=False) as params:
+                model = bind_inputs(model, params)
         if args.sequence is not None:
             if args.affine or args.weight_scales:
                 parser.error('--sequence takes --formats or --calibrate without --weight-scales')

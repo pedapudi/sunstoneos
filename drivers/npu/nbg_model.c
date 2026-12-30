@@ -53,19 +53,24 @@ static uint32_t stride(const struct nbg_model *m, unsigned id)
     }
 }
 
+unsigned nbg_format_bits(uint32_t format)
+{
+    static const unsigned char bits[] = {32,16,8,8,16,16,8,16,32,32,64,64,64,4,4,0,8};
+    return format < sizeof bits ? bits[format] : 0;
+}
+
 static enum nbg_decode_result tensor(const unsigned char *p, uint32_t version,
                                       struct nbg_tensor *out)
 {
-    static const unsigned bits[] = {32,16,8,8,16,16,8,16,32,32,64,64,64,4,4,0,8};
     struct nbg_tensor t = {0};
     t.dimensions = u32(p);
     t.format = u32(p + 28);
     t.buffer_type = u32(p + 32);
     t.quantization = u32(p + 36);
     if (t.dimensions < 1 || t.dimensions > 6) return NBG_DECODE_INVALID;
-    if (t.format >= sizeof(bits) / sizeof(bits[0]) || !bits[t.format] ||
-        t.buffer_type > 3 || t.quantization > 2) return NBG_DECODE_UNSUPPORTED;
-    uint64_t elements = 1, limit = (uint64_t)UINT32_MAX * 8 / bits[t.format];
+    unsigned bits = nbg_format_bits(t.format);
+    if (!bits || t.buffer_type > 3 || t.quantization > 2) return NBG_DECODE_UNSUPPORTED;
+    uint64_t elements = 1, limit = (uint64_t)UINT32_MAX * 8 / bits;
     for (unsigned i = 0; i < 6; ++i) {
         t.sizes[i] = u32(p + 4 + i * 4);
         if (i < t.dimensions) {
@@ -73,7 +78,7 @@ static enum nbg_decode_result tensor(const unsigned char *p, uint32_t version,
             elements *= t.sizes[i];
         }
     }
-    t.logical_bytes = (uint32_t)((elements * bits[t.format] + 7) / 8);
+    t.logical_bytes = (uint32_t)((elements * bits + 7) / 8);
     if (version == NBG_MODEL_DIRECTORY_VERSION) {
         if (t.quantization == 1) t.fixed_position = i32(p + 40);
         if (t.quantization == 2) {

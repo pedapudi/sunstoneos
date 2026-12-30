@@ -60,6 +60,7 @@ int sp_convert(uint32_t rows, uint32_t cols, uint32_t channels, int fraction, in
 uint32_t sp_unit(uint32_t op, uint32_t dst, uint32_t a, uint32_t b);
 void sp_pair(uint32_t *p, uint32_t lo, uint32_t hi);
 float sp_half(uint16_t h);
+uint16_t sp_narrow(float value);
 
 /* The SP reduces adjacent pairs in each 16-lane group before adding
  * group results in order. Zero-pad the last group of each tile. */

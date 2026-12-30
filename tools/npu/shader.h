@@ -25,13 +25,34 @@ int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out, enum npu_si
 
 /* Validate and size the node list before encoding. The input and
  * result indices are bytes, giving 256 values in program order. */
-enum expression_op { EX_ADD, EX_SUB, EX_MUL, EX_MIN, EX_MAX, EX_FLOOR, EX_NEG, EX_ABS, EX_RELU };
-struct shader_node { uint8_t op, a, b; };
-uint32_t shader_expression_bytes(unsigned inputs, unsigned count, const struct shader_node *nodes);
-unsigned shader_decode_expression(unsigned inputs, const uint8_t *program, size_t bytes,
-                                  struct shader_node nodes[256]);
-int shader_expression(unsigned inputs, unsigned count, const struct shader_node *nodes,
-                      uint32_t width, uint32_t rows, uint32_t *code, uint32_t *state);
+enum { EX_F32 = 0, EX_F16 = 1, EX_I32 = 8, EX_BOOL = 16 }; /* NBG port formats */
+/* EX_GT through EX_NE follow the six SET conditions in ISA order. */
+enum expression_op { EX_ADD, EX_SUB, EX_MUL, EX_MIN, EX_MAX, EX_FLOOR, EX_NEG, EX_ABS, EX_RELU,
+                     EX_CEIL, EX_SIGN, EX_GT, EX_LT, EX_GE, EX_LE, EX_EQ, EX_NE, EX_WHERE,
+                     EX_DIV, EX_SQRT, EX_RSQRT, EX_RECIPROCAL, EX_EXP, EX_LOG, EX_COUNT };
+static inline int expression_has_b(unsigned op)
+{
+    return op <= EX_MAX || (op >= EX_GT && op <= EX_DIV);
+}
+struct shader_node { uint8_t op, a, b, c; };
+uint32_t shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes);
+uint32_t shader_expression_state_bytes(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes);
+/* Model the rounded base conversion. Native math can differ in the low bits. */
+float shader_expression_exp(float x);
+float shader_expression_log(float x); /* Positive normal input. */
+unsigned shader_decode_expression(unsigned format, unsigned inputs, const uint8_t *program, size_t bytes,
+                                  struct shader_node nodes[256], unsigned *scalars);
+int shader_expression(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes,
+                      const uint32_t *repeat, uint32_t width, uint32_t rows, uint32_t *code, uint32_t *state);
+
+enum npu_reduction { REDUCE_SUM, REDUCE_MEAN, REDUCE_MAX, REDUCE_MIN };
+enum { SHADER_REDUCE_STATE_BYTES = (6 + 5*6 + 8 + 74)*4 };
+uint32_t shader_reduce_bytes(enum npu_reduction, uint32_t cols);
+int shader_reduce(enum npu_reduction, uint32_t rows, uint32_t cols, uint32_t *code, uint32_t *state);
+
+enum { CAST_STATE_BYTES = (6 + 6*10 + 8 + 74)*4 };
+uint32_t shader_cast_program(unsigned src, unsigned dst, uint32_t code[64]);
+void shader_cast_state(unsigned src, unsigned dst, uint32_t width, uint32_t rows, uint32_t bytes, uint32_t *state);
 
 /* Internal encoding for validated static kernels. A destination of
  * UINT32_MAX means no writeback. Uniform offsets count words from d800.

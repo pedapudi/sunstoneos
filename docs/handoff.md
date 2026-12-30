@@ -8,7 +8,10 @@ The [subsystem index](#subsystem-status) links to current limits and evidence.
 
 [Issue 38](https://github.com/pedapudi/sunstoneos/issues/38) records the published v0.1 source.
 [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks the
-source-built NPU toolkit. On 3-1 the [graph application](status/npu.md)
+source-built NPU toolkit. [Typed graph execution](npu-conformance.md#typed-graphs)
+on 3-1 matched two LiteRT graphs and ONNX LogSoftmax. Keep the packed
+integer store out of word outputs even if the simulator accepts it.
+The [graph application](status/npu.md)
 compiled 29 binaries. [LeNet](npu-conformance.md#lenet) ran with linked
 Softmax. [ShuffleNetV2](npu-conformance.md#rebuilt-shufflenetv2) matched
 five score pairs at 2.65 ms per image against 2.95 ms for the published

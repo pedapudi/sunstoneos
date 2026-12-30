@@ -27,12 +27,21 @@ int npu_emulate_buffer(struct npu_workspace *, struct npu_buffer canonical, cons
                        const void *input, size_t in_bytes, void *output, size_t out_bytes,
                        const struct npu_cancel *, enum npu_sin_mode);
 
-/* Up to eight equal-shape inputs precede the results. Each operand
- * indexes an earlier value. Repeat the index for a unary operation.
- * Round to binary16 after each node, saturate overflow and flush
- * subnormals to +0. Only the final result leaves the shader. */
-size_t npu_expression(struct npu_buffer, unsigned rank, const uint32_t *sizes, unsigned inputs,
-                      unsigned count, const struct shader_node *nodes);
+/* Up to eight sources precede the results. Equal-shape runtime inputs
+ * come first, then packed constant spans in the same input format.
+ * A constant supplies a scalar, a repeated row or the full image. All
+ * repeated rows share one width and fit a 16-bit width and row count.
+ * Each operand indexes an earlier value. Repeat the first index for unused operands.
+ * EX_F16 rounds each node, saturates overflow and flushes subnormals
+ * to +0. EX_F32 keeps finite binary32 values. Comparisons yield 0 or 1.
+ * Div and reciprocal require nonzero denominators, sqrt nonnegative
+ * inputs and rsqrt and log positive inputs after flushing subnormals.
+ * Exp and log use native base-2 math and binary32 conversion constants.
+ * Where takes a comparison followed by the true and false alternatives.
+ * EX_BOOL takes binary32 inputs and stores a final comparison as BOOL8. */
+struct nbg_span;
+size_t npu_expression(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes, unsigned runtime,
+                      unsigned constants, const struct nbg_span *data, unsigned count, const struct shader_node *nodes);
 
 /* Unit input scales and a binary16 store for Add and Sub. */
 size_t npu_half_binary(struct npu_buffer, enum npu_op, unsigned na, const uint32_t *a,
@@ -52,6 +61,16 @@ size_t npu_pad_channels(struct npu_buffer, const uint32_t size[3], uint32_t befo
                         struct npu_affine q, int sign, unsigned fill);
 size_t npu_slice_channels(struct npu_buffer, const uint32_t size[3], uint32_t first, uint32_t count,
                           struct npu_affine q, int sign);
+/* Finite binary16. Each output consumes 1..8191 adjacent inputs.
+ * Sum in binary32, multiply by the binary32 reciprocal for Mean, then
+ * round to binary16. The SP flushes subnormals. Shapes are innermost first. */
+extern const char npu_reductions[][sizeof "mean"];
+size_t npu_reduce(struct npu_buffer, enum npu_reduction, unsigned rank, const uint32_t *sizes,
+                  unsigned out_rank, const uint32_t *result);
+/* Finite binary32. Sum and Mean accumulate rounded addition errors
+ * separately. Like expression-f32, arithmetic flushes subnormals. */
+size_t npu_reduce_f32(struct npu_buffer, enum npu_reduction, unsigned rank, const uint32_t *sizes,
+                      unsigned out_rank, const uint32_t *result);
 size_t npu_mean_bytes(struct npu_buffer, const uint32_t size[3], struct npu_affine input,
                       struct npu_affine output, int sign, int away);
 size_t npu_encode_add(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3], int sign);

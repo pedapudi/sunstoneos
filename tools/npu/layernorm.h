@@ -14,6 +14,9 @@ unsigned npu_layernorm_steps(uint32_t rows, uint32_t cols);
 unsigned npu_layernorm_patches(uint32_t rows, uint32_t cols);
 unsigned npu_layernorm_states(uint32_t rows, uint32_t cols);
 
+/* Positive normal input. Also used by binary32 expression emulation. */
+double npu_inverse_root(float x);
+
 /* Each beta and gamma must remain finite in output code units. */
 int npu_layernorm_parameters(uint32_t cols, const float *beta, const float *gamma, unsigned output_fl);
 

@@ -48,6 +48,9 @@ struct nbg_model {
     struct nbg_section sections[NBG_SECTION_COUNT];
 };
 
+/* Scalar width of an NBG wire format. Zero denotes an unknown format. */
+unsigned nbg_format_bits(uint32_t format);
+
 struct nbg_tensor {
     uint32_t dimensions, sizes[6], format, buffer_type, quantization;
     int32_t fixed_position;

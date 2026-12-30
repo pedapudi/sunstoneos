@@ -6,6 +6,33 @@ changes and four repeats). The five remaining inputs matched through
 both the published ShuffleNetV2 graph and a [rebuild from quantized
 filters](#rebuilt-shufflenetv2). The original floating-point model is unavailable.
 
+## Typed graphs
+
+On 3-1 a SunstoneOS application ran two LiteRT graphs and one ONNX graph
+as a [single submission](evidence/npu.jsonl) with 29 stages and 30 links
+(`1798588736302497089-56fbea64`). The two LiteRT graphs exercised a runtime
+Gather followed by split, join, slicing and reduction, plus a comparison
+and selection between arithmetic expressions. All three LiteRT outputs
+matched the TFLite 2.14 reference interpreter. All four results matched
+the source emulator byte for byte. For logits [0, −18, −18] the NPU
+returned −3.0459983 × 10⁻⁸ for the leading log probability. Adding the
+two small exponentials to one before taking the log would round it to zero.
+
+The SDK simulator accepted a masked integer store that left stale data
+on hardware. Using the scalar word transfer from the expression kernel
+fixed all twelve casts between binary16, binary32, INT32 and BOOL on 513
+values per direction (`1798587922442682567-e772d194`). For Gather the
+shader also masks invalid rows before address generation. The linked
+binary32 result matched 448 bytes with signed INT64 indices, including
+negative indices and the extension that zeros invalid rows
+(`1798587976435730804-b0d1faee`).
+
+These are functional checks. Binary32 expressions assume finite operands
+and results in the domain of each operation. The A733 flushes subnormal
+arithmetic operands to signed zero. Exp and Log use base conversion and
+can differ in low bits. The emulator rejects invalid domains and nonfinite
+expressions. Cast has a separate bit-level path.
+
 ## Replay without Docker
 
 With the [board fixtures](../tools/npu-conformance-references.json) installed,

@@ -12,6 +12,20 @@ The loader [decodes](nbg-model.md), [checks](nbg-checksum.md) and
 
 ## Graph boundaries and memory
 
+The two host importers share a [typed lowering pass](../tools/npu/tensor_ops.py).
+LiteRT contributes its tensor order, constants and operator options. ONNX
+provides schemas, shape inference and function bodies at the requested
+opset. The compiler evaluates constant subgraphs, then turns live operations
+into transfers, expressions, reductions and specialized kernels. An input
+can determine a shape or a type without becoming a device buffer.
+
+For example, reducing the middle axis of a three-dimensional tensor first
+moves that axis to the end. The reduction then reads contiguous rows and
+writes the requested output shape. A comparison consumed within an
+expression stays in registers. If an application also asks for its mask,
+the compiler stores the mask as bytes and converts it for later arithmetic.
+The [device comparison](npu-conformance.md#typed-graphs) covers both paths.
+
 The unit of compilation is an operation on typed tensors. The importer
 determines shapes and scale factors. The C encoder lowers a legal operation
 to device commands. A command can cover one row group or output bank.

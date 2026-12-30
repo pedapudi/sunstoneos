@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Compile a UINT8 or INT8 TFLite graph to an A733 pack or export ONNX.
+"""Compile a static TFLite graph to an A733 pack or export ONNX.
 
 Requires NumPy, ONNX and the optional tflite schema package (tested with
 tflite 2.18.0 and flatbuffers 26.12.11). A variable batch is fixed at
-one. Feed vectors and sequences in their original order. Transpose images
-to NCHW or use --keep-rgb for interleaved input. Target requantization
-can differ from TFLite's fixed-point rounding. Use --cpu-detection to
-split a supported detector into a byte-output graph and a CPU decoder
-configuration.
+one. FLOAT32 and FLOAT16 graphs keep LiteRT tensor order. For UINT8 and
+INT8 images, transpose to NCHW or use --keep-rgb for interleaved input.
+Target requantization can differ from TFLite's fixed-point rounding.
+Use --cpu-detection to split a supported detector into a byte-output
+graph and a CPU decoder configuration.
 """
 import argparse
 import math
@@ -419,6 +419,259 @@ def binary_codes(kind, x, left, k, right, y, limits):
     return np.clip(v + yz, *limits).astype(dtype)
 
 
+def options(op, cls, i, *, optional):
+    tab = op.BuiltinOptions()
+    if tab:
+        valid = cls and op.BuiltinOptionsType() == getattr(tf.BuiltinOptions, cls.__name__)
+    else:
+        valid = not op.BuiltinOptionsType() and (cls is None or optional)
+    if (not valid or op.CustomOptionsLength() or op.LargeCustomOptionsSize()
+            or op.MutatingVariableInputsLength() or op.BuiltinOptions2Type()):
+        raise ValueError(f'expected static dataflow with standard options at operator {i}')
+    if tab:
+        opts = cls()
+        opts.Init(tab.Bytes, tab.Pos)
+        return opts
+
+
+def check_reshape(before, after, dims):
+    if (dims.shape != (len(after),) or math.prod(before) != math.prod(after)
+            or (dims == -1).sum() > 1 or ((dims != -1) & (dims != after)).any()):
+        raise ValueError('expected a constant reshape matching the output')
+
+
+def slice_bounds(before, start, end, step, opts):
+    if (start.ndim != 1 or start.size > len(before) or start.shape != end.shape or start.shape != step.shape
+            or (step <= 0).any() or opts.Offset() or opts.ShrinkAxisMask() or opts.NewAxisMask() or opts.EllipsisMask()):
+        raise ValueError('expected a rank-preserving positive-stride slice')
+    axes = np.arange(start.size)
+    return (np.where(opts.BeginMask() >> axes & 1, 0, start),
+            np.where(opts.EndMask() >> axes & 1, before[:end.size], end))
+
+
+def checked_model(graph):
+    result = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 19)])
+    onnx.checker.check_model(result, full_check=True)
+    return result
+
+
+# These operators use the same axis order in LiteRT and ONNX. Preserve all
+# dimensions, including NHWC images, until the ONNX compiler plans the moves.
+PLAIN = {tf.TensorType.FLOAT32: '<f4', tf.TensorType.FLOAT16: '<f2', tf.TensorType.BOOL: '?',
+         tf.TensorType.INT32: '<i4', tf.TensorType.INT64: '<i8'}
+REDUCE = {OP.MEAN: 'ReduceMean', OP.SUM: 'ReduceSum', OP.REDUCE_MAX: 'ReduceMax', OP.REDUCE_MIN: 'ReduceMin'}
+FLOAT_OPS = {
+    OP.ADD: ('Add', tf.AddOptions, 2), OP.MUL: ('Mul', tf.MulOptions, 2), OP.SUB: ('Sub', tf.SubOptions, 2),
+    OP.DIV: ('Div', tf.DivOptions, 2), OP.SQUARE: ('Mul', tf.SquareOptions, 1),
+    OP.SQUARED_DIFFERENCE: ('Sub', tf.SquaredDifferenceOptions, 2),
+    OP.ABS: ('Abs', tf.AbsOptions, 1), OP.NEG: ('Neg', tf.NegOptions, 1),
+    OP.FLOOR: ('Floor', None, 1), OP.CEIL: ('Ceil', None, 1), OP.SIGN: ('Sign', tf.SignOptions, 1),
+    OP.SIN: ('Sin', None, 1), OP.EXP: ('Exp', tf.ExpOptions, 1), OP.SQRT: ('Sqrt', None, 1),
+    OP.LOGISTIC: ('Sigmoid', None, 1), OP.TANH: ('Tanh', None, 1), OP.SOFTMAX: ('Softmax', tf.SoftmaxOptions, 1),
+    OP.MINIMUM: ('Min', tf.MaximumMinimumOptions, 2), OP.MAXIMUM: ('Max', tf.MaximumMinimumOptions, 2),
+    **dict.fromkeys(RELU_LIMITS, ('Relu', None, 1)),
+    OP.GREATER: ('Greater', tf.GreaterOptions, 2), OP.LESS: ('Less', tf.LessOptions, 2),
+    OP.GREATER_EQUAL: ('GreaterOrEqual', tf.GreaterEqualOptions, 2),
+    OP.LESS_EQUAL: ('LessOrEqual', tf.LessEqualOptions, 2), OP.EQUAL: ('Equal', tf.EqualOptions, 2),
+    OP.SELECT: ('Where', tf.SelectOptions, 3), OP.SELECT_V2: ('Where', tf.SelectV2Options, 3),
+    **{k: (name, tf.ReducerOptions, 2) for k, name in REDUCE.items()},
+    OP.RESHAPE: ('Reshape', tf.ReshapeOptions, None), OP.SQUEEZE: ('Squeeze', tf.SqueezeOptions, 1),
+    OP.EXPAND_DIMS: ('Unsqueeze', tf.ExpandDimsOptions, 2), OP.TRANSPOSE: ('Transpose', tf.TransposeOptions, 2),
+    OP.GATHER: ('Gather', tf.GatherOptions, 2), OP.CONCATENATION: ('Concat', tf.ConcatenationOptions, None),
+    OP.SPLIT: ('Split', tf.SplitOptions, 2), OP.SPLIT_V: ('Split', tf.SplitVOptions, 3),
+    OP.SLICE: ('Slice', tf.SliceOptions, 3), OP.STRIDED_SLICE: ('Slice', tf.StridedSliceOptions, 4),
+    OP.CAST: ('Cast', tf.CastOptions, 1), OP.DEQUANTIZE: ('Cast', tf.DequantizeOptions, 1),
+}
+REQUIRED_OPTIONS = (*BINARY, OP.DIV, OP.CONCATENATION, OP.SPLIT, OP.SPLIT_V, OP.SOFTMAX,
+                    OP.STRIDED_SLICE, OP.GATHER, *REDUCE)
+
+# Higher builtin versions used for wider ranks, boolean tensors and half conversion.
+EXTRA_VERSIONS = {
+    OP.TRANSPOSE: (3, 4, 6), OP.SLICE: (5,), OP.STRIDED_SLICE: (3, 4), OP.SELECT: (3,),
+    OP.GATHER: (3,), OP.SUB: (3,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,), OP.DIV: (2,),
+    OP.DEQUANTIZE: (3,), OP.CAST: (5,),
+}
+
+
+def float_graph(model, inputs, outputs, operations):
+    g = model.Subgraphs(0)
+    nodes, constants, values = [], {}, {}
+    names = {index: f'x{i or ""}' for i, index in enumerate(inputs)}
+    names.update(outputs)
+
+    def name(j):
+        return names.get(j, f'v{j}')
+
+    def tensor(j, runtime=False):
+        if not 0 <= j < g.TensorsLength() or g.Tensors(j).Type() not in PLAIN:
+            raise ValueError(f'expected an unquantized tensor at {j}')
+        t = dense(model, j, g.Tensors(j).Type(), scalar=True, batch_one=runtime)
+        q = t.Quantization()
+        if q and (q.DetailsType() or q.ScaleLength() or q.ZeroPointLength()):
+            raise ValueError(f'expected an unquantized tensor at {j}')
+        return t
+
+    def define(j):
+        t = tensor(j, True)
+        if j in values or name(j) in constants or model.Buffers(t.Buffer()).DataLength():
+            raise ValueError(f'expected a distinct runtime tensor at {j}')
+        dtype = helper.np_dtype_to_tensor_dtype(np.dtype(PLAIN[t.Type()]))
+        values[j] = helper.make_tensor_value_info(name(j), dtype, shape(t))
+
+    def store(key, array):
+        constants[key] = array
+        return key
+
+    def integers(j):
+        if name(j) not in constants:
+            raise ValueError(f'expected constant axes or dimensions at {j}')
+        data = constants[name(j)]
+        if data.dtype.kind != 'i' or data.ndim > 1:
+            raise ValueError(f'expected integer axes or dimensions at {j}')
+        return data.reshape(-1).astype('i8')
+
+    for j in inputs:
+        define(j)
+    for i in operations:
+        op = g.Operators(i)
+        if op.OpcodeIndex() >= model.OperatorCodesLength():
+            raise ValueError('invalid opcode index')
+        code = model.OperatorCodes(op.OpcodeIndex())
+        kind = code.BuiltinCode()
+        if kind not in FLOAT_OPS or code.Version() not in (1, *EXTRA_VERSIONS.get(kind, ())):
+            raise ValueError(f'unsupported floating-point builtin at operator {i}')
+        typ, cls, count = FLOAT_OPS[kind]
+        if (not op.InputsLength() or not op.OutputsLength() or count and op.InputsLength() != count
+                or typ != 'Split' and op.OutputsLength() != 1):
+            raise ValueError(f'invalid operands at operator {i}')
+        opts = options(op, cls, i, optional=kind not in REQUIRED_OPTIONS)
+        args, results = list(op.InputsAsNumpy()), list(op.OutputsAsNumpy())
+        for j in args:
+            if j not in values and name(j) not in constants:
+                t = tensor(j)
+                buf = model.Buffers(t.Buffer())
+                if not buf.DataLength():
+                    raise ValueError(f'missing producer for tensor {j}')
+                store(name(j), buf.DataAsNumpy().view(PLAIN[t.Type()]).reshape(shape(t)))
+        for j in results:
+            define(j)
+        xs, ys = list(map(name, args)), list(map(name, results))
+        x, y = xs[0], ys[0]
+        before = shape(g.Tensors(args[0]))
+        attrs = {}
+        if kind == OP.SQUARE:
+            xs = [x, x]
+        elif kind == OP.SQUARED_DIFFERENCE:
+            nodes.append(helper.make_node('Sub', xs, [y + '_diff']))
+            typ, xs = 'Mul', [y + '_diff'] * 2
+        elif kind == OP.SOFTMAX and opts.Beta() != 1:
+            raise ValueError('expected unit-temperature Softmax')
+        elif kind == OP.SELECT and before and before != shape(g.Tensors(args[1])):
+            # Legacy SELECT applies a vector mask to leading rows. SELECT_V2
+            # instead uses trailing-axis broadcasting, like ONNX Where.
+            if len(before) != 1 or before[0] != g.Tensors(args[1]).Shape(0):
+                raise ValueError('expected one condition per row')
+            row = before + (1,) * (g.Tensors(args[1]).ShapeLength()-1)
+            nodes.append(helper.make_node('Reshape', [x, store(y + '_row', np.array(row, 'i8'))], [y + '_mask']))
+            xs[0] = y + '_mask'
+        elif kind in REDUCE or kind == OP.EXPAND_DIMS:
+            xs[1] = store(y + '_axes', integers(args[1]))
+            if kind in REDUCE:
+                attrs['keepdims'] = int(opts.KeepDims())
+        elif kind == OP.RESHAPE:
+            if len(args) == 2:
+                dims = integers(args[1])
+            elif len(args) == 1 and opts:
+                dims = np.array([opts.NewShape(k) for k in range(opts.NewShapeLength())], 'i8')
+            else:
+                raise ValueError('expected static reshape dimensions')
+            after = shape(g.Tensors(results[0]))
+            check_reshape(before, after, dims)
+            xs = [x, store(y + '_shape', np.asarray(after, 'i8'))]
+        elif kind == OP.SQUEEZE and opts and opts.SqueezeDimsLength():
+            xs.append(store(y + '_axes', opts.SqueezeDimsAsNumpy().astype('i8')))
+        elif kind == OP.TRANSPOSE:
+            xs, attrs['perm'] = [x], integers(args[1]).tolist()
+            if sorted(attrs['perm']) != list(range(len(before))):
+                raise ValueError('expected a permutation of all input axes')
+        elif kind in (OP.GATHER, OP.CONCATENATION):
+            if kind == OP.GATHER and opts.BatchDims():
+                raise ValueError('expected Gather without batch dimensions')
+            attrs['axis'] = opts.Axis()
+        elif typ == 'Split':
+            axis, data = (args[0], args[1]) if kind == OP.SPLIT else (args[2], args[0])
+            a = attrs['axis'] = integers(axis).item()
+            extent = shape(g.Tensors(data))[a]
+            if opts.NumSplits() != len(ys):
+                raise ValueError('expected one result per split')
+            if kind == OP.SPLIT:
+                if extent % len(ys):
+                    raise ValueError('expected equal splits')
+                sizes = np.full(len(ys), extent // len(ys), 'i8')
+            else:
+                sizes = integers(args[1])
+                if sizes.size != len(ys) or (sizes == -1).sum() > 1 or (sizes < -1).any():
+                    raise ValueError('invalid split lengths')
+                sizes[sizes == -1] = extent - sizes[sizes >= 0].sum()
+                if (sizes <= 0).any() or sizes.sum() != extent:
+                    raise ValueError('expected split lengths covering the input')
+            xs = [name(data), store(y + '_sizes', sizes)]
+        elif typ == 'Slice':
+            start, end = map(integers, args[1:3])
+            if kind == OP.SLICE:
+                if (start.shape != (len(before),) or end.shape != start.shape or (start < 0).any()
+                        or (end < -1).any()):
+                    raise ValueError('expected one valid start and length per axis')
+                if (start >= before).any() or (end > before - start).any():
+                    raise ValueError('slice exceeds the input')
+                end = np.where(end == -1, before, start + end)
+            else:
+                step = integers(args[3])
+                start, end = slice_bounds(before, start, end, step, opts)
+            xs = [x, store(y + '_start', start), store(y + '_end', end)]
+            if kind == OP.STRIDED_SLICE:
+                xs.extend(['', store(y + '_steps', step)])
+        elif typ == 'Cast':
+            a, b = g.Tensors(args[0]).Type(), g.Tensors(results[0]).Type()
+            if kind == OP.DEQUANTIZE and (a, b) != (tf.TensorType.FLOAT16, tf.TensorType.FLOAT32):
+                raise ValueError('expected FLOAT16 to FLOAT32 conversion')
+            if kind == OP.DEQUANTIZE and x in constants and results[0] not in outputs:
+                # LiteRT stores some FLOAT32 weights as half constants followed
+                # by exact widening. Keep them as initializers in ONNX.
+                if before != shape(g.Tensors(results[0])):
+                    raise ValueError('expected unchanged shape through DEQUANTIZE')
+                store(y, constants[x].astype('f4'))
+                del values[results[0]]
+                continue
+            if kind == OP.CAST and opts and (opts.InDataType(), opts.OutDataType()) != (a, b):
+                raise ValueError('Cast options disagree with tensor types')
+            attrs['to'] = values[results[0]].type.tensor_type.elem_type
+
+        activation = opts.FusedActivationFunction() if hasattr(opts, 'FusedActivationFunction') else ACT.NONE
+        if activation and activation not in FUSED:
+            raise ValueError('unsupported fused activation')
+        if kind not in RELU_LIMITS:
+            nodes.append(helper.make_node(typ, xs, [y + '_raw'] if activation else ys, **attrs))
+            x = y + '_raw'
+        if activation or kind in RELU_LIMITS:
+            lo, hi = RELU_LIMITS[FUSED[activation] if activation else kind]
+            dtype = PLAIN[g.Tensors(results[0]).Type()]
+            lower = y if hi is None else y + '_lower'
+            if lo == 0:
+                nodes.append(helper.make_node('Relu', [x], [lower]))
+            else:
+                nodes.append(helper.make_node('Max', [x, store(y + '_lo', np.array(lo, dtype))], [lower]))
+            if hi is not None:
+                nodes.append(helper.make_node('Min', [lower, store(y + '_hi', np.array(hi, dtype))], [y]))
+
+    if not values.keys() >= outputs.keys():
+        raise ValueError('missing output producer')
+    used = {x for node in nodes for x in node.input}
+    tensors = [numpy_helper.from_array(v, k) for k, v in constants.items() if k in used]
+    return helper.make_graph(nodes, 'tflite', [values.pop(j) for j in inputs], [values.pop(j) for j in outputs],
+                             tensors, value_info=values.values())
+
+
 def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, int8_rounding=False):
     model = read_model(data)
     g = model.Subgraphs(0)
@@ -451,6 +704,12 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             raise ValueError('supply exactly the inputs needed by the requested outputs')
     if not inputs or set(outputs).intersection(inputs):
         raise ValueError('expected outputs computed from inputs')
+    if any(not 0 <= i < g.TensorsLength() for i in inputs):
+        raise ValueError('invalid input tensor index')
+    if all(g.Tensors(i).Type() in PLAIN for i in inputs):
+        if keep_rgb or int8_rounding:
+            raise ValueError('--keep-rgb and --int8-rounding apply to byte graphs')
+        return checked_model(float_graph(model, inputs, names, operations))
     nodes, tensors, values = [], [], []
 
     def tensor(i, dtype):
@@ -625,26 +884,15 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         versions = (1, version) if kind in (OP.QUANTIZE, OP.LEAKY_RELU) else (version,)
         if code.Version() not in versions:
             raise ValueError(f'unsupported builtin or version at operator {i}')
-        tab = op.BuiltinOptions()
-        if tab:
-            valid_options = cls and op.BuiltinOptionsType() == getattr(tf.BuiltinOptions, cls.__name__)
-        else:
-            valid_options = (not op.BuiltinOptionsType() and (cls is None or kind in (
-                OP.CAST, OP.RESHAPE, OP.QUANTIZE, OP.ABS, OP.EXP, OP.HARD_SWISH, OP.TRANSPOSE)))
-        if (op.OutputsLength() != 1 or op.Outputs(0) in runtime or op.Outputs(0) in folded or op.Outputs(0) in casts
-                or op.CustomOptionsLength() or op.LargeCustomOptionsSize()
-                or not valid_options
-                or op.MutatingVariableInputsLength() or op.BuiltinOptions2Type()):
-            raise ValueError(f'expected static dataflow with standard options at operator {i}')
-        opts = None
-        if tab:
-            opts = cls()
-            opts.Init(tab.Bytes, tab.Pos)
+        if op.OutputsLength() != 1 or op.Outputs(0) in runtime or op.Outputs(0) in folded or op.Outputs(0) in casts:
+            raise ValueError(f'expected a distinct result at operator {i}')
+        opts = options(op, cls, i, optional=kind in (
+            OP.CAST, OP.RESHAPE, OP.QUANTIZE, OP.ABS, OP.EXP, OP.HARD_SWISH, OP.TRANSPOSE))
         index = op.Outputs(0)
         if kind == OP.CAST:
             t = dense(model, index, tf.TensorType.FLOAT32, batch_one=True)
             if (sources[0] not in raw or shape(t) != shape(x) or model.Buffers(t.Buffer()).DataLength()
-                    or tab and (opts.InDataType() != x.Type() or opts.OutDataType() != t.Type())):
+                    or opts and (opts.InDataType() != x.Type() or opts.OutDataType() != t.Type())):
                 raise ValueError('expected raw UINT8 input cast to float32')
             casts[index] = sources[0]
             continue
@@ -743,13 +991,9 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 nodes.append(helper.make_node('Transpose', [src], [dst], perm=order))
         elif kind == OP.STRIDED_SLICE:
             start, end, step = (constant(tensor(op.Inputs(j), tf.TensorType.INT32)) for j in (1, 2, 3))
-            if (start.ndim != 1 or start.size > len(before) or start.shape != end.shape
-                    or start.shape != step.shape or (step != 1).any() or opts.Offset()
-                    or opts.ShrinkAxisMask() or opts.NewAxisMask() or opts.EllipsisMask()):
-                raise ValueError('expected a rank-preserving unit-stride slice')
-            axes = np.arange(start.size)
-            start = np.where(opts.BeginMask() >> axes & 1, 0, start)
-            end = np.where(opts.EndMask() >> axes & 1, before[:end.size], end)
+            start, end = slice_bounds(before, start, end, step, opts)
+            if (step != 1).any():
+                raise ValueError('expected a unit-stride byte slice')
             axes = np.asarray(layout[:start.size])
             args = [store(dst + key, a.astype('i8')) for key, a in
                     (('_starts', start), ('_ends', end), ('_axes', axes))]
@@ -840,9 +1084,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                               join, helper.make_node('QuantizeLinear', [total, *yq], [dst])])
         elif kind == OP.RESHAPE:
             dims = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
-            if (dims.shape != (len(after),) or math.prod(before) != math.prod(after)
-                    or (dims == -1).sum() > 1 or ((dims != -1) & (dims != after)).any()):
-                raise ValueError('expected a constant reshape matching the output')
+            check_reshape(before, after, dims)
             if not logical and before[1:3] == (1, 1) and after == (1, before[-1]):
                 nodes.append(helper.make_node('Flatten', [src], [dst], axis=1))
             else:
@@ -990,9 +1232,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             annotation = graph.quantization_annotation.add(tensor_name=name)
             for key, value in zip(('SCALE_TENSOR', 'ZERO_POINT_TENSOR'), params):
                 annotation.quant_parameter_tensor_names.add(key=key, value=value)
-    result = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 19)])
-    onnx.checker.check_model(result, full_check=True)
-    return result
+    return checked_model(graph)
 
 
 def main():
@@ -1008,7 +1248,7 @@ def main():
     parser.add_argument('--int8-rounding', action='store_true',
                         help='use TFLite integer rounding for INT8 filters, Add, Mul, Quantize and global averages')
     parser.add_argument('--input-tensors', type=int, nargs='+', metavar='INDEX',
-                        help='replace the model inputs with these byte tensors, in input order')
+                        help='replace the model inputs with these tensors, in input order')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--cpu-detection', metavar='HEADER', type=Path,
                        help='export byte box and score rows and write a CPU fast NMS header')

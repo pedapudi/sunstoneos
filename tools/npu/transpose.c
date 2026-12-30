@@ -69,7 +69,7 @@ static void transpose(uint32_t *d, uint32_t rows, uint32_t cols,
                       uint32_t tile_rows, uint32_t tile_cols, uint32_t cell)
 {
     /* Tiles retain the full tensor strides. Words 11 and 12 store
-     * row pitch bits 16..27 followed by plane pitch bits 16..31. */
+     * row pitch bits 16..27 followed by the high plane pitch bits. */
     const uint32_t plane = cell * rows * cols;
     const uint32_t src = cell * cols, dst = cell * rows;
     memset(d, 0, 48 * sizeof(*d));
@@ -156,14 +156,16 @@ static uint32_t split(uint32_t n, uint32_t tiles, uint32_t tile, uint32_t *first
 }
 
 /* Each half of free SRAM holds two packed tiles, one plane at a
- * time. Both scratch pitches must fit in 16 bits. The external row
- * pitches use 28 bits and the tile dimensions use 13. */
+ * time. Both scratch pitches must fit in 16 bits. On this 32-bit
+ * target NT sign-extends 28-bit row pitches and uses 28 unsigned
+ * bits to step between planes. Tile dimensions use 13 bits. */
 enum { WINDOW = (SRAM_END - SRAM_BASE) / 2, TILE_LIMIT = 8191 };
 
 static uint32_t byte_grid(struct npu_byte_matrix m, uint32_t *across, uint32_t *down)
 {
     if (!m.planes || !m.rows || !m.cols || !m.cell || m.cell > UINT16_MAX ||
-        m.rows > ((1u << 28)-1) / m.cell || m.cols > ((1u << 28)-1) / m.cell ||
+        m.rows > ((1u << 27)-1) / m.cell || m.cols > ((1u << 27)-1) / m.cell ||
+        (m.planes > 1 && m.rows > ((1u << 28)-1) / m.cols / m.cell) ||
         m.planes > UINT32_MAX / m.rows / m.cols / m.cell) return 0;
     uint32_t side = UINT16_MAX / m.cell;
     if (side > TILE_LIMIT) side = TILE_LIMIT;
