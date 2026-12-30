@@ -182,7 +182,9 @@ All 640 bytes for 20 input pairs matched NumPy with arithmetic NaNs
 canonicalized to a positive quiet NaN. The job took 841 µs. It exercises
 overflow, gradual underflow, signed zero, cancellation and halfway rounding.
 The host graph and binary interpreters also matched 1,241 pairs per operation,
-comparing NaNs by class. This software path has substantial dispatch cost.
+comparing NaNs by class. With a fused leading-zero count,
+[run 1798626969311541577-84288a6d](evidence/npu.jsonl) matched the same
+640 bytes in 635 µs with 181 graphs and 315 edges. Both are single runs.
 
 [Run 1798625349986988068-dbb033c6](evidence/npu.jsonl) on 3-1 joined 24
 graphs for binary64 comparison, sign, classification and selection. All
@@ -192,7 +194,6 @@ a selected NaN payload. Both thermal reads reported the same clear sample.
 [Run 1798623200873554125-d423e179](evidence/npu.jsonl) on 3-1 gathered three
 rows of two binary64 values and reinterpreted them as UINT64. Both outputs
 preserved all six bit patterns in 20 µs, including two distinct NaN payloads.
-This tests data movement. Binary64 arithmetic remains unsupported.
 
 On 3-1, [run 1798622654398442253-dd66cf1a](evidence/npu.jsonl) decoded
 six Q5_1 blocks into a 2×3×32 FP32 tensor and wrote it into a 2×5×32

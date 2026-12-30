@@ -1538,7 +1538,7 @@ def _guard_logcumsumexp(graph):
     graph.node.extend(nodes)
 
 
-def expand_standard(model, scale_casts, clz):
+def expand_standard(model, scale_casts, clz, counts):
     """Expand standard function bodies at the imported opset, preserving native lowerings."""
     import onnx
     from onnx import defs, inliner
@@ -1659,7 +1659,7 @@ def expand_standard(model, scale_casts, clz):
         g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))
         if g is not model.graph:
             model.graph.CopyFrom(g)
-        return lower_math(model, scale_casts, byte or (), clz)
+        return lower_math(model, scale_casts, byte or (), clz, counts)
     return model
 
 

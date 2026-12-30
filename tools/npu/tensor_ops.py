@@ -961,7 +961,7 @@ def quant_layout(src, params, attrs, version):
     return axis, 0, broadcast
 
 
-def lower_math(model, scale_casts, byte, clz):
+def lower_math(model, scale_casts, byte, clz, counts):
     """Use ordinary ONNX nodes so these formulas share broadcasting, fusion and reductions."""
     import numeric
     version = model.opset_import[0].version
@@ -1440,6 +1440,26 @@ def lower_math(model, scale_casts, byte, clz):
             raise ValueError('expected inline constants')
         return numpy_helper.to_array(t)
 
+    views = {n.output[0]: n.input[0] for n in g.node
+             if n.op_type in ('Identity', 'Flatten', 'Squeeze', 'Unsqueeze', 'Reshape')}
+    public = {v.name for v in g.input}
+
+    def require_count(x, count, limit):
+        # Pure views preserve both the count and the order of selected values.
+        while x in views:
+            x = views[x]
+        if x not in public:
+            raise ValueError('cannot check a data-dependent length on an internal tensor')
+        t = values[x]
+        floating = t.elem_type in (T.FLOAT, T.DOUBLE, T.FLOAT16, T.BFLOAT16)
+        check = dict(elements=math.prod(d.dim_value for d in t.shape.dim), floating=floating,
+                     count=count, limit=limit)
+        if x in counts and counts[x]['count'] != count:
+            raise ValueError(f'inconsistent nonzero counts for {x!r}')
+        if x in counts:
+            check['limit'] = min(limit, counts[x]['limit'])
+        counts[x] = check
+
     def indexing(n, a):
         op, x, y = n.op_type, n.input[0], n.output[0]
 
@@ -1523,6 +1543,8 @@ def lower_math(model, scale_casts, byte, clz):
             step = n.input[2]
             if step in constants and not coefficient(step).item():
                 raise ValueError('zero Range delta')
+            if step not in constants:
+                require_count(step, 1, 1)
             axis = lit(0, T.INT32)
             dtype = values[x].elem_type
             if dtype == T.FLOAT and a.get('stash_type', T.FLOAT) == T.FLOAT:
@@ -1582,6 +1604,7 @@ def lower_math(model, scale_casts, byte, clz):
                 mask = x if values[x].elem_type == T.BOOL else emit('Cast', x, to=T.BOOL)
             if count > length:
                 raise ValueError(f'{op} result exceeds the number of positions')
+            require_count(arg if op == 'Compress' else x, count, length)
             scores = emit('Cast', mask, to=T.FLOAT)
             if op == 'NonZero' and len(dims) != 1:
                 scores = emit('Reshape', scores, vector([length]))
@@ -2028,6 +2051,7 @@ def lower_math(model, scale_casts, byte, clz):
                         constants[wide[x]] = g.initializer[-1]
                     else:
                         emit('Cast', x, to=T.FLOAT, dst=wide[x])
+                        views[wide[x]] = x  # Promotion preserves zero and nonzero values.
                 n.input[i] = wide[x]
         result.append(n)
         for i, y in enumerate(n.output):

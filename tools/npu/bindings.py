@@ -9,15 +9,17 @@ def header(directory):
     empty = plan.get('empty_outputs', {})
     slots = 0 if empty and not plan['outputs'] else int(json.loads((directory / 'npu.json').read_text())['slots'])
 
+    def escaped(name):
+        # Preserve UTF-8 bytes without treating model names as C identifiers.
+        return ''.join(chr(c) if 32 <= c < 127 and c not in b'"\\?' else f'\\{c:03o}'
+                       for c in name.encode())
+
     def binding(name, address, size, kind):
         slot, port = map(int, address)
         size = int(size)
         if '\0' in name or (name not in empty and not (0 <= slot < slots and port >= 0 and size > 0)):
             raise ValueError(f'invalid {kind} binding for {name!r}')
-        # Preserve UTF-8 bytes without treating model names as C identifiers.
-        text = ''.join(chr(c) if 32 <= c < 127 and c not in b'"\\?' else f'\\{c:03o}'
-                       for c in name.encode())
-        return f'    {{"{text}", {slot}, {port}, {size}, SS_NPU_{kind}}},'
+        return f'    {{"{escaped(name)}", {slot}, {port}, {size}, SS_NPU_{kind}}},'
 
     rows = [binding(k, addr, plan['input_bytes'][k], 'INPUT')
             for k, addrs in plan['inputs'].items() for addr in addrs]
@@ -27,6 +29,28 @@ def header(directory):
         if k in plan['inputs'] or k in plan['outputs'] or 0 not in spec['shape']:
             raise ValueError(f'invalid empty output {k!r}')
         rows.append(binding(k, (0, 0), 0, 'OUTPUT'))
+    checks = []
+    for name, check in plan.get('nonzero', {}).items():
+        size = int(plan['input_bytes'][name])
+        width, remainder = divmod(size, int(check['elements']))
+        limit, expected = int(check['limit']), int(check['count'])
+        if remainder or width not in (1, 2, 4, 8) or not 0 < expected <= limit <= size // width:
+            raise ValueError(f'invalid selection for {name!r}')
+        mask = (1 << (8 * width - bool(check['floating']))) - 1
+        checks.append(f'''    if (!strcmp(name, "{escaped(name)}")) {{
+        if (bytes != {size}) return 0;
+        size_t count = 0;
+        for (size_t i = 0; i < bytes; i += {width}) {{
+            uint64_t word = 0;
+            memcpy(&word, (const unsigned char *)data + i, {width});
+            if (word & {mask:#x}ULL) {{
+                if (i >= {limit * width}) return 0;
+                ++count;
+            }}
+        }}
+        if (count != {expected}) return 0;
+    }}
+''')
     return """/* Generated from plan.json. Link the pack's edges.c once if present. */
 #pragma once
 #include "sunstone_npu_queue.h"
@@ -47,7 +71,7 @@ static inline int npu_model_input(struct ss_npu_queue *q, const ss_npu_handle *p
                                   const char *name, const void *data, size_t bytes)
 {
     if (!name || !data || !parts) return 0;
-    int found = 0;
+%s    int found = 0;
     for (size_t i = 0; i < sizeof npu_model_bindings / sizeof *npu_model_bindings; ++i) {
         const struct npu_model_binding *b = &npu_model_bindings[i];
         if (b->kind != SS_NPU_INPUT || strcmp(name, b->name)) continue;
@@ -78,7 +102,7 @@ static inline int npu_model_output(struct ss_npu_queue *q, const ss_npu_handle *
     }
     return 0;
 }
-""" % (slots, '\n'.join(rows))
+""" % (slots, '\n'.join(rows), ''.join(checks))
 
 
 if __name__ == '__main__':

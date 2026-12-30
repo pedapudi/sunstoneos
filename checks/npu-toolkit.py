@@ -1933,6 +1933,9 @@ else:
             got = emulate(path, work / 'npucc', feeds)
             items = np.arange(5, 5 + 12 * step, step, dtype='<i4')
             assert got == dict(coords=np.array(np.nonzero(mask), '<i8').tobytes(), kept=items[pos].tobytes())
+        for bad in (dict(mask=~mask), dict(mask=np.zeros_like(mask)), dict(step=np.int32(0))):
+            with np.testing.assert_raises_regex(ValueError, 'nonzero count'):
+                emulate(path, work / 'npucc', feeds | bad)
 
         model.graph.output[0].type.tensor_type.shape.dim[1].dim_param = 'count'
         with np.testing.assert_raises_regex(ValueError, 'nonempty device tensors'):

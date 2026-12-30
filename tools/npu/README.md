@@ -82,8 +82,8 @@ Use the plan's `input_formats` and `output_formats` to distinguish the
 model's `onnx_type` from its port storage. Each INT2, INT4, UINT2, UINT4,
 FP4 or FP8 value occupies one byte at the port with the code in the low
 bits. The importer unpacks sub-byte initializers. [Numeric conversion](numeric.py)
-uses device expressions for casts and quantization. Binary64 conversions
-do not imply general binary64 arithmetic. The emulator reads graph ranges
+uses device expressions for casts and quantization. Binary64 scans use
+ordered steps and contractions use pairwise reductions. The emulator reads graph ranges
 directly from `models.region` without copying each graph to a temporary file.
 
 Use `--shape image=1,3,224,224` to fix dimensions for a live ONNX input.
@@ -119,8 +119,9 @@ declared step count. Runtime-dependent termination needs another path.
 For `Compress`, `NonZero` and `Range`, declare the exact positive result
 length in the output or intermediate tensor type. A constant mask can
 also supply the count. Each submission must yield that many elements.
-The pack has no runtime length check or padding convention. Positions
-and values can change. For `Range`, the length replaces the limit input.
+The emulator and generated input bindings check the nonzero count on
+public masks and their reshapes. A selection beyond the axis is an error.
+For `Range`, the length replaces the limit input and the step must be nonzero.
 
 Device tensors have one to six positive extents. The plan records
 scalars separately from one-element vectors. A model that needs an

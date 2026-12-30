@@ -1355,7 +1355,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     original = model.graph
     model = inline_functions(model)
     scale_casts = {}
-    clz = set()
+    clz, counts = set(), {}
     empty = {}
     if formats is None and calibration is None:
         model, empty = _empty_outputs(model)
@@ -1367,7 +1367,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 (root / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n')
                 root.rename(directory)
             return
-        model = expand_standard(model, scale_casts, clz)
+        model = expand_standard(model, scale_casts, clz, counts)
     graph = checked_graph(model, infer=True, clz=clz)
     if scale_casts:
         # The inferred float product shapes also describe a single-round
@@ -1701,6 +1701,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 output_formats={v.name: tensors[reader(y.name)] for v, y in zip(model.graph.output, graph.output)})
     if empty:
         plan['empty_outputs'] = empty
+    if counts:
+        plan['nonzero'] = {x: check for x, check in counts.items() if x in inputs}
     for name in inputs.keys() & logical.keys():
         plan['input_formats'][name] = dict(tensors[name], onnx_shape=logical[name])
     for public, port in zip(model.graph.output, graph.output, strict=True):
@@ -1767,6 +1769,18 @@ def emulate(directory, compiler, inputs, *, steps=None):
         data = value.tobytes() if hasattr(value, 'tobytes') else value
         if data is None or memoryview(data).nbytes != plan['input_bytes'][name]:
             raise ValueError(f'expected {plan["input_bytes"][name]} bytes for {name!r}')
+        if check := plan.get('nonzero', {}).get(name):
+            width = plan['input_bytes'][name] // check['elements']
+            mask = (1 << (8 * width - check['floating'])) - 1
+            words = struct.iter_unpack('<' + {1: 'B', 2: 'H', 4: 'I', 8: 'Q'}[width], data)
+            selected = 0
+            for i, (v,) in enumerate(words):
+                if v & mask:
+                    if i >= check['limit']:
+                        raise ValueError(f'out-of-range selection for {name!r}')
+                    selected += 1
+            if selected != check['count']:
+                raise ValueError(f'invalid nonzero count or position for {name!r}')
         for slot, port in destinations:
             bind(slot, port, data)
     last = {}
