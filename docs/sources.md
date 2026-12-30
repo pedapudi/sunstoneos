@@ -73,6 +73,13 @@ source available. The tested Python wheels were
 [flatbuffers 26.12.11](https://pypi.org/project/flatbuffers/26.12.11/)
 (`d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3`).
 
+The [streaming and layout comparison](npu-conformance.md#streaming-and-layout)
+used [TFLite Micro at 8d404de](https://github.com/zephyrproject-rtos/tflite-micro/tree/8d404de73acf7687831e16d88e86e4f73cfddf8e).
+Under `tensorflow/lite/micro/`, use `models/{keyword_scrambled,person_detect}.tflite`,
+`examples/micro_speech/models/micro_speech_quantized.tflite` and
+`examples/mnist_lstm/trained_lstm.tflite`. MobileNet V2 is
+`third_party/xtensa/examples/pytorch_to_tflite/mobilenet_v2_quantized_1x3x224x224.tflite`.
+
 The local Mesa Teflon tests supplied the 224×224 UINT8 model files for
 [MobileNet](npu-conformance.md#mobilenet) and [Inception](npu-conformance.md#inception).
 SHA-256 covers the extracted

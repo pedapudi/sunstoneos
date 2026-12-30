@@ -2777,7 +2777,7 @@ static u32 *high_product(u32 *p, int dst, int a, int b)
 
 /* One thread per row. t0 = (row, zero, column, distance from peak).
  * Load a single byte per column so even the last row needs no halo. */
-u32 shader_softmax_q31(u32 rows, u32 cols, int sign, u32 *code, u32 *state)
+u32 shader_softmax_q31(u32 rows, u32 cols, int sign, int wide, u32 *code, u32 *state)
 {
     enum { COL = 2, DIST, BYTE, EXP = 8, PEAK = 12, SUM, SHIFT, INV, ERR, TMP,
            INITIAL = SP_PARAM, SLOPE, UNIT, HALF, MAX_CODE, MAX_WORD, LAST_SHIFT, ROWS };
@@ -2789,7 +2789,7 @@ u32 shader_softmax_q31(u32 rows, u32 cols, int sign, u32 *code, u32 *state)
         if (pass == 2) {
             /* The Q12.19 sum is at least one. Normalize it directly
              * to the Q31 half denominator and track output shift - 1. */
-            p = word_imm(p, MOV, SHIFT, -1, 33);
+            p = word_imm(p, MOV, SHIFT, -1, wide ? 25 : 33);
             p = word_imm(p, MOV, TMP, -1, 1);
             u32 *skip = p;
             p = spatial_branch(p, GE, SUM, HALF, 0);
@@ -2832,8 +2832,9 @@ u32 shader_softmax_q31(u32 rows, u32 cols, int sign, u32 *code, u32 *state)
                 p = word_imm(p, ADD, BYTE, BYTE, 1);
                 p = word_imm(p, RSHIFT, BYTE, BYTE, 1);
                 p = word_if(p, GT, BYTE, BYTE, MAX_CODE, MAX_CODE);
-                if (sign) p = word_imm(p, XOR, BYTE, BYTE, 128);
-                transfer(p, 1, 4, BYTE/4, U8, 1, 0x52);
+                if (wide) p = word_imm(p, XOR, BYTE, BYTE, 0x8000);
+                else if (sign) p = word_imm(p, XOR, BYTE, BYTE, 128);
+                transfer(p, 1, 4, BYTE/4, wide ? I16 : U8, 1, 0x52);
                 p += 4;
             }
         }
@@ -2844,9 +2845,9 @@ u32 shader_softmax_q31(u32 rows, u32 cols, int sign, u32 *code, u32 *state)
     code[3] |= count << 7;
     p = image_state(shader_prologue(state), 0, EX_U8, cols, rows);
     p = image_state(p, 1, EX_F32, 256, 1);
-    p = image_state(p, 2, EX_U8, cols, rows);
+    p = image_state(p, 2, wide ? EX_I16 : EX_U8, cols, rows);
     p = shader_uniform(p, 24, (u32[]){1515870810,-1010580540,1u<<29,1u<<30});
-    p = shader_uniform(p, 28, (u32[]){255,INT32_MAX,31,rows});
+    p = shader_uniform(p, 28, (u32[]){wide ? 65535 : 255,INT32_MAX,31,rows});
     shader_dispatch_group(shader_setup(p), count, 6, 1, 1, 1, (rows+3)/4, 1, 1);
     return count*16;
 }

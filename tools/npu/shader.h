@@ -133,7 +133,7 @@ static inline uint32_t shader_matmul_bytes(int integer, int bias, uint32_t cols,
 int shader_matmul(uint32_t rows, uint32_t k, uint32_t cols, uint32_t batch,
                    uint32_t batches_a, uint32_t batches_b, int integer, int bias, uint32_t *code, uint32_t *state);
 enum { SOFTMAX_Q31_STATE_BYTES = (6 + 8*6 + 8 + 74)*4, SOFTMAX_Q31_PROGRAM_BYTES = 128*16 };
-uint32_t shader_softmax_q31(uint32_t rows, uint32_t cols, int sign, uint32_t *code, uint32_t *state);
+uint32_t shader_softmax_q31(uint32_t rows, uint32_t cols, int sign, int wide, uint32_t *code, uint32_t *state);
 uint32_t shader_reduce_bytes(enum npu_reduction, uint32_t rows, uint32_t cols, uint32_t inner);
 int shader_reduce(enum npu_reduction, uint32_t rows, uint32_t cols, uint32_t inner,
                         uint32_t *code, uint32_t *state);

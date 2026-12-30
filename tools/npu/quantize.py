@@ -23,12 +23,12 @@ def q31(scale):
 
 
 def requantize_i32(nodes, constants, src, dst, gain, zero, dtype, *, divisor=1, limits=None):
-    """Append LiteRT's two integer rounding steps and a saturating byte cast."""
+    """Append LiteRT's two integer rounding steps and a saturating integer cast."""
     from onnx import TensorProto as T, helper
 
     dtype = np.dtype(dtype)
-    if dtype not in (np.dtype('i1'), np.dtype('u1')) or gain < 0:
-        raise ValueError('expected a nonnegative gain and byte output')
+    if dtype not in (np.dtype('i1'), np.dtype('u1'), np.dtype('i2'), np.dtype('i4')) or gain < 0:
+        raise ValueError('expected a nonnegative gain and supported integer output')
     bounds = np.iinfo(dtype)
     if not bounds.min <= zero <= bounds.max or int(zero) != zero:
         raise ValueError('invalid output zero point')
@@ -57,7 +57,8 @@ def requantize_i32(nodes, constants, src, dst, gain, zero, dtype, *, divisor=1, 
         return op('BitShift', v, scalar(n), direction='RIGHT')
 
     if shift > 0:
-        # Inputs outside the safe left shift already saturate a byte.
+        # Inputs outside the safe left shift already saturate a byte or halfword.
+        # INT32 callers check the input range before lowering.
         limit = 1 << (31-shift)
         src = op('Max', src, scalar(-limit, np.int32))
         src = op('Min', src, scalar(limit-1, np.int32))

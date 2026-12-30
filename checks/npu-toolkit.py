@@ -1134,6 +1134,14 @@ graph.write_bytes(run('compile', 'softmax-i8', 2, 7, .125, -13, 'i8', 'q31'))
 x = bytes([128, 129, 127, 0, 1, 7, 9, 127, 126, 125, 124, 123, 122, 121])
 assert run('emulate', graph, data=x) == bytes([128,128,127,128,128,128,128,180,174,168,163,159,156,152])
 
+# LiteRT INT16 probabilities. Check unequal logits as well as saturation
+# and a tie, since the scrambled keyword model always emits tied logits.
+graph.write_bytes(run('compile', 'softmax-i8', 4, 2, .06996273249387741, 2, 'i16', 'q31'))
+x = struct.pack('8b', -128, 127, 0, 0, 50, 49, -9, 3)
+expected = struct.pack('<8h', -32768, 32767, 0, 0, 1146, -1146, -13000, 13000)
+assert run('emulate', graph, data=x) == expected
+assert run('emulate-binary', 1000000, graph, data=x) == expected
+
 # Multiple softmax blocks on a non-power-of-two row. SDK simulator output.
 graph.write_bytes(run('compile', 'softmax', 128, 176))
 sample = np.random.default_rng(7).standard_normal((128, 176)).astype('<f4').astype('<f2')

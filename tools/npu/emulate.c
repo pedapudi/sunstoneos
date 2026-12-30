@@ -1691,12 +1691,13 @@ static int softmax_q31(struct run *r)
     uint32_t cols, table[256];
     memcpy(&cols, state.data + 8*4, 4);
     int sign = r->x->format == 3;
+    int wide = r->y->format == EX_I16;
     int row = r->x->dimensions != r->y->dimensions || r->x->sizes[0] != r->y->sizes[0];
     if (!cols || !matches(r, npu_softmax_q31(r->canonical, r->x->dimensions, r->x->sizes,
-                                             affine(r->x), sign, cols, row))) return 0;
+                                             affine(r->x), sign, cols, row, wide))) return 0;
     memcpy(table, coeff.data, sizeof table);
     for (size_t i = 0; i < r->x->logical_bytes; i += cols)
-        softmax_q31_row(table, cols, sign, r->input + i, r->output + i);
+        softmax_q31_row(table, cols, sign, wide, r->input + i, r->output + i*(1 + wide));
     return 1;
 }
 

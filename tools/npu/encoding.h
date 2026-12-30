@@ -154,7 +154,7 @@ size_t npu_encode_projection(struct npu_buffer, const struct npu_linear *, int f
 
 /* cols selects a contiguous reduction. A row view flattens only the output. */
 size_t npu_softmax_q31(struct npu_buffer, unsigned rank, const uint32_t *sizes,
-                       struct npu_affine x, int sign, uint32_t cols, int row);
+                       struct npu_affine x, int sign, uint32_t cols, int row, int wide);
 size_t npu_encode_softmax(struct npu_buffer, unsigned rank, const uint32_t *sizes,
                           const struct npu_affine *x, int sign, unsigned cols, int row, int codes);
 

@@ -54,7 +54,7 @@ void softmax_exp_table(float scale, u32 *table)
     }
 }
 
-void softmax_q31_row(const u32 *table, u32 cols, int sign, const uint8_t *src, uint8_t *dst)
+void softmax_q31_row(const u32 *table, u32 cols, int sign, int wide, const uint8_t *src, uint8_t *dst)
 {
     u32 flip = sign*128, peak = 0, sum = 0;
     for (u32 i = 0; i < cols; ++i) if ((src[i]^flip) > peak) peak = src[i]^flip;
@@ -68,8 +68,14 @@ void softmax_q31_row(const u32 *table, u32 cols, int sign, const uint8_t *src, u
     int inv = x >= (1 << 30) ? INT32_MAX : 2*x;
     for (u32 i = 0; i < cols; ++i) {
         u32 product = high_q31(inv, table[peak-(src[i]^flip)]);
-        u32 p = n < 3 ? 0 : ((product >> (33-n)) + 1) >> 1;
-        dst[i] = (p > 255 ? 255 : p) ^ flip;
+        if (wide) {
+            u32 p = ((product >> (25-n)) + 1) >> 1;
+            uint16_t code = (uint16_t)((p > 65535 ? 65535 : p) ^ 0x8000u);
+            memcpy(dst + 2*i, &code, 2);
+        } else {
+            u32 p = n < 3 ? 0 : ((product >> (33-n)) + 1) >> 1;
+            dst[i] = (p > 255 ? 255 : p) ^ flip;
+        }
     }
 }
 

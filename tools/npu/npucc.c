@@ -1890,7 +1890,7 @@ size_t npu_reduce_sum(struct npu_buffer out, unsigned format, unsigned rank, con
 }
 
 size_t npu_softmax_q31(struct npu_buffer out, unsigned rank, const u32 *sizes,
-                       struct npu_affine x, int sign, u32 cols, int row)
+                       struct npu_affine x, int sign, u32 cols, int row, int wide)
 {
     u32 count = elements(rank, sizes);
     if (row) cols = count;
@@ -1898,7 +1898,7 @@ size_t npu_softmax_q31(struct npu_buffer out, unsigned rank, const u32 *sizes,
     /* Each term can add 2^19 to the signed sum. The scaling step
      * requires an input multiplier of at least one in Q5.26. */
     if (!count || !cols || count % cols || cols >= 4096 || count/cols > UINT16_MAX ||
-        !byte_affine(x, sign) || x.scale < 0x1p-26f) return 0;
+        !byte_affine(x, sign) || x.scale < 0x1p-26f || (wide && !sign)) return 0;
     u32 table[256];
     softmax_exp_table(x.scale, table);
     struct graph g = {0};
@@ -1906,9 +1906,10 @@ size_t npu_softmax_q31(struct npu_buffer out, unsigned rank, const u32 *sizes,
     u32 *state = shader_graph(&g, out, "SoftmaxQ31", 1, state_bytes, SOFTMAX_Q31_PROGRAM_BYTES,
                               state_bytes - (74-5)*4, &(struct nbg_span){(const uint8_t *)table, sizeof table}, 1, 0, 0, 0, 1);
     if (!state) return 0;
-    g.shader_range[1] = shader_softmax_q31(count/cols, cols, sign, g.coeff, state);
+    g.shader_range[1] = shader_softmax_q31(count/cols, cols, sign, wide, g.coeff, state);
     tensor(g.input, cols, count/cols, 0, 2+sign, 2, bits(x.scale), x.zero, "input/output[0]");
-    tensor(g.output, cols, count/cols, 0, 2+sign, 2, bits(0x1p-8f), -128*sign, "uid_1_out_0");
+    if (wide) tensor(g.output, cols, count/cols, 0, EX_I16, 0, bits(1.f), 0, "uid_1_out_0");
+    else tensor(g.output, cols, count/cols, 0, 2+sign, 2, bits(0x1p-8f), -128*sign, "uid_1_out_0");
     extents(g.input, rank, sizes);
     if (!row) extents(g.output, rank, sizes);
     return seal(&g);

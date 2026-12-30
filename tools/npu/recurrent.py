@@ -4,7 +4,7 @@ from import_onnx import _check_unroll, _new_nodes
 from tensor_ops import shape
 
 
-def lower_recurrent(model, index):
+def lower_recurrent(model, index, *, cell_clip=0):
     graph = model.graph
     node = graph.node[index]
     kind = node.op_type
@@ -136,6 +136,11 @@ def lower_recurrent(model, index):
                 forget = complement(inp) if attr.get('input_forget') else gate(2, c)
                 proposal = activate(1, part(summed, 3 * hidden, size))
                 next_c = add(mul(forget, c), mul(inp, proposal))
+                if cell_clip:
+                    # LiteRT clips the updated state before both output paths.
+                    # ONNX's clip attribute instead bounds activation inputs.
+                    next_c = emit('Max', literal(-cell_clip, T.FLOAT),
+                                  emit('Min', next_c, literal(cell_clip, T.FLOAT)))
                 next_h = mul(gate(1, next_c), activate(2, next_c))
             # A reverse scan skips the padded suffix before its first update.
             if lengths:
@@ -173,13 +178,14 @@ def lower_recurrent(model, index):
 
 
 def _lstm_parameters(store, xs, y, opts, width, hidden, sequence):
+    import math
     import numpy as np
     from tflite import ActivationFunctionType as act
 
-    if (opts.CellClip() or opts.ProjClip() or opts.AsymmetricQuantizeInputs()
+    if (not 0 <= opts.CellClip() < math.inf or opts.ProjClip() or opts.AsymmetricQuantizeInputs()
             or (opts.DiagonalRecurrentTensors() if sequence else opts.KernelType())
             or any(a is not None for a in (*xs[16:18], *xs[20:]))):
-        raise ValueError('expected unclipped full LSTM without projection, diagonal weights or layer norm')
+        raise ValueError('expected full LSTM without projection, diagonal weights or layer norm')
     cifg = xs[1] is None
 
     def pack(label, first, dims):
@@ -213,7 +219,7 @@ def _lstm_parameters(store, xs, y, opts, width, hidden, sequence):
     return [w, r, b], [xs[18], xs[19]], peephole, attrs
 
 
-def lite_recurrent(nodes, store, xs, y, opts, width, hidden, *, sequence):
+def lite_recurrent(nodes, store, xs, y, opts, width, hidden, *, sequence, cell_clips):
     """Use the ONNX recurrent path, with explicit [batch, hidden] state ports."""
     import numpy as np
     from tflite import ActivationFunctionType as act
@@ -244,6 +250,8 @@ def lite_recurrent(nodes, store, xs, y, opts, width, hidden, *, sequence):
     initial = [expand(s, suffix) for s, suffix in zip(states, ('_h0', '_c0'))]
     seq = y + '_seq' if sequence else ''
     final = [y + '_yh'] if kind == 'RNN' else [y + '_yh', y + '_yc']
+    if kind == 'LSTM' and opts.CellClip():
+        cell_clips[final[0]] = opts.CellClip()
     nodes.append(helper.make_node(kind, [x, *params, '', *initial, *peephole], [seq, *final],
                                   hidden_size=hidden, layout=layout, **attrs))
     if sequence:
@@ -255,7 +263,7 @@ def lite_recurrent(nodes, store, xs, y, opts, width, hidden, *, sequence):
     return outputs
 
 
-def lite_svdf(nodes, store, xs, y, opts, width, state_width):
+def lite_svdf(nodes, store, xs, y, opts, width, state_width, *, quant=None):
     """Project features, append to each filter's history, then reduce time and rank."""
     import numpy as np
     from tflite import ActivationFunctionType as act
@@ -278,23 +286,39 @@ def lite_svdf(nodes, store, xs, y, opts, width, state_width):
     def vec(key, *dims):
         return store(y + key, np.array(dims, 'i8'))
 
+    if quant:
+        from quantize import requantize_i32
+        constants, input_zero, state_gain, output_gain, output_zero = quant
+        x = emit('_x32', 'Cast', x, to=T.INT32)
+        if input_zero:
+            x = emit('_center', 'Sub', x, store(y + '_xz', np.int32(input_zero)))
+        feature, time = feature.astype('i4'), time.astype('i4')
     newest = emit('_feat', 'MatMul', x, store(y + '_w_feat', feature.T))
+    if quant:
+        requantize_i32(nodes, constants, newest, y + '_new', state_gain, 0, np.int16)
+        newest = y + '_new'
     axes = vec('_axes2', 2)
     if memory > 1:
         history = emit('_state3d', 'Reshape', state, vec('_dims', -1, filters, memory))
         old = emit('_old', 'Slice', history, vec('_start', 1), vec('_end', memory), axes)
         window = emit('_new3d', 'Concat', old, emit('_now', 'Unsqueeze', newest, axes), axis=2)
         state = emit('_state', 'Reshape', window, vec('_flat', -1, state_width))
-        weighted = emit('_weighted', 'Mul', window, store(y + '_w_time', time))
-        cur = emit('_time', 'ReduceSum', weighted, axes, keepdims=0)
     else:
-        state = newest
-        cur = emit('_time', 'Mul', newest, store(y + '_w_time', time[:, 0]))
+        state = window = newest
+        time = time[:, 0]
+    if quant:
+        window = emit('_window32', 'Cast', window, to=T.INT32)
+    cur = emit('_weighted', 'Mul', window, store(y + '_w_time', time))
+    if memory > 1:
+        cur = emit('_time', 'ReduceSum', cur, axes, keepdims=0)
     if rank > 1:
         grouped = emit('_grouped', 'Reshape', cur, vec('_rank', -1, units, rank))
         cur = emit('_units', 'ReduceSum', grouped, axes, keepdims=0)
     if bias is not None:
         cur = emit('_biased', 'Add', cur, store(y + '_bias', bias))
+    if quant:
+        requantize_i32(nodes, constants, cur, y, output_gain, output_zero, np.int8)
+        return state
     activation = opts.FusedActivationFunction()
     if activation in (act.RELU6, act.RELU_N1_TO_1):
         lo, hi = (0., 6.) if activation == act.RELU6 else (-1., 1.)

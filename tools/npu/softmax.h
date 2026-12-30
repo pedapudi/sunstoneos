@@ -14,7 +14,7 @@ enum {
 };
 
 void softmax_exp_table(float scale, uint32_t *table);
-void softmax_q31_row(const uint32_t *table, uint32_t cols, int sign, const uint8_t *src, uint8_t *dst);
+void softmax_q31_row(const uint32_t *table, uint32_t cols, int sign, int wide, const uint8_t *src, uint8_t *dst);
 
 /* Split rows evenly within the reduction vector and SRAM limits. */
 uint32_t softmax_blocks(uint32_t rows, uint32_t cols, int affine);

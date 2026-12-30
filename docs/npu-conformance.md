@@ -265,6 +265,33 @@ Lite0 and YOLOX. The application CPU decoded the MobileDet, SSD V2 and
 EfficientDet outputs on the host. All 10, 20 and 25 detections matched
 the LiteRT reference respectively. Dataset accuracy remains open.
 
+## Streaming and layout
+
+For these [five complete inputs](sources.md#image-classifier-references), compare
+the native sequence emulator and pinned SDK simulator against LiteRT 2.14
+`BUILTIN_REF`. Use a fresh NumPy `default_rng(29)` per model with full-range
+signed bytes or uniform FP32 in [0, 1) for the first three rows.
+
+| Model | Native | Pinned SDK |
+| --- | --- | --- |
+| Micro Speech | All four bytes exact | All four exact |
+| NCHW MobileNet V2 | All 1,000 bytes exact | 993 differed, top class 78 vs 904 |
+| Digit LSTM | Max absolute error 1.2e−7 across two calls with state feedback | First call 4.1e−5, same class |
+| Person detector | Exact on three inputs after correcting 14 rank-one bias axes in the reference copy only | Import failed on the original |
+| Scrambled keyword spotter | Three successive steps exact including all seven INT16 histories | Import failed reading a missing name |
+
+The SDK input readbacks matched. The MobileNet discrepancy remains unexplained.
+The SDK exported MobileNet and the LSTM, but both binaries failed SunstoneOS
+admission. The native LSTM also matched within 1.2e−7 when the clip was
+reduced to 0.125 to exercise saturation.
+
+On 3-3 the native keyword sequence took 684 µs from submission to release
+in one run (197 jobs, 217 links). With the previous step's state supplied,
+all 10,240 history bytes and eight output bytes matched. The scrambled
+final biases force tied scores. A separate unequal-logit test checks
+INT16 Softmax rounding. These runs establish execution on the tested
+inputs. Recognition accuracy and sustained speed remain open.
+
 ## Direct image windows
 
 The first direct pooling run on 3-1 (`1798593959154469364-38f6c8da`)

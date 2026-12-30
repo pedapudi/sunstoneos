@@ -812,7 +812,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         int sign = !strcmp(a[0], "softmax-i8"), bytes = sign || !strcmp(a[0], "softmax-u8");
         int fixed = bytes && !strcmp(a[n-1], "q31");
         if (fixed) --n;
-        int codes = bytes && !strcmp(a[n-1], sign ? "i8" : "u8");
+        int wide = fixed && sign && !strcmp(a[n-1], "i16");
+        int codes = wide || (bytes && !strcmp(a[n-1], sign ? "i8" : "u8"));
         if (codes) --n;
         enum npu_reduction op = ROW_SOFTMAX;
         if (!strcmp(a[0], "softmax-f32") && !strncmp(a[n-1], "round=", 6)) {
@@ -835,7 +836,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         if (!strcmp(a[0], "softmax-f32"))
             return row ? 0 : npu_softmax_f32(b, op, rank, sizes, cols ? cols : sizes[0]);
         struct npu_affine q = bytes ? affine(a+n-2, sign) : (struct npu_affine){0};
-        if (fixed) return codes ? npu_softmax_q31(b, rank, sizes, q, sign, cols, row) : 0;
+        if (fixed) return codes ? npu_softmax_q31(b, rank, sizes, q, sign, cols, row, wide) : 0;
         return npu_encode_softmax(b, rank, sizes, bytes ? &q : NULL, sign, cols, row, codes);
     }
     if (n >= 6 && n <= 11 && !strcmp(a[0], "convert") && (*a[n-4] == 'q' || *a[n-4] == 'i' || *a[n-4] == 'u')) {
@@ -1489,7 +1490,7 @@ int main(int argc, char **argv)
               "npucc compile softmax DIMS... [cols=N|row]\n"
               "npucc compile softmax-f32 DIMS... [cols=N] [round=f16|bf16]\n"
               "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row] [u8 [q31]]\n"
-              "npucc compile softmax-i8 DIMS... XS XZ [cols=N|row] [i8 [q31]]\n"
+              "npucc compile softmax-i8 DIMS... XS XZ [cols=N|row] [i8 [q31]|i16 q31]\n"
               "npucc compile deep ROWS COLS\n"
               "npucc compile expression[-TYPE|-f32-bool] INPUTS RANK DIMS... [read RANK DIMS... ...] [const SIZE ...] OP A [B [C]] ...\n"
               "npucc compile floor|exp|sin|exp-reference|sin-reference DIMS...\n"

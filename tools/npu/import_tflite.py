@@ -68,20 +68,25 @@ def shape(t):
     return tuple(map(int, t.ShapeAsNumpy())) if t.ShapeLength() else ()
 
 
-def affine(t, axis=None):
+def affine(t, axis=None, *, bias_axis=None):
     q = t.Quantization()
     if not q or q.DetailsType() or not q.ScaleLength() or q.ScaleLength() != q.ZeroPointLength():
         raise ValueError('expected matching scales and zero points')
     if q.ScaleLength() > 1:
-        if axis is None or q.QuantizedDimension() != axis or q.ScaleLength() != shape(t)[axis]:
+        # Some depthwise exports copy the kernel channel axis onto a
+        # rank-one bias. The scale count must still match the bias length.
+        dims = (axis, bias_axis) if len(shape(t)) == 1 else (axis,)
+        if axis is None or q.QuantizedDimension() not in dims or q.ScaleLength() != shape(t)[axis]:
             raise ValueError('expected one scale per output channel')
         s, z = q.ScaleAsNumpy(), q.ZeroPointAsNumpy()
         if not np.isfinite(s).all() or (s <= 0).any() or z.any():
             raise ValueError('expected symmetric channel quantization')
         return s, z
-    low = -128 if t.Type() == tf.TensorType.INT8 else 0
+    if t.Type() not in (*BYTES, tf.TensorType.INT16, tf.TensorType.INT32):
+        raise ValueError('expected integer quantization')
+    bounds = np.iinfo(PLAIN[t.Type()])
     s, z = q.Scale(0), q.ZeroPoint(0)
-    if not (math.isfinite(s) and s > 0 and low <= z <= low + 255):
+    if not (math.isfinite(s) and s > 0 and bounds.min <= z <= bounds.max):
         raise ValueError('invalid quantization parameters')
     return s, z
 
@@ -623,7 +628,10 @@ def checked_model(graph):
     int4 = getattr(onnx.TensorProto, 'INT4', -1)
     narrow = (any(t.data_type == int4 for t in graph.initializer) or
               any(v.type.tensor_type.elem_type == int4 for v in (*graph.input, *graph.value_info, *graph.output)))
-    opset = 21 if narrow else 20 if any(n.op_type == 'Gelu' for n in graph.node) else 19
+    int16 = {v.name for v in (*graph.value_info, *graph.output)
+            if v.type.tensor_type.elem_type == onnx.TensorProto.INT16}
+    wide = any(n.op_type == 'QuantizeLinear' and n.output[0] in int16 for n in graph.node)
+    opset = 21 if narrow or wide else 20 if any(n.op_type == 'Gelu' for n in graph.node) else 19
     result = helper.make_model(graph, opset_imports=[helper.make_opsetid('', opset)])
     onnx.checker.check_model(result, full_check=True)
     return result
@@ -735,7 +743,7 @@ AFFINE_V2 = {OP.GATHER, OP.PACK, OP.UNPACK, OP.SPLIT, OP.SPLIT_V, OP.SLICE, OP.S
              OP.SQUARED_DIFFERENCE, OP.TILE, OP.TOPK_V2, *COMPARISONS}
 EXTRA_VERSIONS = {
     OP.RESIZE_BILINEAR: (3,), OP.RESIZE_NEAREST_NEIGHBOR: (3,), OP.BROADCAST_TO: (2, 3), OP.FILL: (2, 3),
-    OP.TRANSPOSE_CONV: (2, 3, 4), OP.CONV_2D: (6,), OP.DEPTHWISE_CONV_2D: (2,),
+    OP.TRANSPOSE_CONV: (2, 3, 4), OP.CONV_2D: (2, 6), OP.DEPTHWISE_CONV_2D: (2,),
     OP.TRANSPOSE: (3, 4, 6), OP.SLICE: (5,), OP.STRIDED_SLICE: (2, 3, 4, 5, 6), OP.SELECT: (3,),
     OP.GATHER: (2, 3, 4), OP.EMBEDDING_LOOKUP: (3,), OP.NOT_EQUAL: (2, 3),
     OP.SCATTER_ND: (2, 3), OP.SUB: (2, 3), OP.MUL: (2,), OP.ADD: (2,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,),
@@ -870,7 +878,7 @@ RECURRENT = {OP.SVDF: (tf.SVDFOptions, (4,)),
              OP.UNIDIRECTIONAL_SEQUENCE_LSTM: (tf.UnidirectionalSequenceLSTMOptions, (18, 19))}
 
 
-def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
+def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, cell_clips):
     """Emit standard operations in LiteRT order, on either codes or real values."""
     g = model.Subgraphs(0)
     names = {index: f'x{i or ""}' for i, index in enumerate(inputs)}
@@ -974,7 +982,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
         if len(widths) != 1:
             raise ValueError('LSTM hidden and cell widths differ')
         params = nodes, store, xs, name(j), opts, shape(x)[-1], widths.pop()
-        result = (lite_svdf(*params),) if svdf else lite_recurrent(*params, sequence=seq)
+        result = (lite_svdf(*params),) if svdf else lite_recurrent(*params, sequence=seq, cell_clips=cell_clips)
         for slot, result_name in zip(slots, result, strict=True):
             states[args[slot]] = result_name
 
@@ -1999,9 +2007,9 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
 
     # Byte intermediates use operator numbers, plain ones use tensor numbers.
     # Keep the original names at both homogeneous interfaces.
-    states = {}
+    states, cell_clips = {}, {}
     prefix = 't' if byte_ports else 'v'
-    define, emit = typed_ops(model, inputs, names, nodes, constants, plain, prefix, states)
+    define, emit = typed_ops(model, inputs, names, nodes, constants, plain, prefix, states, cell_clips)
 
     def typed_name(j):
         return names.get(j, f'{prefix}{j}')
@@ -2016,7 +2024,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         buf = model.Buffers(t.Buffer())
         if not buf.DataLength():
             raise ValueError('expected an inline constant')
-        dtype = '<i4' if t.Type() == tf.TensorType.INT32 else BYTES[t.Type()]
+        dtype = PLAIN[t.Type()]
         return buf.DataAsNumpy().view(dtype).reshape(shape(t))
 
     folded = {}
@@ -2280,9 +2288,140 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             if j not in rows:
                 nodes.append(helper.make_node('Transpose', [row], [dst], perm=[0, 3, 1, 2]))
 
-    rows = set()  # Tensors in TFLite order, even at rank four.
+    # Wide affine tensors retain LiteRT order and feed integer operations
+    # directly. Keep them separate from the unquantized tensor path.
+    wide = {}
+
+    def wide_value(j, name):
+        t = dense(model, j, g.Tensors(j).Type(), scalar=True, batch_one=True)
+        if (t.Type() not in (tf.TensorType.INT16, tf.TensorType.INT32)
+                or model.Buffers(t.Buffer()).DataLength() or j in wide or j in plain):
+            raise ValueError('expected a wide runtime integer tensor')
+        dtype = helper.np_dtype_to_tensor_dtype(np.dtype(PLAIN[t.Type()]))
+        values.append(helper.make_tensor_value_info(name, dtype, shape(t)))
+        wide[j] = name
+        return t
+
+    def wide_quantize():
+        options(op, tf.QuantizeOptions, i, optional=True)
+        x, y = g.Tensors(source), g.Tensors(index)
+        if (code.Version() not in (1, 2) or op.InputsLength() != 1 or op.OutputsLength() != 1
+                or x.Type() != tf.TensorType.INT16 or shape(x) != shape(y)
+                or index in runtime or index in plain or index in folded or index in casts):
+            raise ValueError(f'invalid INT16 quantization at operator {i}')
+        xs, xz = affine(x)
+        ys, yz = affine(y)
+        dst = byte_name(index, i)
+        if y.Type() in BYTES:
+            rows.add(index)
+            runtime_value(index, dst, boundary=True)
+            runtime[index] = y, dst, pair(dst, (ys, yz), y.Type())
+            annotated.add(index)
+        else:
+            wide_value(index, dst)
+        src = dst + '_i32'
+        nodes.append(helper.make_node('Cast', [wide[source]], [src], to=onnx.TensorProto.INT32))
+        if xz:
+            nodes.append(helper.make_node('Sub', [src, store(dst + '_xz', np.int32(xz))], [dst + '_center']))
+            src = dst + '_center'
+        gain = xs / ys
+        if y.Type() == tf.TensorType.INT32:
+            # The Q31 multiply shifts centered codes in a signed word.
+            _, shift = q31(gain)
+            if max(32768 + xz, 32767 - xz) << max(shift, 0) > 0x7fffffff:
+                raise ValueError('INT16 codes can overflow the INT32 multiplier input')
+        requantize_i32(nodes, constants, src, dst, gain, yz, PLAIN[y.Type()])
+
+    def integer_svdf():
+        from recurrent import lite_svdf
+        opts = options(op, tf.SVDFOptions, i, optional=False, state_slots=(4,))
+        if (op.InputsLength() != 5 or op.OutputsLength() != 1 or code.Version() != 3
+                or opts.AsymmetricQuantizeInputs()
+                or index in runtime or index in plain or index in folded or index in casts):
+            raise ValueError(f'invalid integer SVDF at operator {i}')
+        _, f, w, b, state = op.InputsAsNumpy()
+        x = runtime[source][0]
+        feature = tensor(f, tf.TensorType.INT8)
+        time = tensor(w, tf.TensorType.INT16)
+        history = dense(model, state, tf.TensorType.INT16, batch_one=True, variable=True)
+        dst = byte_name(index, i)
+        y = runtime_value(index, dst, boundary=True)
+        if (x.Type() != tf.TensorType.INT8 or y.Type() != tf.TensorType.INT8
+                or len(shape(x)) != 2 or len(shape(time)) != 2 or opts.Rank() <= 0
+                or shape(history) != (shape(x)[0], math.prod(shape(time)))
+                or shape(y) != (shape(x)[0], shape(time)[0] // opts.Rank())
+                or model.Buffers(history.Buffer()).DataLength() or state in names or b < -1):
+            raise ValueError('inconsistent integer SVDF shapes or state')
+        xs, xz = affine(x)
+        fs, fz = affine(feature)
+        ts, tz = affine(time)
+        ss, sz = affine(history)
+        ys, yz = affine(y)
+        # Integer SVDF saturates to the full code range. ReLU is equivalent
+        # only when real zero is the minimum code.
+        activation = opts.FusedActivationFunction()
+        if fz or tz or sz or not (activation == ACT.NONE or activation == ACT.RELU and yz == -128):
+            raise ValueError('unsupported integer SVDF zero point or activation')
+        bias = None
+        if b >= 0:
+            offset = tensor(b, tf.TensorType.INT32)
+            bias = codes(b, offset)
+            if not unquantized(offset):
+                bs, bz = affine(offset)
+                if bz or not math.isclose(bs, ss * ts, rel_tol=1e-5):
+                    raise ValueError('inconsistent SVDF bias scale')
+        gain1 = np.float32(xs) * np.float32(fs) / np.float32(ss)
+        gain2 = np.float32(ss) * np.float32(ts) / np.float32(ys)
+        args = (row_view(source), codes(f, feature), codes(w, time), bias,
+                states.get(state, f'state{state}_in'))
+        states[state] = lite_svdf(nodes, store, args, dst, opts, shape(x)[1], shape(history)[1],
+                                  quant=(constants, xz, gain1, gain2, yz))
+        runtime[index] = y, dst, pair(dst, (ys, yz), y.Type())
+        annotated.update((source, index))
+
+    # Walk consumers before producers. Spatial kernels require NHWC, but
+    # a channel-moving transpose can make the public input planar already.
+    # Keep unconnected rank-four ports on the usual NHWC convention.
+    operations = list(operations)
+    image_tensors, rows = set(), set()
+    for i in reversed(operations):
+        op = g.Operators(i)
+        if (op.OpcodeIndex() >= model.OperatorCodesLength() or not op.InputsLength()
+                or op.OutputsLength() != 1):
+            continue
+        kind = model.OperatorCodes(op.OpcodeIndex()).BuiltinCode()
+        source, index = op.Inputs(0), op.Outputs(0)
+        if kind in IMAGE:
+            image_tensors.update((source, index))
+            continue
+        if index not in image_tensors and index not in rows:
+            continue
+        target = image_tensors if index in image_tensors else rows
+        if kind == OP.TRANSPOSE and op.InputsLength() == 2:
+            control = op.Inputs(1)
+            perm = constant(tensor(control, tf.TensorType.INT32))
+            if perm.shape != (4,) or perm[0] != 0:
+                continue
+            if perm[3] != 3:
+                if target is rows:
+                    continue
+                target = rows
+        elif kind not in (OP.PAD, OP.QUANTIZE, OP.CAST, *UNARY, *BINARY, OP.CONCATENATION):
+            continue
+        count = op.InputsLength() if kind in (*BINARY, OP.CONCATENATION) else 1
+        for k in range(count):
+            j = op.Inputs(k)
+            if 0 <= j < g.TensorsLength() and len(shape(g.Tensors(j))) == 4:
+                target.add(j)
+    rows.difference_update(image_tensors)
+
     for i, index in enumerate(inputs):
         name = f'x{i}' if i else 'x'
+        if g.Tensors(index).Type() == tf.TensorType.INT16 and not unquantized(g.Tensors(index)):
+            if keep_rgb:
+                raise ValueError('--keep-rgb requires RGB byte inputs')
+            affine(wide_value(index, name))
+            continue
         if not byte_ports and unquantized(g.Tensors(index)):
             t = g.Tensors(index)
             if keep_rgb and (t.Type() != tf.TensorType.UINT8 or len(shape(t)) != 4 or shape(t)[3] != 3):
@@ -2290,6 +2429,8 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             define(index)
             values.append(plain[index])
             continue
+        if keep_rgb and index in rows:
+            raise ValueError('--keep-rgb requires NHWC RGB byte inputs')
         t = runtime_value(index, name, rgb=keep_rgb, boundary=True)
         if index in runtime:
             raise ValueError('expected distinct inputs')
@@ -2338,6 +2479,29 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 annotated.add(index)
                 data = arr if index in rows else arr.transpose(0, 3, 1, 2)
                 nodes.append(helper.make_node('Identity', [store(dst + '_dense', data)], [dst]))
+            continue
+        if kind == OP.QUANTIZE and source in wide:
+            wide_quantize()
+            continue
+        if kind == OP.SOFTMAX and g.Tensors(index).Type() == tf.TensorType.INT16:
+            opts = options(op, tf.SoftmaxOptions, i, optional=False)
+            dst = byte_name(index, i)
+            y = wide_value(index, dst)
+            ys, yz = affine(y)
+            if (not int8_rounding or code.Version() not in (2, 3) or opts.Beta() != 1
+                    or op.InputsLength() != 1 or op.OutputsLength() != 1 or source not in runtime
+                    or runtime[source][0].Type() != tf.TensorType.INT8 or shape(runtime[source][0]) != shape(y)
+                    or not shape(y) or yz != -32768 or ys not in (np.float32(1/65535), 1/65536)):
+                raise ValueError('expected signed Q31 Softmax with INT16 probability codes')
+            logits, scores = dst + '_logits', dst + '_scores'
+            nodes.extend([helper.make_node('DequantizeLinear', [row_view(source), *runtime[source][2]], [logits]),
+                          helper.make_node('Softmax', [logits], [scores], axis=-1),
+                          helper.make_node('QuantizeLinear', [scores, store(dst + '_s', np.float32(ys)),
+                                                              store(dst + '_z', np.int16(yz))], [dst])])
+            nodes[-2].metadata_props.add(key='sunstone.rounding', value='q31')
+            continue
+        if kind == OP.SVDF and source in runtime and source not in raw:
+            integer_svdf()
             continue
         encode = kind == OP.QUANTIZE and source in plain
         decode = kind == OP.DEQUANTIZE and source in runtime
@@ -2478,7 +2642,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             if general:
                 typed_affine(i, op, code, args, [index])
                 continue
-        if logical and kind in IMAGE:
+        if logical and (kind in IMAGE or kind == OP.PAD and index in image_tensors):
             if len(shape(x)) != 4 or shape(x)[0] != 1:
                 raise ValueError('expected a single image after reshape')
             nodes.append(helper.make_node('Transpose', [src], [dst + '_planes'], perm=[0, 3, 1, 2]))
@@ -2487,7 +2651,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         elif (any((j in rows) != logical for j in sources)
                 or logical and not binary and kind not in UNARY and kind not in (
                     OP.RESHAPE, OP.CONCATENATION, OP.QUANTIZE, OP.SOFTMAX, OP.FULLY_CONNECTED,
-                    OP.SCATTER_ND, OP.STRIDED_SLICE, OP.REVERSE_V2, OP.TRANSPOSE)):
+                    OP.SCATTER_ND, OP.STRIDED_SLICE, OP.REVERSE_V2, OP.TRANSPOSE, OP.PAD)):
             raise ValueError('incompatible image and reshaped tensor layouts')
         plan = None
         if kind in (OP.STRIDED_SLICE, OP.REVERSE_V2):
@@ -2496,7 +2660,10 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             plan = slice_plan(kind, shape(x), after_dims, controls, opts)
             if plan[1] != after_dims:
                 rows.add(index)
-        if logical or kind in (OP.RESHAPE, OP.TRANSPOSE, OP.FULLY_CONNECTED, OP.SOFTMAX):
+        if kind == OP.TRANSPOSE:
+            if index not in image_tensors:
+                rows.add(index)
+        elif logical or kind in (OP.RESHAPE, OP.FULLY_CONNECTED, OP.SOFTMAX):
             rows.add(index)
         if sources:
             y = runtime_value(index, dst, boundary=kind == OP.STRIDED_SLICE)
@@ -2563,10 +2730,11 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             if (perm.shape != (len(before),) or sorted(perm) != list(range(len(before)))
                     or tuple(before[a] for a in perm) != after):
                 raise ValueError('expected a constant permutation matching the output')
-            # NHWC to NCHW is already planar. Keep an explicit stage
-            # for a graph input since an output must have a producer.
-            order = [layout[a] for a in perm]
-            if order == list(range(len(before))) and op.Inputs(0) not in inputs:
+            # Compose input storage layout, TFLite permutation and output storage layout.
+            # Keep an explicit stage only when mapping a graph input directly to an output.
+            out_inv = tuple(range(len(after))) if index in rows else (0, 3, 1, 2)
+            order = [layout[perm[k]] for k in out_inv]
+            if order == list(range(len(before))) and not (op.Inputs(0) in inputs and index in names):
                 nodes.append(helper.make_node('Identity', [src], [dst]))
             else:
                 nodes.append(helper.make_node('Transpose', [src], [dst], perm=order))
@@ -2601,11 +2769,13 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                                               nearest_mode='floor'))
         elif kind == OP.PAD:
             pads = codes(op.Inputs(1), tensor(op.Inputs(1), tf.TensorType.INT32))
-            if (len(before) != 4 or pads.shape != (4, 2) or (pads < 0).any()
-                    or tuple(pads.sum(axis=1) + before) != after):
+            if (pads.shape != (len(before), 2) or (pads < 0).any()
+                    or tuple(pads.sum(axis=1) + before) != after
+                    or (not logical and len(before) != 4)):
                 raise ValueError('expected static image padding')
             # TFLite pads with real zero, represented by the input zero point.
-            widths = pads[[0, 3, 1, 2]].T.flatten().astype('i8')
+            order = list(range(len(before))) if logical else [0, 3, 1, 2]
+            widths = pads[order].T.flatten().astype('i8')
             nodes.append(helper.make_node('Pad', [src, store(dst + '_pads', widths), xq[1]], [dst]))
         elif kind == OP.SCATTER_ND:
             indices, dims = [codes(op.Inputs(j), tensor(op.Inputs(j), tf.TensorType.INT32)) for j in (0, 2)]
@@ -2748,9 +2918,9 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 if projection:
                     weights = weights[:, :, None, None]
                 wparams = affine(kernel, axes[0] if signed else None)
-                bs, bz = affine(offset, 0 if signed else None)
-                if signed and (np.any(wparams[1]) or (weights == -128).any()):
-                    raise ValueError('expected symmetric INT8 weights')
+                bs, bz = affine(offset, 0 if signed else None, bias_axis=axes[0] if signed else None)
+                if signed and np.any(wparams[1]):
+                    raise ValueError('expected zero-centered INT8 weights')
                 if np.any(bz) or np.shape(bs) != np.shape(wparams[0]):
                     raise ValueError('expected symmetric bias quantization matching the filters')
                 # INT8 kernels add raw bias codes before scaling by xs * ws / ys.
@@ -2779,7 +2949,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         publish()
     if not runtime and keep_rgb:
         raise ValueError('--keep-rgb applies to quantized graphs')
-    if names.keys() - runtime.keys() - plain.keys():
+    if names.keys() - runtime.keys() - plain.keys() - wide.keys():
         raise ValueError('missing output producer')
     info = {v.name: v for v in values[len(inputs):]}
     info.update((v.name, v) for j, v in plain.items() if j not in inputs)
@@ -2826,11 +2996,12 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     ports = values[:len(inputs)]
     for index, value in states.items():
         dims = shape(g.Tensors(index))
+        dtype = helper.np_dtype_to_tensor_dtype(np.dtype(PLAIN[g.Tensors(index).Type()]))
         if f'state{index}_in' in used:
-            ports.append(helper.make_tensor_value_info(f'state{index}_in', onnx.TensorProto.FLOAT, dims))
+            ports.append(helper.make_tensor_value_info(f'state{index}_in', dtype, dims))
         out = f'state{index}_out'
         nodes.append(helper.make_node('Identity', [value], [out]))
-        results.append(helper.make_tensor_value_info(out, onnx.TensorProto.FLOAT, dims))
+        results.append(helper.make_tensor_value_info(out, dtype, dims))
     graph = helper.make_graph(nodes, 'image' if runtime else 'tflite', ports, results, tensors,
                               value_info=info.values())
     # A graph may consist entirely of code-preserving operations. Its
@@ -2842,7 +3013,17 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             annotation = graph.quantization_annotation.add(tensor_name=name)
             for key, value in zip(('SCALE_TENSOR', 'ZERO_POINT_TENSOR'), params):
                 annotation.quant_parameter_tensor_names.add(key=key, value=value)
-    return checked_model(graph)
+    result = checked_model(graph)
+    if cell_clips:
+        from recurrent import lower_recurrent
+        # ONNX has no cell-state clip. Expand affected layers before export.
+        result = onnx.shape_inference.infer_shapes(result, check_type=True, strict_mode=True)
+        for i in reversed(range(len(result.graph.node))):
+            node = result.graph.node[i]
+            if node.op_type == 'LSTM' and node.output[1] in cell_clips:
+                lower_recurrent(result, i, cell_clip=cell_clips[node.output[1]])
+        onnx.checker.check_model(result, full_check=True)
+    return result
 
 
 def main():

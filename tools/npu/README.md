@@ -107,10 +107,17 @@ LiteRT FP32 SVDF, RNN and LSTM (including unidirectional sequences) expose their
 state as `stateN_in` and `stateN_out`, where N is the variable tensor
 index. Zero the inputs for a new stream. Feed each output back into its
 matching input for the next window. Keep separate buffers for each stream.
-SVDF with a one-step memory needs no previous state. RNN supports ReLU
+Integer SVDF accepts INT8 features, symmetric INT16 time weights and
+INT16 state. It shares the floating filter history and rank reduction.
+A one-step filter needs no previous state. RNN supports ReLU
 and tanh in either sequence layout. LSTM accepts both
-sequence layouts and coupled gates. Projection, clipping, layer normalization
+sequence layouts, coupled gates and cell clipping. Projection, layer normalization
 and diagonal recurrent weights are unsupported.
+For signed Q31 Softmax, `i16 q31` writes signed probability codes with
+zero at −32768. The next stage can rescale them as integers. An explicit
+transpose into NHWC before a spatial kernel can expose a planar input
+directly. Check the generated input shape before packing pixels.
+
 The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for
 the difference between host and device checks.

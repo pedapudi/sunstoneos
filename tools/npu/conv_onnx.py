@@ -361,9 +361,9 @@ def _forward(images, weights, bias, relu, stride, pads):
 
 
 def _codes_fit(tensor, dtype):
-    # ONNX narrows typed int32_data modulo 256 when converting it to an array.
-    lo, hi = (-128, 127) if dtype == TensorProto.INT8 else (0, 255)
-    return tensor.data_type == dtype and all(lo <= v <= hi for v in tensor.int32_data)
+    # Check the original values before ONNX narrows int32_data.
+    limits = np.iinfo(helper.tensor_dtype_to_np_dtype(dtype))
+    return tensor.data_type == dtype and all(limits.min <= v <= limits.max for v in tensor.int32_data)
 
 
 def _quantization(scale, zero, dtype):

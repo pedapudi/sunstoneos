@@ -248,9 +248,12 @@ def _softmax(fragment, samples, *, half=False, propagate=False):
     version = fragment.opset_import[0].version
     axis = next((a.i for a in op.attribute if a.name == 'axis'), 1 if version < 13 else -1)
     dtype = source.type.tensor_type.elem_type
+    out_dtype = graph.output[0].type.tensor_type.elem_type
     signed = dtype == TensorProto.INT8
+    q31 = encoded and q31_rounding(op, dtype)
+    wide = version >= 21 and signed and q31 and out_dtype == TensorProto.INT16
     allowed = (TensorProto.UINT8, TensorProto.INT8) if encoded else (TensorProto.FLOAT,)
-    if (dtype not in allowed or graph.output[0].type.tensor_type.elem_type != dtype
+    if (dtype not in allowed or (out_dtype != dtype and not wide)
             or not dims or min(dims) <= 0 or result != ((1, math.prod(dims)) if row else dims)):
         raise ValueError('expected Softmax preserving the logits or a single contiguous row')
     cols = softmax_width(result, axis, version)
@@ -259,14 +262,20 @@ def _softmax(fragment, samples, *, half=False, propagate=False):
     if encoded:
         constants = {t.name: t for t in graph.initializer}
 
-        def affine(node):
+        def affine(node, code_type):
             if (len(node.input) != 3 or any(x not in constants for x in node.input[1:])
                     or any(a.name != 'axis' for a in node.attribute)):
                 raise ValueError('expected fixed scalar Softmax quantization')
-            return scalar_affine(*(constants[x] for x in node.input[1:]), dtype=dtype)
+            return scalar_affine(*(constants[x] for x in node.input[1:]), dtype=code_type)
 
-        scale, zero = affine(graph.node[-3])
-        if affine(graph.node[-1]) != (1/256, -128 if signed else 0):
+        scale, zero = affine(graph.node[-3], dtype)
+        out_scale, out_zero = affine(graph.node[-1], out_dtype)
+        if wide:
+            import numpy as np
+            if (out_zero != -32768
+                    or np.float32(out_scale) not in (np.float32(1/65535), np.float32(1/65536))):
+                raise ValueError('expected INT16 Softmax probability codes with scale 1/65535 or 1/65536 and zero point -32768')
+        elif (out_scale, out_zero) != (1/256, -128 if signed else 0):
             raise ValueError('expected Softmax probability codes with scale 1/256 and the lowest code as zero point')
     elif not half:
         scale, zero = _affine(samples[source.name])
@@ -284,8 +293,8 @@ def _softmax(fragment, samples, *, half=False, propagate=False):
         cmd.extend((format(scale, '.9g'), str(zero)))
     cmd.append('row' if row else f'cols={cols}')
     if encoded:
-        cmd.append(byte)
-        if q31_rounding(op, dtype):
+        cmd.append('i16' if wide else byte)
+        if q31:
             cmd.append('q31')
     return cmd, None
 
@@ -375,9 +384,12 @@ def _code_ranges(graph, constants, values, literals):
     for n in graph.node:
         if n.op_type in ('QLinearConv', 'DequantizeLinear') and n.input[0] in links:
             bind(n.input[0], n.input[1:3])
-        if n.op_type in ('QLinearConv', 'QuantizeLinear') and n.output[0] in links:
-            i = 6 if n.op_type == 'QLinearConv' else 1
-            bind(n.output[0], n.input[i:i+2])
+        if n.op_type == 'QLinearConv' and n.output[0] in links:
+            bind(n.output[0], n.input[6:8])
+        elif (n.op_type == 'QuantizeLinear' and n.output[0] in links
+              and n.output[0] in values
+              and values[n.output[0]].type.tensor_type.elem_type in (TensorProto.UINT8, TensorProto.INT8)):
+            bind(n.output[0], n.input[1:3])
     # Image kernels need a scale even for raw bytes. Propagate real units
     # throughout each connected component before assigning neutral units.
     pending = [n.output[0] for n in graph.node if n.op_type in ('MaxPool', 'Concat', 'Resize', 'Pad')
@@ -477,10 +489,10 @@ def byte_regions(graph, version):
     readers = Counter(x for n in graph.node for x in n.input)
     readers.update(v.name for v in graph.output)
 
-    def scalar_port(n):
+    def scalar_port(n, types=(TensorProto.INT8, TensorProto.UINT8)):
         x = n.input[0] if n.op_type == 'DequantizeLinear' else n.output[0]
         return (len(n.input) == 3 and x in values
-                and values[x].type.tensor_type.elem_type in (TensorProto.INT8, TensorProto.UINT8)
+                and values[x].type.tensor_type.elem_type in types
                 and all(k in constants and not constants[k].dims for k in n.input[1:])
                 and all(a.name == 'axis' for a in n.attribute))
 
@@ -496,9 +508,17 @@ def byte_regions(graph, version):
                                                        for p in group[-1].metadata_props):
             continue
         dq = [n for n in group if n.op_type == 'DequantizeLinear']
-        if not dq or not all(map(scalar_port, [*dq, group[-1]])):
+        if not dq:
             continue
         ops = group[group.index(dq[0])+1:-1]
+        q31 = any(t.key == 'sunstone.rounding' for n in group for t in n.metadata_props)
+        softmax = len(dq) == 1 and len(ops) == 1 and ops[0].op_type == 'Softmax'
+        out_types = ((TensorProto.INT8, TensorProto.UINT8, TensorProto.INT16)
+                     if softmax and q31 else (TensorProto.INT8, TensorProto.UINT8))
+        if not (all(map(scalar_port, dq)) and scalar_port(group[-1], out_types)):
+            if q31:
+                raise ValueError('expected scalar quantization for Q31 byte operation')
+            continue
         if len(dq) == 2 or (len(ops) == 1 and ops[0].op_type in ('Softmax', 'GlobalAveragePool')):
             # Use the same layout, broadcast and scale checks as emission.
             # An unsupported shape can still run as individual typed operations.
@@ -511,7 +531,7 @@ def byte_regions(graph, version):
             try:
                 _encoded(helper.make_model(part, opset_imports=[helper.make_opsetid('', version)]), values, {})
             except ValueError:
-                if any(t.key == 'sunstone.rounding' for n in group for t in n.metadata_props):
+                if q31:
                     raise
                 continue
         elif any(n.op_type not in _POINTWISE or
