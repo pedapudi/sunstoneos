@@ -9,8 +9,10 @@ The [subsystem index](#subsystem-status) links to current limits and evidence.
 [Issue 38](https://github.com/pedapudi/sunstoneos/issues/38) records the published v0.1 source.
 [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks the
 source-built NPU toolkit. [Typed graph execution](npu-conformance.md#typed-graphs)
-on 3-1 now includes FP32 matrix products, attention, convolution and pooling.
-The linked outputs agree with ONNX and LiteRT within 9.54 × 10⁻⁷. Attention
+on 3-1 covers integer and boolean expressions, multidimensional indexing,
+compact RGB constants and masked Softmax. Earlier linked FP32 products,
+attention, convolution and pooling agreed with ONNX and LiteRT within
+9.54 × 10⁻⁷. Attention
 and average pooling differ from both emulators in low bits. Keep the packed
 integer store out of word outputs even if the simulator accepts it.
 The [graph application](status/npu.md)

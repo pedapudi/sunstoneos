@@ -26,6 +26,14 @@ expression stays in registers. If an application also asks for its mask,
 the compiler stores the mask as bytes and converts it for later arithmetic.
 The [device comparison](npu-conformance.md#typed-graphs) covers both paths.
 
+FP32 Softmax uses one shader. Each thread finds the row maximum, adds
+the shifted exponentials with compensation, then rereads the scores to
+write the normalized result. This trades reads for fewer launches and no
+full-size scratch tensor. A negative infinity masks a score. Starting the
+maximum at the lowest finite value avoids subtracting two infinities.
+The sum is at least one whenever a finite maximum exists. Using one as
+the divisor for an entirely masked row leaves all probabilities zero.
+
 The unit of compilation is an operation on typed tensors. The importer
 determines shapes and scale factors. The C encoder lowers a legal operation
 to device commands. A command can cover one row group or output bank.

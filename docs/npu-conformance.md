@@ -8,6 +8,20 @@ filters](#rebuilt-shufflenetv2). The original floating-point model is unavailabl
 
 ## Typed graphs
 
+On 3-1 the integer, indexing and masked Softmax [run](evidence/npu.jsonl)
+(`1798592362611864120-d63a8034`) matched all 1,295,533 bytes across 16
+results. It covered GatherElements and GatherND with negative and invalid
+indices, a 65,537-element signed shift, unsigned arithmetic and nonzero
+boolean input bytes. The Softmax rows included a fully masked row and
+ties with exactly representable probabilities. The SDK simulator also
+matched the emulator on 7,734 probabilities with row widths 1, 7 and 513.
+
+For 320 × 320 RGB normalization the encoder stored two complete copies
+of each three-channel vector and repeated that row 51,200 times. This
+kept both image dimensions within 16 bits. Graph storage fell from
+2,460,232 to 2,632 bytes. All 307,200 output values matched NumPy, both
+emulators and the device. Device timing was outside this comparison.
+
 On 3-1 five FP32 matrix products matched all 1,012 bytes from both
 emulators (`1798589764385261800-fb312921`). A second [board run](evidence/npu.jsonl)
 (`1798590753820655767-a0874b94`) linked 71 stages across five graphs.
@@ -43,11 +57,11 @@ binary32 result matched 448 bytes with signed INT64 indices, including
 negative indices and the extension that zeros invalid rows
 (`1798587976435730804-b0d1faee`).
 
-These are functional checks. Binary32 expressions assume finite operands
-and results in the domain of each operation. The A733 flushes subnormal
-arithmetic operands to signed zero. Exp and Log use base conversion and
-can differ in low bits. The emulator rejects invalid domains and nonfinite
-expressions. Cast has a separate bit-level path.
+The A733 flushes subnormal arithmetic operands to signed zero. Exp and Log
+use base conversion and can differ in low bits. The emulator accepts
+negative infinity in FP32 expressions, min, max and Softmax. It rejects
+NaN, positive infinity and invalid arithmetic domains in those paths.
+Cast has a separate bit-level path.
 
 ## Replay without Docker
 
