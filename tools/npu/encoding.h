@@ -42,6 +42,10 @@ int npu_emulate_buffer(struct npu_workspace *, struct npu_buffer canonical, cons
  * Integer operands wrap to their declared width after each operation.
  * Integer comparisons store BOOL8. EX_BOOL takes boolean inputs. */
 struct nbg_span;
+/* Bit i selects an embedded tensor. Its bytes follow the earlier selected tensors. */
+size_t npu_concat_data(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
+                       const uint32_t *shapes, unsigned format, const struct npu_affine *q,
+                       unsigned mask, struct nbg_span data);
 size_t npu_spatial(struct npu_buffer, struct npu_spatial, const void *weights, size_t bytes);
 /* Binary32 MatMul. A shared embedded right matrix can include a final bias row. */
 size_t npu_product(struct npu_buffer, unsigned na, const uint32_t *a, unsigned nb, const uint32_t *b,

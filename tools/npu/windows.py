@@ -76,6 +76,11 @@ def spatial_command(graph, src, dst):
     n, = graph.node
     attrs = {a.name: list(a.ints) if a.ints else a.i for a in n.attribute}
     conv = n.op_type == 'Conv'
+    # Quantized regions can bypass window(). Only take its normalized form.
+    if (not {'pads', 'strides', 'kernel_shape'} <= attrs.keys() or 'auto_pad' in attrs
+            or len(dst) != 4 or len(graph.output) != 1 or graph.input[0].name != n.input[0]
+            or (conv and ('group' not in attrs or len(n.input) > 2 and len(graph.initializer) != 2))):
+        return None
     data = None
     if conv:
         if graph.initializer:

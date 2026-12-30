@@ -140,7 +140,8 @@ static const u32 sin_coeff[12] = {
 };
 
 /* Vector arithmetic for both polynomials. Operands are temporaries,
- * broadcast coefficient words or zero for an unused slot. */
+ * broadcast uniform words (16 or higher, above the temporary register
+ * range) or zero for an unused slot. */
 static u32 *vector(u32 *p, u32 op, u32 dst, int a, int b, int c)
 {
     const int arg[] = {a, b, c};
@@ -151,16 +152,16 @@ static u32 *vector(u32 *p, u32 op, u32 dst, int a, int b, int c)
         int x = arg[i];
         if (!x) continue;
         if (x < 0) { x = -x; p[1+i] |= 1u << neg[i]; }
-        if (x >= COEFF) scalar(p, i, x);
+        if (x >= 16) scalar(p, i, x);
         else shader_source(p, i, TEMP, x, XYZW);
     }
     return p + 4;
 }
 
-static u32 *horner(u32 *p, int dst, int x, int first)
+static u32 *horner(u32 *p, int dst, int x, int first, int last)
 {
-    int acc = COEFF + 9;
-    for (int k = COEFF + 8; k >= first; --k) {
+    int acc = last;
+    for (int k = last - 1; k >= first; --k) {
         p = vector(p, MAD, dst, x, acc, k);
         acc = dst;
     }
@@ -189,7 +190,7 @@ static u32 *sin_poly(u32 *p, int r)
     /* sin(r) = r + r^3 P(r^2). Allowing 0.006 radians for
      * quotient rounding, the Taylor error is below 1.58^15/15!. */
     p = vector(p, MUL, n, r, r, 0);
-    p = horner(p, dst, n, COEFF + 4);
+    p = horner(p, dst, n, COEFF + 4, COEFF + 9);
     p = vector(p, MUL, n, n, r, 0);
     p = vector(p, MUL, dst, n, dst, 0);
     /* Round to odd before narrowing. A nonzero binary input cannot
@@ -221,7 +222,7 @@ static u32 *exp_poly(u32 *p, int src)
     /* Round exp(d) directly to half precision. Around 8192 the two
      * binary32 spacings equal the half spacings around 1. Subtract
      * the bias exactly, then scale by an integer power of two. */
-    p = horner(p, 4, src, COEFF + 1);
+    p = horner(p, 4, src, COEFF + 1, COEFF + 9);
     p = vector(p, ADD, 4, 4, 0, -COEFF);
     return vector(p, MUL, n, n, 4, 0);
 }
@@ -576,8 +577,37 @@ static void alu(u32 *p, unsigned op, u32 dst, int a, int b, int c)
     }
 }
 
+/* [12/12] Padé for erf(x)/x at z=x²=0. With Q(0)=1, equate
+ * P/Q to (2/sqrt(pi)) sum (-z)^k/((2k+1)k!) through degree 24.
+ * Positive coefficients avoid cancellation. Beyond |x|=4 the
+ * tail is below half an ulp at one. */
+enum { ERF_N = 13, ERF_VECTORS = 7 };
+static const float erf_coeff[4*ERF_VECTORS] = {
+    1.128379167e+00f, 1.658992786e-01f, 5.646315692e-02f, 3.928971155e-03f,
+    5.846012596e-04f, 2.335272067e-05f, 1.999099148e-06f, 4.658661115e-08f,
+    2.452737599e-09f, 2.946626381e-11f, 8.919051979e-13f, 3.244859959e-15f,
+    3.019111750e-17f, 1.000000000e+00f, 4.803577409e-01f, 1.101584169e-01f,
+    1.597518205e-02f, 1.634767808e-03f, 1.246169854e-04f, 7.272448921e-06f,
+    3.281922148e-07f, 1.139827294e-08f, 2.980289522e-10f, 5.587894865e-12f,
+    6.771851645e-14f, 4.029198044e-16f, 4.000000000e+00f, 1.000000000e+00f
+};
+
+float shader_expression_erf(float x)
+{
+    if (x > 4) x = 4;
+    if (x < -4) x = -4;
+    float z = x*x, p = erf_coeff[ERF_N-1], q = erf_coeff[2*ERF_N-1];
+    for (int i = ERF_N-2; i >= 0; --i) {
+        p = z*p + erf_coeff[i];
+        q = z*q + erf_coeff[ERF_N+i];
+    }
+    float y = x*p/q;
+    return y > 1 ? 1 : y < -1 ? -1 : y;
+}
+
 static unsigned f32_length(unsigned op)
 {
+    if (op == EX_ERF) return 8 + 2*(ERF_N-1);
     if (op == EX_SIGN || op == EX_LOG) return 3;
     if (op == EX_EXP || op == EX_DIV) return 2;
     return 1;
@@ -588,6 +618,18 @@ static unsigned f32_length(unsigned op)
  * uniform with full binary32 log2(e) and ln(2) for base conversion. */
 static u32 *math_alu(u32 *p, unsigned op, u32 dst, u32 a, u32 b, u32 scale)
 {
+    if (op == EX_ERF) {
+        int first = scale+4, four = first+2*ERF_N, one = four+1;
+        p = vector(p, SELECT | 1 << 6, 1, a, four, a);
+        p = vector(p, SELECT | 2 << 6, 1, 1, -four, 1);
+        p = vector(p, MUL, 2, 1, 1, 0);
+        p = horner(p, 3, 2, first, first+ERF_N-1);
+        p = horner(p, dst, 2, first+ERF_N, first+2*ERF_N-1);
+        p = vector(p, MUL, 3, 1, 3, 0);
+        p = math_alu(p, EX_DIV, dst, 3, dst, scale);
+        p = vector(p, SELECT | 1 << 6, dst, dst, one, dst);
+        return vector(p, SELECT | 2 << 6, dst, dst, -one, dst);
+    }
     if (op == EX_EXP) {
         shader_instruction(p, MUL, F32, dst, 1);
         shader_source(p, 0, TEMP, a, 0);
@@ -620,15 +662,18 @@ static u32 *math_alu(u32 *p, unsigned op, u32 dst, u32 a, u32 b, u32 scale)
 
 static int expression_scales(unsigned count, const struct shader_node *nodes)
 {
-    for (unsigned i = 0; i < count; ++i)
-        if (nodes[i].op == EX_EXP || nodes[i].op == EX_LOG) return 1;
-    return 0;
+    int scales = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (nodes[i].op == EX_ERF) return 1 + ERF_VECTORS;
+        if (nodes[i].op == EX_EXP || nodes[i].op == EX_LOG) scales = 1;
+    }
+    return scales;
 }
 
 u32 shader_expression_state_bytes(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes)
 {
-    /* Two uniform vectors per port, plus three half lane maps or base conversion. */
-    unsigned extra = format == EX_F16 ? 12 : format == EX_I64 || expression_scales(count, nodes);
+    /* Two uniform vectors per port, plus lane maps or math constants. */
+    unsigned extra = format == EX_F16 ? 12 : format == EX_I64 ? 1 : expression_scales(count, nodes);
     return (6 + 6 * (2*(inputs+1) + extra) + 8 + 74) * 4;
 }
 
@@ -884,9 +929,17 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
         shader_half_mapping(m, 4*i, i == 2);
         for (u32 j = 0; j < 16; j += 4) p = shader_uniform(p, 4*low + 16*i + j, m + j);
     }
+    int scales = expression_scales(count, nodes);
     if (wide) p = shader_uniform(p, 4*low, (u32[]){width,0,0,0});
-    else if (expression_scales(count, nodes))
+    else if (scales) {
         p = shader_uniform(p, 4*low, (u32[]){LOG2_E,LN_2,0,0});
+        if (scales > 1) {
+            u32 coeff[4*ERF_VECTORS];
+            memcpy(coeff, erf_coeff, sizeof coeff);
+            for (unsigned i = 0; i < ERF_VECTORS; ++i)
+                p = shader_uniform(p, 4*(low+1+i), coeff+4*i);
+        }
+    }
     u32 y = shader_group(rows);
     shader_dispatch_group(shader_setup(p), instructions, temps, lanes_per_thread, y, 1,
                           (width-1)/(4*lanes_per_thread)+1, rows/y, 1);
@@ -1387,7 +1440,8 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
             kind = (a[2] >> 3 & 7) == IMMEDIATE ? EX_NEG : a[3] >> 22 & 1 ? EX_SUB : EX_ADD;
             break;
         case SELECT:
-            if (cond == 11) kind = EX_WHERE;
+            if ((a[3] & 7) == UNIFORM) kind = EX_ERF;
+            else if (cond == 11) kind = EX_WHERE;
             else kind = (a[3] & 7) == IMMEDIATE ? EX_RELU : cond == 1 ? EX_MIN : EX_MAX;
             break;
         case CMP: case SET:

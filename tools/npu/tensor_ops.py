@@ -321,8 +321,8 @@ def typed(graph, ranges, formats, conversions, operands, version):
         from import_onnx import concat_args
         if formats and any(conversions.get(a, formats[a]) != fmt for a in operands):
             raise ValueError('Concat inputs require the same storage')
-        cmd, _ = concat_args(graph, version, None, wire=fmt)
-        return [cmd], None
+        cmd, data = concat_args(graph, version, None, wire=fmt)
+        return [cmd], data
     if n.op_type in ('GatherND', 'GatherElements') and fmt in ('f16', 'f32', 'i32') and len(graph.input) == 2:
         src, idx = shape(x), shape(graph.input[1])
         kind = storage(graph.input[1])
@@ -427,7 +427,7 @@ def reduction(graph, fmt):
 _HALF = {'Mul', 'Max', 'Min', 'Floor', 'Neg', 'Abs', 'Relu'}
 _COMPARE = {'Greater': 'gt', 'Less': 'lt', 'GreaterOrEqual': 'ge', 'LessOrEqual': 'le', 'Equal': 'eq'}
 _BINARY = {'Add', 'Sub', 'Mul', 'Div', 'Min', 'Max'} | _COMPARE.keys()
-_FULL = _HALF | _BINARY | {'Ceil', 'Sign', 'Where', 'Sqrt', 'Reciprocal', 'Exp', 'Log'}
+_FULL = _HALF | _BINARY | {'Ceil', 'Sign', 'Where', 'Sqrt', 'Reciprocal', 'Exp', 'Log', 'Erf'}
 _LOGIC = {'And', 'Or', 'Xor', 'Not', 'Equal', 'Where'}
 _BITS = {'BitwiseAnd', 'BitwiseOr', 'BitwiseXor', 'BitwiseNot', 'BitShift'}
 _INT_OPS = (_BINARY - {'Div'}) | _BITS | {'Neg', 'Abs', 'Relu', 'Sign', 'Where'}
@@ -620,7 +620,7 @@ _WINDOWS = {'Conv', 'ConvTranspose', 'AveragePool', 'MaxPool', 'Pad'}
 _NORMALIZE = {'BatchNormalization', 'InstanceNormalization', 'MeanVarianceNormalization',
               'LayerNormalization', 'RMSNormalization', 'GroupNormalization', 'LpNormalization'}
 _COMPOSITES = _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
-                          'Resize', 'LogSoftmax', 'ReduceLogSumExp',
+                          'Resize', 'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
                           'Sigmoid', 'Softplus', 'Log1p', 'Tanh', 'Swish', 'Sum', 'Mean', 'Min', 'Max', 'Round'}
 
 
@@ -667,6 +667,7 @@ def equation(text, dims):
     return terms, result
 
 
+_QUANT = {'QuantizeLinear', 'DequantizeLinear'}
 _PROMOTE = _FULL | _COMPOSITES | {'Softmax', 'ReduceMin', 'ReduceMax'}
 
 
@@ -907,6 +908,89 @@ def lower_math(model):
         signed = emit('Where', emit('Less', x, lit(0)), emit('Neg', rounded), rounded)
         return emit('Where', emit('Less', mag, offset), signed, x, dst=dst)
 
+    def quantize(n, a):
+        import numpy as np
+
+        x, scale = n.input[:2]
+        zero = n.input[2] if len(n.input) > 2 else ''
+        y = n.output[0]
+        if any(v and v not in values for v in (*n.input, y)):
+            raise ValueError(f'{n.op_type} requires inferred tensor types')
+        encode = n.op_type == 'QuantizeLinear'
+        code = values[y if encode else x].elem_type
+        if (code not in (T.UINT8, T.INT8, T.UINT16, T.INT16)
+                or values[x if encode else y].elem_type != T.FLOAT
+                or values[scale].elem_type != T.FLOAT or a.get('precision', T.FLOAT) != T.FLOAT
+                or (zero and values[zero].elem_type != code)):
+            raise ValueError(f'{n.op_type} requires FP32 and signed or unsigned 8/16-bit codes')
+
+        def dims(v):
+            t = values[v]
+            if not t.HasField('shape') or any(d.dim_value <= 0 for d in t.shape.dim):
+                raise ValueError(f'{n.op_type} requires static nonempty tensors')
+            return [d.dim_value for d in t.shape.dim]
+
+        src, params = dims(x), dims(scale)
+        if zero and dims(zero) != params:
+            raise ValueError('quantization scale and zero point shapes must agree')
+        axis, block = a.get('axis', 1), a.get('block_size', 0)
+        indices = None
+        if block or params:
+            if not -len(src) <= axis < len(src) or block < 0:
+                raise ValueError('invalid quantization axis or block size')
+            axis %= len(src)
+            size = src[axis]
+            if block:
+                expected = src.copy()
+                expected[axis] = (size + block - 1) // block
+                # Bound the Gather vector and expanded FP32 bytes before allocation.
+                if params != expected or size > 65535 or math.prod(src) >= 2**30:
+                    raise ValueError('invalid blocked shape, Gather count or FP32 tensor size')
+                indices = [i // block for i in range(size)]
+            elif version < 13 or params != [size]:
+                raise ValueError('per-axis quantization requires one scale per channel')
+            else:
+                params = [1] * len(src)
+                params[axis] = size
+
+        def parameter(v):
+            if v in constants:
+                t = next(t for t in g.initializer if t.name == v)
+                if t.data_location or t.external_data or t.HasField('segment'):
+                    raise ValueError('quantization requires inline constants')
+                data = numpy_helper.to_array(t)
+                if v == scale and (not np.isfinite(data).all() or (data < np.finfo(np.float32).tiny).any()):
+                    raise ValueError('expected positive normal FP32 quantization scales')
+                if indices:
+                    data = data.take(indices, axis=axis)
+                elif params:
+                    data = data.reshape(params)
+                if v == scale and data.shape == tuple(t.dims) and not indices:
+                    return v
+                name = fresh()
+                g.initializer.append(numpy_helper.from_array(data.astype(np.float32, copy=False), name))
+                return name
+            if v == zero:
+                v = emit('Cast', v, to=T.FLOAT)
+            if indices:
+                return emit('Gather', v, vector(indices), axis=axis)
+            return emit('Reshape', v, vector(params)) if params else v
+
+        scale = parameter(scale)
+        if zero:
+            zero = parameter(zero)
+        if encode:
+            # Rounding before adding the zero point matters at ties with odd offsets.
+            q = round_even(emit('Div', x, scale))
+            if zero:
+                q = emit('Add', q, zero)
+            limits = np.iinfo(helper.tensor_dtype_to_np_dtype(code))
+            q = emit('Min', emit('Max', q, lit(limits.min)), lit(limits.max))
+            emit('Cast', q, to=code, dst=y)
+        else:
+            q = emit('Cast', x, to=T.FLOAT)
+            emit('Mul', emit('Sub', q, zero) if zero else q, scale, dst=y)
+
     def log1p(x, dst=None):
         # u is the rounded 1+x. Recover the lost low part of x before
         # taking the logarithm. At u == 1 this returns x exactly.
@@ -949,6 +1033,9 @@ def lower_math(model):
     nodes, result = result, []
     for n in nodes:
         op = n.op_type
+        if op in _QUANT:
+            quantize(n, {a.name: a.i for a in n.attribute})
+            continue
         if op not in _COMPOSITES or not n.input or n.input[0] not in values:
             result.append(n)
             continue
@@ -1023,6 +1110,34 @@ def lower_math(model):
             round_even(x, dst=y)
         elif op == 'Log1p':
             log1p(x, dst=y)
+        elif op in ('Atan', 'Asin', 'Acos'):
+            # Reduce to atan(t) on [0,1]. Factor 1-x² to retain the
+            # distance to each endpoint of the inverse trig functions.
+            m, one = emit('Abs', x), lit(1)
+            if op == 'Atan':
+                t = emit('Div', emit('Min', one, m), emit('Max', one, m))
+            else:
+                plus, minus = emit('Add', one, m), emit('Sub', one, m)
+                if op == 'Asin':
+                    t = emit('Div', m, emit('Add', one, emit('Sqrt', emit('Mul', plus, minus))))
+                else:
+                    t = emit('Sqrt', emit('Div', minus, plus))
+            # Halve three times. t <= tan(pi/32), so even after rescaling the
+            # alternating series remainder is at most 16*t^9/9 < 2e-9.
+            for _ in range(3):
+                t = emit('Div', t, emit('Add', one, emit('Sqrt', emit('Add', one, emit('Mul', t, t)))))
+            z = emit('Mul', t, t)
+            scale = 8 if op == 'Atan' else 16
+            p = lit(scale / -7)
+            for k in (5, -3, 1):
+                p = emit('Add', lit(scale / k), emit('Mul', z, p))
+            angle = emit('Mul', t, p)
+            if op == 'Acos':
+                emit('Where', emit('Less', x, m), emit('Sub', lit(math.pi), angle), angle, dst=y)
+            else:
+                if op == 'Atan':
+                    angle = emit('Where', emit('Greater', m, one), emit('Sub', lit(math.pi/2), angle), angle)
+                emit('Mul', emit('Sign', x), angle, dst=y)
         elif op == 'Tanh':
             # Avoid exp overflow. Near zero 1-exp(-2|x|) loses the leading
             # digits. The omitted cubic term is below half an ulp for |x| < 2^-12.

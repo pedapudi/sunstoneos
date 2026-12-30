@@ -669,6 +669,7 @@ static int expression(const struct run *r)
             case EX_RSQRT: if (x <= 0) return 0; z = npu_inverse_root(x); break;
             case EX_LOG: if (x <= 0) return 0; z = shader_expression_log(x); break;
             case EX_EXP: z = shader_expression_exp(x); break;
+            case EX_ERF: z = shader_expression_erf(x); break;
             case EX_MIN: z = value[x > y ? n.b : n.a]; break;
             case EX_MAX: z = value[x < y ? n.b : n.a]; break;
             case EX_NEG: z = -value[n.a]; break;
@@ -1228,6 +1229,8 @@ static int copy_tiles(const struct run *r, const uint8_t *fill)
     const uint32_t *d = words(r, NBG_NN), *patch = words(r, NBG_PATCH) + 7;
     for (unsigned k = 0; k < r->model.sections[NBG_NN].bytes/192; ++k, d += 48, patch += 21) {
         const uint8_t *src = (patch[9] == 6 ? fill : patch[9] == 2 ? r->output : r->input) + patch[11];
+        if (patch[9] == 1)
+            for (unsigned i = 0; i < patch[10]; ++i) src += r->x[i].logical_bytes;
         uint8_t *dst = r->output + patch[18];
         unsigned in = (d[16] >> 16) | (d[11] >> 12 << 16);
         unsigned out = (d[8] >> 16) | (d[12] >> 12 << 16);
@@ -1505,12 +1508,34 @@ static int concat(const struct run *r)
     const struct nbg_tensor *y = r->y;
     unsigned rank = y->dimensions, count = r->model.header.input_count, axis = 0;
     uint32_t shapes[6 * NPU_CONCAT_INPUTS];
-    for (unsigned i = 0; i < count; ++i) {
-        if (r->x[i].dimensions != rank) return 0;
-        memcpy(shapes + i * rank, r->x[i].sizes, rank * sizeof *shapes);
+    /* The first live tensor identifies the axis even when constants precede it. */
+    while (axis + 1 < rank && r->x->sizes[axis] == y->sizes[axis]) ++axis;
+    struct nbg_span section, data = {0};
+    uint32_t embedded[NPU_CONCAT_INPUTS] = {0}, mask = 0;
+    if (r->model.sections[NBG_DYNA_IO].bytes) {
+        if (!nbg_model_section(&r->model, NBG_DYNA_IO, &section) || section.bytes < sizeof embedded ||
+            !nbg_model_table(&r->model, NBG_DYNA_IO_TABLE, 0, &data)) return 0;
+        memcpy(embedded, section.data, sizeof embedded);
     }
-    /* Concatenation changes exactly one extent unless it is an identity. */
-    while (axis + 1 < rank && shapes[axis] == y->sizes[axis]) ++axis;
+    for (unsigned i = 0, port = 0; i < NPU_CONCAT_INPUTS; ++i) {
+        uint32_t *s = shapes + i*rank;
+        if (embedded[i]) {
+            memcpy(s, y->sizes, rank * sizeof *s);
+            s[axis] = embedded[i];
+            mask |= 1u << i;
+            ++count;
+        } else {
+            if (port == r->model.header.input_count) break;
+            if (r->x[port].dimensions != rank) return 0;
+            memcpy(s, r->x[port++].sizes, rank * sizeof *s);
+        }
+    }
+    if (data.data) {
+        struct npu_affine q = affine(y);
+        if (!matches(r, npu_concat_data(r->canonical, rank, axis, count, shapes, y->format,
+                                        y->quantization ? &q : NULL, mask, data))) return 0;
+        return copy_tiles(r, data.data);
+    }
     struct npu_affine q[NPU_CONCAT_INPUTS + 1];
     int sign = y->format == 3;
     size_t encoded;

@@ -430,8 +430,9 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     int concat_q = !strcmp(a[0], "concat-q"), concat_typed = !strcmp(a[0], "concat");
     if (concat_typed && n == 5 && number(a[1]) != UINT32_MAX)
         return npu_concat(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]));
-    if (concat_i8 || concat_u8 || concat_q || concat_typed || !strcmp(a[0], "concat-axis")) {
-        int first = concat_i8 || concat_u8 ? 5 : concat_q || concat_typed ? 4 : 3;
+    int embedded = !strcmp(a[0], "concat-data");
+    if (embedded || concat_i8 || concat_u8 || concat_q || concat_typed || !strcmp(a[0], "concat-axis")) {
+        int first = embedded ? 8 : concat_i8 || concat_u8 ? 5 : concat_q || concat_typed ? 4 : 3;
         if (n <= first) return 0;
         unsigned axis = number(a[first-2]), rank = number(a[first-1]);
         if (rank > 6 || axis >= rank || (n - first) % rank) return 0;
@@ -441,6 +442,17 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         for (unsigned i = 0; i < count; ++i)
             for (unsigned j = 0; j < rank; ++j)
                 shapes[i*rank+j] = number(a[first + (i+1)*rank - 1 - j]);
+        if (embedded) {
+            unsigned format = wire_format(a[1]), mask = number(a[4]), bytes = number(a[5]);
+            struct npu_affine q = affine(a+2, format == 3);
+            if (!bytes || bytes == UINT32_MAX) return 0;
+            void *data = read_weights(out, bytes);
+            size_t size = npu_concat_data(*out, rank, rank-1-axis, count, shapes, format,
+                                          format == 2 || format == 3 ? &q : NULL, mask,
+                                          (struct nbg_span){data,bytes});
+            free(data);
+            return size;
+        }
         if (concat_typed)
             return npu_concat_typed(b, rank, rank-1-axis, count, shapes, wire_format(a[1]));
         if (concat_q) {
@@ -578,7 +590,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     if (n >= 6 && (!strcmp(a[0], "expression") || !strncmp(a[0], "expression-", 11))) {
         static const char *const names[] = {"add","sub","mul","min","max","floor","neg","abs","relu",
                                              "ceil","sign","gt","lt","ge","le","eq","ne","where",
-                                             "div","sqrt","rsqrt","reciprocal","exp","log",
+                                             "div","sqrt","rsqrt","reciprocal","exp","log","erf",
                                              "and","or","xor","shl","shr","not"};
         unsigned inputs = number(a[1]), rank = number(a[2]), count = 0;
         if (!inputs || inputs > 8 || !rank || rank > 6 || rank + 3 >= (unsigned)n) return 0;
@@ -1054,6 +1066,7 @@ int main(int argc, char **argv)
               "npucc compile gather-axis [f16|f32|i32] AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
               "npucc compile expand TYPE RANK DIMS... OUT_DIMS...\n"
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"
+              "npucc compile concat-data TYPE SCALE ZERO MASK BYTES AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat TYPE AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat-axis AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat-q POSITION AXIS RANK DIMS... [DIMS...]\n"

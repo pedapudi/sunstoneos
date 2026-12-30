@@ -43,7 +43,7 @@ static inline unsigned expression_cell(unsigned f)
 /* EX_GT through EX_NE follow the six SET conditions in ISA order. */
 enum expression_op { EX_ADD, EX_SUB, EX_MUL, EX_MIN, EX_MAX, EX_FLOOR, EX_NEG, EX_ABS, EX_RELU,
                      EX_CEIL, EX_SIGN, EX_GT, EX_LT, EX_GE, EX_LE, EX_EQ, EX_NE, EX_WHERE,
-                     EX_DIV, EX_SQRT, EX_RSQRT, EX_RECIPROCAL, EX_EXP, EX_LOG,
+                     EX_DIV, EX_SQRT, EX_RSQRT, EX_RECIPROCAL, EX_EXP, EX_LOG, EX_ERF,
                      EX_AND, EX_OR, EX_XOR, EX_SHL, EX_SHR, EX_NOT, EX_COUNT };
 static inline int expression_has_b(unsigned op)
 {
@@ -62,6 +62,7 @@ uint32_t shader_expression_bytes(unsigned format, unsigned inputs, unsigned coun
 uint32_t shader_expression_state_bytes(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes);
 /* Model the rounded base conversion. Native math can differ in the low bits. */
 float shader_expression_exp(float x);
+float shader_expression_erf(float x);
 float shader_expression_log(float x); /* Positive normal input. */
 unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inputs, const uint8_t *program, size_t bytes,
                                   struct shader_node nodes[256], unsigned *scalars);

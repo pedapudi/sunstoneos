@@ -1839,9 +1839,11 @@ size_t npu_concat(struct npu_buffer out, u32 width, u32 height, u32 left, u32 ri
 }
 
 static size_t concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
-                          const u32 *shapes, u32 format, u32 quant, u32 scale, int zero)
+                          const u32 *shapes, u32 format, u32 quant, u32 scale, int zero,
+                          unsigned mask, struct nbg_span data)
 {
     if (!shapes || !count || count > NPU_CONCAT_INPUTS || rank > 6 || axis >= rank) return 0;
+    if (mask >= (1u << count) - 1) return 0; /* At least one runtime port. */
     if (count == 1) axis = 0; /* Canonical identity copy. */
     u32 output[6];
     memcpy(output, shapes, rank * sizeof *output);
@@ -1870,27 +1872,50 @@ static size_t concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, u
     /* The output stride bounds every input stride. Beyond the NT
      * plane pitch field, patch a fresh address for each plane. */
     u32 batch = dst >= (1u << 28) ? 1 : 8191;
+    u32 embedded[NPU_CONCAT_INPUTS] = {0}, runtime = count, packed = 0;
     u32 planes[NPU_CONCAT_INPUTS], strides[NPU_CONCAT_INPUTS], steps = 0;
     for (unsigned i = 0; i < count; ++i) {
         u32 extent = shapes[i * rank + axis];
+        if (mask & (1u << i)) {
+            embedded[i] = extent;
+            packed += extent * inner * outer;
+            --runtime;
+        }
         planes[i] = outer == 1 ? extent : outer;
         strides[i] = outer == 1 ? inner : inner * extent;
         steps += ((planes[i] - 1) / batch + 1) * ((strides[i] - 1) / tile + 1);
     }
     struct graph g = {0};
-    struct layout layout = {count,1,steps,steps,steps,1 + 3*steps,40 + 32*steps,0,0,0,0,0};
-    if (!begin(&g, out, "f_NCHW", layout)) return 0;
+    if (packed != data.bytes || packed > UINT32_MAX - sizeof embedded - 3) return 0;
+    u32 bytes = mask ? (packed + sizeof embedded + 3) & ~3u : 0;
+    struct layout layout = {runtime,1,steps,steps,steps,1 + 3*steps,40 + 32*steps,0,bytes,0,!!mask,0};
+    if (!begin(&g, out, mask ? "concat_NCHW" : "f_NCHW", layout)) return 0;
+    if (mask) {
+        /* Keep the missing axis lengths beside the payload for canonical
+         * decoding. Only the packed data is addressable by NT patches. */
+        memcpy(g.constants, embedded, sizeof embedded);
+        memcpy(g.constants + NPU_CONCAT_INPUTS, data.data, packed);
+        g.constant_range[0] = sizeof embedded;
+        g.constant_range[1] = packed;
+    }
     *g.sram = 512 * 1024;
     tensor(g.output, 1, 1, 0, format, quant, scale, zero, "uid_1_out_0");
     extents(g.output, rank, output);
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
-    u32 k = 0, offset = 0;
+    u32 k = 0, offset = 0, port = 0, at = 0;
     for (unsigned i = 0; i < count; ++i) {
         const u32 *s = shapes + i * rank;
-        char name[] = "input/output[0]";
-        name[13] = '0' + i;
-        tensor(g.input + 28*i, 1, 1, 0, format, quant, scale, zero, name);
-        extents(g.input + 28*i, rank, s);
+        u32 source = embedded[i] ? 6 : 1, index = 0, base = 0;
+        if (embedded[i]) {
+            base = at;
+            at += inner * s[axis] * outer;
+        } else {
+            char name[] = "input/output[0]";
+            name[13] = '0' + port;
+            tensor(g.input + 28*port, 1, 1, 0, format, quant, scale, zero, name);
+            extents(g.input + 28*port, rank, s);
+            index = port++;
+        }
         u32 src = strides[i];
         for (u32 p = 0; p < planes[i]; p += batch) {
             u32 n = planes[i] - p > batch ? batch : planes[i] - p;
@@ -1899,7 +1924,7 @@ static size_t concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, u
                 u32 pitch = image ? row : bytes, first = 1 + 3*k;
                 pass(&g, k, "TensorCopy", k + 1, 1, 8, first, 3);
                 npu_slice_external(g.descriptor + 48*k, n, bytes / pitch, pitch, pitch, src, dst);
-                const u32 patches[][7] = {{0,20,0,0,0,1},{1,24,1,i,p*src + b},
+                const u32 patches[][7] = {{0,20,0,0,0,1},{1,24,source,index,base + p*src + b},
                                           {1,28,2,0,offset + p*dst + b}};
                 memcpy(g.patch + 7*first, patches, sizeof patches);
                 b += bytes;
@@ -2063,10 +2088,19 @@ size_t npu_sigmoid_bytes(struct npu_buffer out, unsigned rank, const u32 *shape,
     return unary_bytes(out, rank, shape, q, sign, y, sign, NULL);
 }
 
+size_t npu_concat_data(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
+                       const u32 *shapes, unsigned format, const struct npu_affine *q,
+                       unsigned mask, struct nbg_span data)
+{
+    if (!mask || !data.data || (q && ((format != 2 && format != 3) || !byte_affine(*q, format == 3)))) return 0;
+    return concat_axis(out, rank, axis, count, shapes, format, q ? 2 : 0,
+                       bits(q ? q->scale : 1), q ? q->zero : 0, mask, data);
+}
+
 size_t npu_concat_typed(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
                         const u32 *shapes, unsigned format)
 {
-    return concat_axis(out, rank, axis, count, shapes, format, 0, bits(1), 0);
+    return concat_axis(out, rank, axis, count, shapes, format, 0, bits(1), 0, 0, (struct nbg_span){0});
 }
 
 size_t npu_concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
@@ -2078,21 +2112,21 @@ size_t npu_concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsi
 size_t npu_concat_q(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
                     const u32 *shapes, int32_t position)
 {
-    return concat_axis(out, rank, axis, count, shapes, 5, 1, position, 0);
+    return concat_axis(out, rank, axis, count, shapes, 5, 1, position, 0, 0, (struct nbg_span){0});
 }
 
 size_t npu_concat_u8(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
                      const u32 *shapes, float scale, unsigned zero)
 {
     if (zero > 255 || !(scale > 0 && __builtin_isfinite(scale))) return 0;
-    return concat_axis(out, rank, axis, count, shapes, 2, 2, bits(scale), zero);
+    return concat_axis(out, rank, axis, count, shapes, 2, 2, bits(scale), zero, 0, (struct nbg_span){0});
 }
 
 size_t npu_concat_i8(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
                      const u32 *shapes, float scale, int zero)
 {
     if (zero < -128 || zero > 127 || !(scale > 0 && __builtin_isfinite(scale))) return 0;
-    return concat_axis(out, rank, axis, count, shapes, 3, 2, bits(scale), zero);
+    return concat_axis(out, rank, axis, count, shapes, 3, 2, bits(scale), zero, 0, (struct nbg_span){0});
 }
 
 /* A one-tap filter implements round_even((x - zx) * src / dst) + zy.
@@ -2129,7 +2163,7 @@ size_t npu_concat_affine(struct npu_buffer out, unsigned rank, unsigned axis, un
             !(q[i].scale > 0 && __builtin_isfinite(q[i].scale))) return 0;
         banks += q[i].scale != y.scale || q[i].zero != y.zero;
     }
-    if (!banks) return concat_axis(out, rank, axis, count, shapes, 2+sign, 2, bits(y.scale), y.zero);
+    if (!banks) return concat_axis(out, rank, axis, count, shapes, 2+sign, 2, bits(y.scale), y.zero, 0, (struct nbg_span){0});
 
     /* Each input occupies one contiguous output range. A single input
      * changes only its representation, so the axis is immaterial. */

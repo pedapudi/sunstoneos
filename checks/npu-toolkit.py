@@ -1351,6 +1351,22 @@ else:
         assert out['z'] == np.rint(p * 32768).astype('<i2').tobytes()
         assert out['r'] == np.rint((x + p) * 8192).astype('<i2').tobytes()
 
+        # Halfway values round before adding the odd zero point. Keep the
+        # codes observable as they feed a second per-axis conversion.
+        x = np.array([[-1.25, -500], [.75, 1], [500, 5]], 'f')
+        scales = np.array([.5, 2], 'f')
+        zeros = np.array([-3, 1], 'i1')
+        args = [info('x', 1, x.shape), info('s', 1, [2]), info('z', 3, [2])]
+        nodes = [node('QuantizeLinear', ['x', 's', 'z'], ['q'], axis=-1),
+                 node('DequantizeLinear', ['q', 's', 'z'], ['y'], axis=-1)]
+        outputs = [info('q', 3, x.shape), info('y', 1, x.shape)]
+        model = helper.make_model(helper.make_graph(nodes, 'codes', args, outputs))
+        compile_sequence(model, None, work / 'npucc', d / 'codes', fuse=True)
+        out = emulate(d / 'codes', work / 'npucc', dict(x=x.tobytes(), s=scales.tobytes(), z=zeros.tobytes()))
+        codes = np.array([[-5, -128], [-1, 1], [127, 3]], 'i1')
+        assert out['q'] == codes.tobytes()
+        assert out['y'] == ((codes.astype('f') - zeros) * scales).tobytes()
+
         # Signed logits cross zero. The second row saturates the winning probability.
         x = np.array([[-8, -4, 0, 4], [-128, 127, 0, -1]], 'i1')
         params = dict(xs=np.float32(.25), xz=np.int8(-25), ps=np.float32(1/256), pz=np.int8(-128))
@@ -1382,6 +1398,16 @@ else:
         assert result == {k: v.tobytes() for k, v in expected.items()}
         crop = json.loads((d / 'split/plan.json').read_text())['output_formats']['crop']
         assert (crop['scale'], crop['zero']) == ('0.25', '-7')
+
+        # Only x is a graph input. Copy each row across two embedded
+        # regions and two bindings of x without interpreting float bits.
+        x = np.arange(6, dtype='<f4').reshape(2, 3)
+        c = np.array([[0x80000000], [0x7fc01234]], '<u4').view('<f4')
+        g = helper.make_graph([node('Concat', ['c', 'x', 'c', 'x'], ['y'], axis=-1)], 'join',
+                              [info('x', 1, x.shape)], [info('y', 1, [2, 8])], [numpy_helper.from_array(c, 'c')])
+        compile_sequence(helper.make_model(g), None, work / 'npucc', d / 'embedded', fuse=True)
+        got = emulate(d / 'embedded', work / 'npucc', dict(x=x.tobytes()))
+        assert got['y'] == np.concatenate([c, x, c, x], axis=-1).tobytes()
 
         concat = network(helper.make_node('Concat', ['x', 'u', 'x'], ['y'], axis=0), [1, 8], [1, 8], [3, 8])
         compile_sequence(concat, 'f16,f16,f16', work / 'npucc', d / 'concat')

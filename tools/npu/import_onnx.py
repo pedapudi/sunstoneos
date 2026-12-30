@@ -575,15 +575,23 @@ def expand_standard(model):
     from onnx import defs, inliner
 
     if (len(model.opset_import) != 1 or model.opset_import[0].domain
-            or model.graph.quantization_annotation or model.training_info
-            or any(n.domain or n.op_type in ('DequantizeLinear', 'QuantizeLinear', 'QLinearConv')
-                   for n in model.graph.node)):
+            or model.graph.quantization_annotation or model.training_info):
         return model
     version = model.opset_import[0].version
     if not 7 <= version <= defs.onnx_opset_version():
         return model
-    from tensor_ops import _PROMOTE, lower_math
-    preserve = _PROMOTE | {'Range'}
+    from tensor_ops import _PROMOTE, _QUANT, lower_math
+    # Leave explicit DQ -> ... -> Q regions with the byte graph lowerings.
+    dequantized = set()
+    for n in model.graph.node:
+        if n.domain or n.op_type == 'QLinearConv':
+            return model
+        if n.op_type == 'QuantizeLinear' and n.input and n.input[0] in dequantized:
+            return model
+        if n.op_type == 'DequantizeLinear' or not dequantized.isdisjoint(n.input):
+            dequantized.update(n.output)
+    lower = _PROMOTE | _QUANT
+    preserve = lower | {'Range'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain
                  and s.name not in preserve and (s.has_function or s.has_context_dependent_function)}
     while True:
@@ -609,7 +617,7 @@ def expand_standard(model):
         # A schema may lack a compatible function body at this opset.
         if any(n.op_type == op for n in model.graph.node):
             functions.remove(op)
-    if any(n.op_type in _PROMOTE for n in model.graph.node) and version >= 9:
+    if any(n.op_type in lower for n in model.graph.node) and version >= 9:
         onnx.checker.check_model(model)
         model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
         g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))
@@ -686,13 +694,17 @@ CONCAT_INPUTS = 8  # One native command, NPU_CONCAT_INPUTS in npucc.h.
 
 
 def concat_args(graph, version, formats, affine=(1, 0), *, wire=None):
-    from onnx import TensorProto
+    from onnx import TensorProto, helper, numpy_helper
 
     node = graph.node[0]
-    if (graph.initializer or not 1 <= len(graph.input) <= CONCAT_INPUTS or len(graph.output) != 1
-            or list(node.input) != [v.name for v in graph.input] or node.output[0] != graph.output[0].name):
+    params = {t.name: t for t in graph.initializer if t.name in node.input}
+    live = [x for x in node.input if x not in params]
+    if (not live or len(node.input) > CONCAT_INPUTS or len(graph.output) != 1
+            or live != [v.name for v in graph.input] or node.output[0] != graph.output[0].name):
         raise ValueError('expected one to eight Concat inputs in order and one output, use --sequence for wider joins')
-    ports = [v.type.tensor_type for v in (*graph.input, *graph.output)]
+    sources = {v.name: v.type.tensor_type for v in graph.input}
+    sources.update({x: helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type for x, t in params.items()})
+    ports = [sources[x] for x in node.input] + [graph.output[0].type.tensor_type]
     dtype = ports[0].elem_type
     if any(v.elem_type != dtype for v in ports):
         raise ValueError('Concat must preserve the tensor type')
@@ -701,13 +713,15 @@ def concat_args(graph, version, formats, affine=(1, 0), *, wire=None):
     elif dtype in (TensorProto.INT8, TensorProto.UINT8) and formats is None:
         # Raw integer tensors have no implicit rescaling.
         scale, zero = affine
-        cmd = ['concat-i8' if dtype == TensorProto.INT8 else 'concat-u8', format(scale, '.9g'), str(zero)]
+        wire = 'i8' if dtype == TensorProto.INT8 else 'u8'
+        cmd = ['concat-' + wire, format(scale, '.9g'), str(zero)]
     else:
         parts = (formats or '').split(',')
         fmt = parts[0]
-        if (dtype != TensorProto.FLOAT or parts != [fmt] * len(ports)
+        if (dtype != TensorProto.FLOAT or parts != [fmt] * (len(live) + 1)
                 or (fmt != 'f16' and (not fmt.startswith('q') or not -2**31 <= int(fmt[1:]) < 2**31))):
             raise ValueError('expected the same f16 or qN format on every float Concat port')
+        wire = fmt
         cmd = ['concat-axis'] if fmt == 'f16' else ['concat-q', fmt[1:]]
     shapes = [tuple(d.dim_value for d in v.shape.dim) for v in ports]
     rank = len(shapes[0])
@@ -721,8 +735,23 @@ def concat_args(graph, version, formats, affine=(1, 0), *, wire=None):
     if tuple(expected) != shapes[-1] or any(
             s[j] != expected[j] for s in shapes[:-1] for j in range(rank) if j != axis):
         raise ValueError('Concat inputs must agree outside the selected axis and sum to the output')
+    data = None
+    if params:
+        if wire.startswith('q'):
+            raise ValueError('fixed-point Concat requires runtime inputs')
+        mask = 0
+        chunks = []
+        for i, x in enumerate(node.input):
+            if x in params:
+                mask |= 1 << i
+                v = numpy_helper.to_array(params[x])
+                if dtype == TensorProto.FLOAT and wire == 'f16':
+                    v = v.astype('<f2')
+                chunks.append(v.tobytes())
+        data = b''.join(chunks)
+        cmd = ['concat-data', wire, format(affine[0], '.9g'), str(affine[1]), str(mask), str(len(data))]
     return ['compile', *cmd, str(axis), str(rank),
-            *(str(d) for shape in shapes[:-1] for d in shape)], None
+            *(str(d) for shape in shapes[:-1] for d in shape)], data
 
 
 def compile_args(model, formats, affine=None, calibration=None, weight_scales=None, *, positions=None, packed=False):
@@ -759,7 +788,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     inputs = [v.name for v in graph.input]
     dtype = onnx.TensorProto.INT64 if ops == GLU else onnx.TensorProto.FLOAT
     if any(t.data_location or t.external_data or t.HasField('segment') or t.name in inputs
-           or (not (remap or quantized) and t.data_type != dtype) for t in graph.initializer):
+           or (not (remap or quantized or ops == ('Concat',)) and t.data_type != dtype) for t in graph.initializer):
         raise ValueError('expected inline constants of the operator parameter type')
     if quantized:
         if any(v is not None for v in (formats, affine, calibration, weight_scales)):
