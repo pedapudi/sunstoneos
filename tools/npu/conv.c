@@ -361,15 +361,10 @@ static unsigned filter_bytes(const struct npu_conv *c)
 
 /* Include the header, three read-ahead lines, bias and cache alignment.
  * Each core adds two count bytes, one odd lane, drain bits and alignment. */
-static unsigned bank_overhead(unsigned cores)
-{
-    return 4*BLOCK + (BLOCK - 1) + cores * ((3*13 + 12 + 7)/8 + BLOCK - 1);
-}
-
 unsigned npu_conv_block(const struct npu_conv *c)
 {
     if (!valid_shape(c) || c->groups > 1) return 0;
-    unsigned fixed = bank_overhead(CORES) + 255;
+    unsigned fixed = 4*BLOCK + (BLOCK - 1) + 255 + CORES*((3*13 + 12 + 7)/8 + BLOCK - 1);
     unsigned each = filter_bytes(c);
     unsigned minimum = (fixed + each + 255) & ~255u;
     if (minimum < MIN_CACHE) minimum = MIN_CACHE;
@@ -386,65 +381,32 @@ unsigned npu_conv_block(const struct npu_conv *c)
     return block;
 }
 
-/* Exact upper bound on the aligned kernel cache window for n filters,
- * matching coefficients() and layout()'s read-ahead and 256-byte rounding. */
-static unsigned resident_cache_bound(const struct npu_conv *c, unsigned n)
-{
-    unsigned cores = n < CORES ? n : CORES;
-    unsigned fixed = bank_overhead(cores);
-    unsigned cache = (fixed + n * filter_bytes(c) + 255) & ~255u;
-    return cache < MIN_CACHE ? MIN_CACHE : cache;
-}
-
-/* True when every bank up to n filters keeps a single spatial tile and
- * fits the whole input alongside its output, so layout() streams weights. */
-static int resident_streamed(const struct npu_conv *c, unsigned n, unsigned output)
-{
-    if (spacing(c) != 1) return 0;
-    if (CACHE - BASE - MIN_CACHE < output ||
-        c->width * c->height * c->inputs > CACHE - BASE - MIN_CACHE - output) return 0;
-    unsigned u = npu_conv_width(c), v = npu_conv_height(c);
-    if (kernel(c) == 1) {
-        if (u > 64 || v > 127) return 0;
-        unsigned rows = u <= 16 ? 4 : u <= 32 ? 2 : 1;
-        unsigned lines = (v + rows - 1) / rows;
-        return lines <= 4 || assigned(n, 0) <= 32 / lines;
-    }
-    struct tile tile = tiling(c);
-    return tile.x == u && tile.y == v;
-}
-
-static int resident_fits(const struct npu_conv *c, unsigned n)
-{
-    unsigned k = kernel(c), u = npu_conv_width(c), v = npu_conv_height(c);
-    unsigned output = (2 * u * v * n + 255) & ~255u;
-    if (output >= CACHE - BASE) return 0;
-    unsigned cache = resident_streamed(c, n, output) ? MIN_CACHE : resident_cache_bound(c, n);
-    if (cache >= CACHE - BASE - output) return 0;
-    unsigned space = CACHE - BASE - cache - output;
-    struct tile orig = tiling(c), tile = orig;
-    if (!input_cache(c, &tile, k, space)) return 0;
-    /* Smaller pointwise tiles cost no halo refills. Keep spatial
-     * tiles whole so overlapping windows do not reread extra rows. */
-    return k == 1 || (tile.x == orig.x && tile.y == orig.y);
-}
-
-/* Budget the input cache, one coefficient bank and the contiguous
- * halfword planes consumed by the following shader. */
+/* Budget a full pair of input tiles, one coefficient bank and the
+ * contiguous halfword planes consumed by the following shader. */
 unsigned npu_conv_resident_block(const struct npu_conv *c)
 {
     if (!valid_shape(c) || !c->accumulator || c->groups > 1) return 0;
-    unsigned plane = 2 * npu_conv_width(c) * npu_conv_height(c);
-    if (plane > CACHE - BASE - MIN_CACHE) return 0;
-    unsigned lo = 0, hi = (CACHE - BASE - MIN_CACHE) / plane;
-    if (hi > NPU_CONV_WEIGHTS / taps(c)) hi = NPU_CONV_WEIGHTS / taps(c);
-    if (hi > NPU_CONV_OUTPUTS) hi = NPU_CONV_OUTPUTS;
-    while (lo < hi) {
-        unsigned mid = lo + (hi - lo + 1) / 2;
-        if (resident_fits(c, mid)) lo = mid;
-        else hi = mid - 1;
-    }
-    return lo;
+    unsigned k = kernel(c), u = npu_conv_width(c), v = npu_conv_height(c);
+    unsigned plane = 2 * u * v;
+    if (plane > CACHE - BASE) return 0;
+    struct tile tile = tiling(c);
+    unsigned image = input_cache(c, &tile, k, CACHE - BASE);
+    if (!image) return 0;
+    /* A smaller bank may choose a taller pointwise tile. Check actual
+     * cache geometry again after encoding each bank. */
+    unsigned area = (tile.x + k - 1) * (tile.y + k - 1);
+    unsigned refill = 2 * ((area + 15) & ~15u) * c->inputs;
+    if (refill < image) image = (refill + 255) & ~255u;
+    if (image + MIN_CACHE >= CACHE - BASE) return 0;
+    /* When tiling() fits the whole pointwise plane in four accumulator
+     * lines for every bank, layout() needs only the staging window. */
+    unsigned rows = u <= 16 ? 4 : u <= 32 ? 2 : 1;
+    int streamed = k == 1 && spacing(c) == 1 && u <= 64 && (v + rows - 1) / rows <= 4 &&
+                   c->width * c->height * c->inputs <= CACHE - BASE - MIN_CACHE;
+    unsigned each = plane + (streamed ? 0 : filter_bytes(c));
+    unsigned block = (CACHE - BASE - image - MIN_CACHE) / each;
+    if (block > NPU_CONV_WEIGHTS / taps(c)) block = NPU_CONV_WEIGHTS / taps(c);
+    return block > NPU_CONV_OUTPUTS ? NPU_CONV_OUTPUTS : block;
 }
 
 static struct kernel_stream kernel_stream(const struct npu_conv *c, unsigned core)
@@ -581,25 +543,24 @@ static int layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes,
     unsigned row = c->accumulator ? 2 * u : u, plane = row * v;
     d[8] = (plane << 16) | (k << 12) | 5u; /* Image and kernel caches */
 
-    /* Reserve the private result before sizing caches and input refills.
-     * Changing the spatial tile leaves the encoded kernel grouping intact. */
-    unsigned output = resident ? plane * c->outputs : 0;
-    if (output > CACHE - BASE) return 0;
-    output = (output + 255) & ~255u;
     /* SRAM offsets for this profile. Keep the first 96 KiB reserved,
      * allocate the image in 256-byte bursts, then the kernel cache.
      * Reserve three trailing cache lines for a four-line burst. */
     unsigned cache = (bytes + 3*BLOCK + 255) & ~255u;
     /* Each coefficient is used just once for a single spatial tile.
-     * Stream regular filters larger than the staging window only when the
-     * whole input plane still fits alongside the private result. */
+     * Stream regular filters larger than the staging window. Leave
+     * the usual minimum staging space and the image cache intact. */
     if (c->groups <= 1 && !c->channel_scale && !c->max_pool && step == 1 &&
-        tile.x == u && tile.y == v && cache > MIN_CACHE &&
-        CACHE - BASE - MIN_CACHE >= output && in <= CACHE - BASE - MIN_CACHE - output) {
+        tile.x == u && tile.y == v && cache > MIN_CACHE && in <= CACHE - BASE - MIN_CACHE) {
         d[8] &= ~4u;
         cache = 0;
     }
     if (cache < MIN_CACHE) cache = MIN_CACHE;
+    /* Reserve the private result before sizing input refills. Changing
+     * the spatial tile leaves the encoded kernel grouping intact. */
+    unsigned output = resident ? plane * c->outputs : 0;
+    if (output > CACHE - BASE) return 0;
+    output = (output + 255) & ~255u;
     if (cache >= CACHE - BASE - output) return 0;
     unsigned image = input_cache(c, &tile, k, CACHE - BASE - cache - output);
     if (!image) return 0;
