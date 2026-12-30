@@ -21,6 +21,58 @@ static float number(u32 word)
     return x;
 }
 
+/* LiteRT uses Q5.26 differences, Q0.31 exponentials and a Q12.19 sum.
+ * The high multiply rounds halfway products toward positive infinity. */
+static int32_t high_q31(int32_t a, int32_t b)
+{
+    return ((int64_t)a*b + (1 << 30)) >> 31;
+}
+
+void softmax_exp_table(float scale, u32 *table)
+{
+    /* A binary32 scale has at most 24 significant bits. Its Q31
+     * significand is exact, as is multiplying by an eight-bit distance
+     * in double. Only the high product rounding and input radius remain. */
+    int shift = (bits(scale) >> 23) - 127 + 27;
+    u32 radius = shift >= 31 ? 0 : (31u << 26) >> shift;
+    double gain = (double)scale * (1 << 26);
+    table[0] = INT32_MAX;
+    for (u32 d = 1; d < 256; ++d) {
+        if (d > radius) { table[d] = 0; continue; }
+        double v = d*gain;
+        int a = -(int)v - (v - (int)v > .5);
+        /* Reduce to [-1/4,0), expand about -1/8, then restore the
+         * omitted powers with exp(-2^k), k = -2 through 4. */
+        int r = (a & 0xffffff) - (1 << 24);
+        int x = r*32 + (1 << 28), x2 = high_q31(x,x);
+        int x3 = high_q31(x2,x), x4 = high_q31(x2,x2);
+        int tail = (high_q31(((x4+2)>>2) + x3, 715827883) + x2 + 1) >> 1;
+        int e = 1895147668 + high_q31(1895147668, x + tail);
+        static const int decay[] = {1672461947,1302514674,790015084,290630308,39332535,720401,242};
+        for (int i = 0; i < 7; ++i) if ((r-a) & (1 << (24+i))) e = high_q31(e, decay[i]);
+        table[d] = e;
+    }
+}
+
+void softmax_q31_row(const u32 *table, u32 cols, int sign, const uint8_t *src, uint8_t *dst)
+{
+    u32 flip = sign*128, peak = 0, sum = 0;
+    for (u32 i = 0; i < cols; ++i) if ((src[i]^flip) > peak) peak = src[i]^flip;
+    for (u32 i = 0; i < cols; ++i) sum += (table[peak-(src[i]^flip)] + 2048) >> 12;
+
+    /* Normalize the denominator to [1/2,1). Three Newton steps in
+     * Q2.29 leave twice the reciprocal of the original mantissa. */
+    int n = __builtin_clz(sum) - 1, den = sum << n;
+    int x = 1515870810 + high_q31(den, -1010580540);
+    for (int i = 0; i < 3; ++i) x += 4*high_q31(x, (1 << 29) - high_q31(den,x));
+    int inv = x >= (1 << 30) ? INT32_MAX : 2*x;
+    for (u32 i = 0; i < cols; ++i) {
+        u32 product = high_q31(inv, table[peak-(src[i]^flip)]);
+        u32 p = n < 3 ? 0 : ((product >> (33-n)) + 1) >> 1;
+        dst[i] = (p > 255 ? 255 : p) ^ flip;
+    }
+}
+
 /* The exponential grid uses a sign bit, four exponent bits and five
  * fraction bits. The positive reciprocal grid has ten bits to divide
  * between exponent and fraction. Both grids start at 2. */

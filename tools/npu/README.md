@@ -15,7 +15,12 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 "$cc" emulate graph.nb < input.i16 > output.i16
 ```
 
-The compiler and emulator need no container. The optional [ONNX importer](import_onnx.py)
+The compiler and emulator need no container. For instruction-level checks,
+`make -C tools/npu check-sh` executes emitted integer shader instructions
+on the host. The [interpreter](sh_eval.h) checks image accesses and arithmetic
+for the covered byte kernels. It has no model of device timing or scheduling.
+
+The optional [ONNX importer](import_onnx.py)
 uses Python, NumPy and ONNX (tested with ONNX 1.24.0). For example, run
 `python3 tools/npu/import_onnx.py fragment.onnx --formats f16,f16,q12 > sum.nb`.
 Use a static graph in the default domain. The importer checks
@@ -39,7 +44,9 @@ opset. The [typed lowering](tensor_ops.py) handles scalar results, packed
 views, permutations, joins, positive-stride slices, Split, runtime Gather, GatherElements and GatherND,
 casts, reductions, floating-point and integer expressions and [matrix products and
 image windows](../../docs/npu-compiler.md#matrix-products-and-windows). A split or normalization
-can expose several results. TopK preserves index order on ties. Scatter
+can expose several results. Inference Dropout preserves the input and returns
+an all-true mask when requested (opset 9 onward). Omit `training_mode` or
+bind it to false. TopK preserves index order on ties. Scatter
 reductions retain all updates to a repeated index. The [spectral
 lowering](spectral.py) factors DFT and STFT into matrix products and
 chooses a chirp convolution when it needs fewer multiply-adds. Fusion
@@ -229,6 +236,12 @@ signed or unsigned 8- and 16-bit codes. Supply positive normal FP32
 scales and matching zero points per tensor, axis or block. Scales may
 be live inputs. Quantization rounds ties to even before adding the zero
 point, then clips to the destination range.
+
+For constant INT4, UINT4 and FP8 weights, the importer evaluates Cast,
+QuantizeLinear and DequantizeLinear at compile time. The device reads
+the expanded weights at the declared floating precision. Live low-bit
+ports remain unsupported.
+
 The translator rescales differing Concat inputs before the join. A private
 conversion can write directly into a contiguous slice of the result.
 When all inputs to a
@@ -345,8 +358,8 @@ A failed wait or acquisition leaves ownership with the queue.
 | `slice TYPE AXIS START COUNT STEP DIMS...` | Packed tensor with a positive step | Selected elements of one axis |
 | `softmax DIMS... [cols=N\|row]` | Binary16 rows | Binary16 probabilities |
 | `softmax-f32 DIMS... [cols=N]` | Binary32 rows with optional negative infinity masks | Binary32 probabilities, zero for a fully masked row |
-| `softmax-u8 DIMS... XS XZ [cols=N\|row] [u8]` | Affine UINT8 rows | Binary16 or UINT8 probabilities (scale 1/256, zero point 0) |
-| `softmax-i8 DIMS... XS XZ [cols=N\|row] [i8]` | Affine INT8 rows | Binary16 or INT8 probabilities (scale 1/256, zero point −128) |
+| `softmax-u8 DIMS... XS XZ [cols=N\|row] [u8 [q31]]` | Affine UINT8 rows | Binary16 or UINT8 probabilities (scale 1/256, zero point 0) |
+| `softmax-i8 DIMS... XS XZ [cols=N\|row] [i8 [q31]]` | Affine INT8 rows | Binary16 or INT8 probabilities (scale 1/256, zero point −128) |
 | `layernorm DIMS... IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
 | `glu R C [I] O` | QI split along columns (default Q13) | QO with half as many columns |
 | `matmul-i32` or `matmul-u32` followed by `[A ...] R K x [B ...] K C` | Two 32-bit matrices, or use `linear-i32` or `linear-u32` with the right matrix on stdin | Low 32 bits of each product sum |
@@ -370,7 +383,7 @@ A failed wait or acquisition leaves ownership with the queue.
 | `mul-u8 W H C AS AZ BS BZ YS YZ [channel]` | Two images or one image and C gains | Rescaled products |
 | `add-i8-q31 W H C AS AZ BS BZ YS YZ` | Two signed images | Integer rescaled sums |
 | `mul-i8-q31 W H C AS AZ BS BZ YS YZ [channel]` | Two signed images or one image and C gains | Integer rescaled products |
-| `avgpool-i8 W H C SCALE ZERO` | Signed image | One rounded mean per plane |
+| `avgpool-i8`, `avgpool-u8 W H C SCALE ZERO` | INT8 or UINT8 image | Average raw codes per plane, rounding ties away from zero |
 | `depthwise-i8 W H C OW OH STRIDE LEFT TOP XS XZ YS YZ` | Signed 3×3 filters with stride 1 or 2, W ≥ 4 and at most one cell of padding per side | C signed planes |
 | `dot-i8 W H K OUT GROUPS XS XZ YS YZ` | K signed bytes per point, GROUPS is 1 or OUT | OUT signed planes |
 | `lookup X XS XZ Y YS YZ DIMS...` | X and Y each `u8` or `i8` | Read 256 output codes from stdin in raw byte order |
@@ -419,6 +432,13 @@ the absolute product of two vectors. Every value must contribute to the
 result. Each step rounds to binary16 with ties to even, flushes subnormals
 and zeros to positive zero and saturates at ±65504. The instruction
 encoder accepts eight inputs, ten live values and 256 value indices.
+
+For integer inputs up to 32 bits and FP32, `read` after the output
+shape supplies a rank and dimensions for each runtime operand. For
+example, `expression-f32 2 2 5 7 read 2 5 1 1 7 sub 0 1` subtracts a
+seven-element row from a five-element column. The compiler reads
+both directly. When operands need incompatible row widths, the
+sequence compiler inserts explicit broadcasts.
 
 For example, `expression-i16 2 1 8 add 0 1 gt 2 0` adds two eight-element
 vectors with INT16 wraparound and compares each sum with the first input.

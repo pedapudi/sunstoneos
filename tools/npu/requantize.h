@@ -41,6 +41,9 @@ static inline uint32_t dot_program_bytes(uint32_t outputs, uint32_t groups, int 
     return (1 + 2 * !sign + 3 * dot_filters(outputs, groups)) * 256;
 }
 
+enum { AVG_PROGRAM_BYTES = 32*16, AVG_STATE_BYTES = (6 + 11*6 + 8 + 74)*4 };
+uint32_t shader_average(uint32_t area, uint32_t channels, int sign, uint32_t *code, uint32_t *state);
+
 /* Four three-row windows, a DP16 per point and one shared Q31 store. */
 enum { DW3_PROGRAM_BYTES = 128*16 };
 uint32_t shader_dw3(struct npu_dw3, int input_zero, int output_zero, uint32_t *code, uint32_t *state);

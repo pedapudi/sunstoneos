@@ -50,7 +50,7 @@ enum expression_op { EX_ADD, EX_SUB, EX_MUL, EX_MIN, EX_MAX, EX_FLOOR, EX_NEG, E
                      EX_CEIL, EX_SIGN, EX_GT, EX_LT, EX_GE, EX_LE, EX_EQ, EX_NE, EX_WHERE,
                      EX_DIV, EX_SQRT, EX_RSQRT, EX_RECIPROCAL, EX_EXP, EX_LOG, EX_ERF, EX_SIN, EX_COS, EX_TAN,
                      EX_AND, EX_OR, EX_XOR, EX_SHL, EX_SHR, EX_NOT, EX_MOD, EX_FMOD, EX_DIV_RN,
-                     EX_ISNAN, EX_ISINF, EX_ISPOSINF, EX_ISNEGINF, EX_COUNT };
+                     EX_ISNAN, EX_ISINF, EX_ISPOSINF, EX_ISNEGINF, EX_POW, EX_COUNT };
 static inline int expression_classifies(unsigned op)
 {
     return op >= EX_ISNAN && op <= EX_ISNEGINF;
@@ -58,7 +58,7 @@ static inline int expression_classifies(unsigned op)
 static inline int expression_has_b(unsigned op)
 {
     return op <= EX_MAX || (op >= EX_GT && op <= EX_DIV) || (op >= EX_AND && op <= EX_SHR) ||
-           op == EX_MOD || op == EX_FMOD || op == EX_DIV_RN;
+           op == EX_MOD || op == EX_FMOD || op == EX_DIV_RN || op == EX_POW;
 }
 static inline int expression_comparison(unsigned op)
 {
@@ -79,6 +79,8 @@ float shader_expression_trig(unsigned op, float x);
 float shader_expression_log(float x); /* Positive normal input. */
 unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inputs, const uint8_t *program, size_t bytes,
                                   struct shader_node nodes[256], unsigned *scalars);
+/* The dispatch is a matrix. Read (x,y), (0,0), (x,0) or (0,y). */
+enum { READ_MATRIX, READ_SCALAR, READ_ROW, READ_COLUMN };
 int shader_expression(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes,
                       const uint32_t *repeat, uint32_t width, uint32_t rows, uint32_t *code, uint32_t *state);
 
@@ -115,6 +117,8 @@ static inline uint32_t shader_matmul_bytes(int integer, int bias, uint32_t cols,
 }
 int shader_matmul(uint32_t rows, uint32_t k, uint32_t cols, uint32_t batch,
                    uint32_t batches_a, uint32_t batches_b, int integer, int bias, uint32_t *code, uint32_t *state);
+enum { SOFTMAX_Q31_STATE_BYTES = (6 + 8*6 + 8 + 74)*4, SOFTMAX_Q31_PROGRAM_BYTES = 128*16 };
+uint32_t shader_softmax_q31(uint32_t rows, uint32_t cols, int sign, uint32_t *code, uint32_t *state);
 uint32_t shader_reduce_bytes(enum npu_reduction, uint32_t cols);
 int shader_reduce(enum npu_reduction, uint32_t rows, uint32_t cols, uint32_t *code, uint32_t *state);
 

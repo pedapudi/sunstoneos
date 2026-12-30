@@ -327,15 +327,15 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         if (index_rank > 7 - rank) return 0;
         uint32_t sizes[6], shape[6], count = 1;
         for (unsigned i = 0; i < rank; ++i) sizes[i] = number(a[first+rank-1-i]);
+        unsigned limit = (UINT32_MAX - (format ? 0 : NPU_SMALL_BYTES)) / (format == GATHER_I64 ? 8 : 4);
         for (unsigned i = 0; i < index_rank; ++i) {
             shape[i] = number(a[n-1-i]);
-            if (!shape[i] || shape[i] > UINT16_MAX / count) return 0;
+            if (!shape[i] || shape[i] > limit / count) return 0;
             count *= shape[i];
         }
-        size_t bytes = count * sizeof(int32_t);
-        int32_t *indices = format ? NULL : malloc(bytes);
-        size_t len = format || (indices && exact(stdin, indices, bytes)) ?
-            npu_encode_gather(b, rank, sizes, rank-1-axis, index_rank, shape, count, type, format, indices) : 0;
+        int32_t *indices = format ? NULL : read_weights(out, count * sizeof(int32_t));
+        size_t len = format || indices ?
+            npu_encode_gather(*out, rank, sizes, rank-1-axis, index_rank, shape, count, type, format, indices) : 0;
         free(indices);
         return len;
     }
@@ -635,7 +635,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
                                              "ceil","sign","gt","lt","ge","le","eq","ne","where",
                                              "div","sqrt","rsqrt","reciprocal","exp","log","erf","sin","cos","tan",
                                              "and","or","xor","shl","shr","not","mod","fmod","div-rn",
-                                             "isnan","isinf","isposinf","isneginf"};
+                                             "isnan","isinf","isposinf","isneginf","pow"};
         unsigned inputs = number(a[1]), rank = number(a[2]), count = 0;
         if (!inputs || inputs > 8 || !rank || rank > 6 || rank + 3 >= (unsigned)n) return 0;
         uint32_t sizes[6];
@@ -647,6 +647,17 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         unsigned constants = 0, cell = expression_cell(format);
         size_t bytes = 0;
         int first = rank + 3;
+        struct nbg_tensor sources[8] = {0};
+        if (!strcmp(a[first], "read")) {
+            ++first;
+            for (unsigned i = 0; i < inputs; ++i) {
+                if (first >= n) return 0;
+                unsigned dims = number(a[first++]);
+                if (!dims || dims > rank || first + (int)dims >= n) return 0;
+                sources[i].dimensions = dims;
+                for (unsigned j = dims; j; --j) sources[i].sizes[j-1] = number(a[first++]);
+            }
+        }
         if (!strcmp(a[first], "const")) {
             ++first;
             while (first < n && number(a[first]) != UINT32_MAX) {
@@ -670,7 +681,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             if (x > UINT8_MAX || y > UINT8_MAX || z > UINT8_MAX) return 0;
             nodes[count++] = (struct shader_node){op,x,y,z};
         }
-        if (!constants) return npu_expression(b, format, rank, sizes, inputs, 0, NULL, count, nodes);
+        if (!constants) return npu_expression(b, format, rank, sizes, inputs, sources, 0, NULL, count, nodes);
         uint8_t *data = malloc(bytes);
         size_t size = 0;
         if (data && exact(stdin, data, bytes)) {
@@ -684,7 +695,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
                 out->bytes = bytes + overhead;
                 out->words = malloc(out->bytes);
             }
-            size = npu_expression(*out, format, rank, sizes, inputs, constants, table, count, nodes);
+            size = npu_expression(*out, format, rank, sizes, inputs, sources, constants, table, count, nodes);
         }
         free(data);
         return size;
@@ -755,6 +766,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     if (!strcmp(a[0], "softmax-u8") || !strcmp(a[0], "softmax-i8") ||
         !strcmp(a[0], "softmax") || !strcmp(a[0], "softmax-f32")) {
         int sign = !strcmp(a[0], "softmax-i8"), bytes = sign || !strcmp(a[0], "softmax-u8");
+        int fixed = bytes && !strcmp(a[n-1], "q31");
+        if (fixed) --n;
         int codes = bytes && !strcmp(a[n-1], sign ? "i8" : "u8");
         if (codes) --n;
         enum npu_reduction op = ROW_SOFTMAX;
@@ -778,6 +791,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         if (!strcmp(a[0], "softmax-f32"))
             return row ? 0 : npu_softmax_f32(b, op, rank, sizes, cols ? cols : sizes[0]);
         struct npu_affine q = bytes ? affine(a+n-2, sign) : (struct npu_affine){0};
+        if (fixed) return codes ? npu_softmax_q31(b, rank, sizes, q, sign, cols, row) : 0;
         return npu_encode_softmax(b, rank, sizes, bytes ? &q : NULL, sign, cols, row, codes);
     }
     if (n >= 6 && n <= 11 && !strcmp(a[0], "convert") && (*a[n-4] == 'q' || *a[n-4] == 'i' || *a[n-4] == 'u')) {
@@ -816,9 +830,9 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         for (unsigned i = 0; i < sizeof shaders / sizeof *shaders; ++i)
             if (!strcmp(a[0], shaders[i])) return npu_unary(b, i, rank, sizes);
     }
-    int away = n == 6 && !strcmp(a[0], "avgpool-i8");
+    int away = n == 6 && (!strcmp(a[0], "avgpool-i8") || !strcmp(a[0], "avgpool-u8"));
     if (away || (n == 8 && (!strcmp(a[0], "mean-u8") || !strcmp(a[0], "mean-i8")))) {
-        int sign = away || a[0][5] == 'i';
+        int sign = a[0][away ? 8 : 5] == 'i';
         unsigned size[] = {number(a[1]), number(a[2]), number(a[3])};
         struct npu_affine x = affine(a+4, sign);
         return npu_mean_bytes(b, size, x, away ? x : affine(a+6, sign), sign, away);
@@ -1133,10 +1147,10 @@ int main(int argc, char **argv)
               "npucc compile cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
               "npucc compile softmax-f32 DIMS... [cols=N] [round=f16|bf16]\n"
-              "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row] [u8]\n"
-              "npucc compile softmax-i8 DIMS... XS XZ [cols=N|row] [i8]\n"
+              "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row] [u8 [q31]]\n"
+              "npucc compile softmax-i8 DIMS... XS XZ [cols=N|row] [i8 [q31]]\n"
               "npucc compile deep ROWS COLS\n"
-              "npucc compile expression[-TYPE|-f32-bool] INPUTS RANK DIMS... [const SIZE ...] OP A [B [C]] ...\n"
+              "npucc compile expression[-TYPE|-f32-bool] INPUTS RANK DIMS... [read RANK DIMS... ...] [const SIZE ...] OP A [B [C]] ...\n"
               "npucc compile floor|exp|sin|exp-reference|sin-reference DIMS...\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
               "npucc compile gather-i32|gather-i64 [f16|f32|i32|u32|i64|u64] AXIS RANK DIMS... [INDEX_DIMS...]\n"
@@ -1166,7 +1180,7 @@ int main(int argc, char **argv)
               "npucc compile resize-u8|resize-i8 W H CHANNELS OUT_W OUT_H SCALE ZERO\n"
               "npucc compile maxpool W H CHANNELS K STRIDE\n"
               "npucc compile maxpool-u8|maxpool-i8 W H CHANNELS K STRIDE SAME SCALE ZERO\n"
-              "npucc compile avgpool-i8 W H CHANNELS SCALE ZERO\n"
+              "npucc compile avgpool-i8|avgpool-u8 W H CHANNELS SCALE ZERO\n"
               "npucc compile mean-u8|mean-i8 W H CHANNELS XS XZ YS YZ\n"
               "npucc compile avgpool W H CHANNELS KW KH STRIDE IN_FL OUT_FL\n"
               "npucc compile pad W H CHANNELS [F [TOP LEFT BOTTOM RIGHT [CODE]]]\n"

@@ -187,34 +187,53 @@ def slice_commands(graph, ranges, fmt):
 _VIEWS = {'Identity', 'Transpose', 'Reshape', 'Flatten', 'Squeeze', 'Unsqueeze'}
 
 
-def simplify_layout(graph, values):
+def simplify_layout(graph, values, ranges):
     """Reuse existing tensor layouts, including on branches with public outputs."""
     public = {v.name for v in graph.output}
-    aliases, orders, nodes = {}, {}, []
+    aliases, orders, layouts, nodes = {}, {}, {}, []
     for n in graph.node:
         for i, name in enumerate(n.input):
             if name in aliases:
                 n.input[i] = aliases[name]
-        if len(n.output) == 1 and n.input and n.input[0] in values:
+        if (len(n.output) == 1 and n.input and n.input[0] in values
+                and ranges.get(n.input[0]) == ranges.get(n.output[0])):
             x, y = n.input[0], n.output[0]
             if n.op_type == 'Transpose':
+                src, dst = shape(values[x]), shape(values[y])
                 perm = next((tuple(a.ints) for a in n.attribute if a.name == 'perm'),
-                            tuple(reversed(range(len(shape(values[x]))))))
+                            tuple(reversed(range(len(src)))))
+                # Only non-unit axes contribute to the address. A packed
+                # transfer gets its final extents independently from y.
+                if sorted(perm) != list(range(len(src))):
+                    raise ValueError('expected one entry per transpose axis')
+                active = tuple(i for i in perm if src[i] != 1)
                 if x in orders:
                     x, first = orders[x]
-                    perm = tuple(first[i] for i in perm)
+                    axes = (i for i, d in enumerate(src) if d != 1)
+                    mapping = dict(zip(axes, first, strict=True))
+                    active = tuple(mapping[i] for i in active)
+                    src = shape(values[x])
+                    perm = active + tuple(i for i, d in enumerate(src) if d == 1)
                     n.input[0] = x
                     del n.attribute[:]
-                    n.attribute.append(helper.make_attribute('perm', perm))
-                orders[y] = x, perm
-                if perm == tuple(range(len(perm))) and y not in public:
+                    if perm:
+                        n.attribute.append(helper.make_attribute('perm', perm))
+                orders[y] = x, active
+                existing = layouts.setdefault((x, active, dst), y)
+                if src == dst and active == tuple(sorted(active)):
+                    existing = x
+                if existing != y and y not in public:
+                    aliases[y] = existing
+                    continue
+            elif ((n.op_type in _VIEWS or n.op_type in ('Expand', 'Cast')) and y not in public
+                  and not any(name in values for name in n.input[1:])):
+                if values[x].type == values[y].type and shape(values[x]) == shape(values[y]):
                     aliases[y] = x
                     continue
-            elif (n.op_type in _VIEWS or n.op_type in ('Expand', 'Cast')) and y not in public:
-                if (values[x].type == values[y].type and shape(values[x]) == shape(values[y])
-                        and (n.op_type != 'Expand' or n.input[1] not in values)):
-                    aliases[y] = x
-                    continue
+                if n.op_type == 'Reshape' and x in orders:
+                    src, dst = shape(values[x]), shape(values[y])
+                    if [d for d in src if d != 1] == [d for d in dst if d != 1]:
+                        orders[y] = orders[x]
         nodes.append(n)
     # Folded views may have been the only readers of an earlier transfer.
     needed, keep = set(public), []
@@ -530,8 +549,8 @@ _FULL = _HALF | _BINARY | _PREDICATES | {'Ceil', 'Sign', 'Where', 'Sqrt', 'Recip
                                          'Exp', 'Log', 'Erf', 'Sin', 'Cos', 'Tan'}
 _LOGIC = {'And', 'Or', 'Xor', 'Not', 'Equal', 'Where'}
 _BITS = {'BitwiseAnd', 'BitwiseOr', 'BitwiseXor', 'BitwiseNot', 'BitShift'}
-_INT_OPS = _BINARY | _BITS | {'Mod', 'Neg', 'Abs', 'Relu', 'Sign', 'Where'}
-_TWO = _BINARY | (_BITS - {'BitwiseNot'}) | {'And', 'Or', 'Xor', 'Mod'}
+_INT_OPS = _BINARY | _BITS | {'Pow', 'Mod', 'Neg', 'Abs', 'Relu', 'Sign', 'Where'}
+_TWO = _BINARY | (_BITS - {'BitwiseNot'}) | {'And', 'Or', 'Xor', 'Pow', 'Mod'}
 
 
 def _coefficients(params, constants, dims, fmt, selected=()):
@@ -748,7 +767,8 @@ def regions(stages, values, constants, formats, conversions, uses, version, fuse
 
 # ONNX function bodies with a dynamic axis loop or a numerically fragile
 # intermediate can use a simpler definition when the rank is already known.
-_WINDOWS = {'Conv', 'ConvTranspose', 'AveragePool', 'MaxPool', 'Pad', 'CenterCropPad', 'Col2Im', 'LRN'}
+_WINDOWS = {'Conv', 'ConvTranspose', 'AveragePool', 'MaxPool', 'LpPool', 'GlobalLpPool', 'MaxUnpool',
+            'Pad', 'CenterCropPad', 'Col2Im', 'LRN'}
 _NORMALIZE = {'BatchNormalization', 'InstanceNormalization', 'MeanVarianceNormalization',
               'LayerNormalization', 'RMSNormalization', 'GroupNormalization', 'LpNormalization'}
 _INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile', 'Range', 'Compress', 'NonZero', 'EyeLike'}
@@ -805,6 +825,27 @@ def equation(text, dims):
 _QPRODUCT = {'MatMulInteger', 'QLinearMatMul', 'ConvInteger', 'QLinearConv'}
 _QUANT = {'QuantizeLinear', 'DequantizeLinear'} | _QPRODUCT
 _PROMOTE = _FULL | _COMPOSITES | {'Softmax', 'ReduceMin', 'ReduceMax'}
+
+
+def quant_layout(src, params, attrs, version):
+    """Validate scale extents before expanding blocks or broadcasting channels."""
+    axis, block = attrs.get('axis', 1), attrs.get('block_size', 0)
+    if block or params:
+        if not -len(src) <= axis < len(src) or block < 0:
+            raise ValueError('invalid quantization axis or block size')
+        axis %= len(src)
+        size = src[axis]
+        if block:
+            expected = list(src)
+            expected[axis] = (size + block - 1) // block
+            if list(params) != expected:
+                raise ValueError('invalid blocked shape')
+        elif version < 13 or list(params) != [size]:
+            raise ValueError('per-axis quantization requires one scale per channel')
+        else:
+            params = [1] * len(src)
+            params[axis] = size
+    return axis, block, params
 
 
 def lower_math(model, scale_casts, byte):
@@ -1415,25 +1456,13 @@ def lower_math(model, scale_casts, byte):
         src, params = dims(x), dims(scale)
         if zero and dims(zero) != params:
             raise ValueError('quantization scale and zero point shapes must agree')
-        axis, block = a.get('axis', 1), a.get('block_size', 0)
+        axis, block, params = quant_layout(src, params, a, version)
         indices = None
-        if block or params:
-            if not -len(src) <= axis < len(src) or block < 0:
-                raise ValueError('invalid quantization axis or block size')
-            axis %= len(src)
-            size = src[axis]
-            if block:
-                expected = src.copy()
-                expected[axis] = (size + block - 1) // block
-                # Bound the Gather vector and expanded FP32 bytes before allocation.
-                if params != expected or size > 65535 or math.prod(src) >= 2**30:
-                    raise ValueError('invalid blocked shape, Gather count or FP32 tensor size')
-                indices = [i // block for i in range(size)]
-            elif version < 13 or params != [size]:
-                raise ValueError('per-axis quantization requires one scale per channel')
-            else:
-                params = [1] * len(src)
-                params[axis] = size
+        if block:
+            # Bound the Gather vector and expanded FP32 bytes before allocation.
+            if src[axis] > 65535 or math.prod(src) >= 2**30:
+                raise ValueError('invalid Gather count or FP32 tensor size')
+            indices = [i // block for i in range(src[axis])]
 
         def parameter(v):
             if v in constants:
@@ -1503,13 +1532,43 @@ def lower_math(model, scale_casts, byte):
         values[name].elem_type = T.FLOAT
         return name
 
+    used = None
     for n in g.node:
         op = n.op_type
+        if op == 'Dropout':
+            # At inference the ratio has no effect. Preserve every input bit,
+            # even for a narrow type, and materialize only an observed mask.
+            mode = n.input[2] if len(n.input) > 2 else ''
+            if mode and (mode not in constants or constants[mode].dims or coefficient(mode).item()):
+                raise ValueError('Dropout requires a fixed false training_mode')
+            emit('Identity', n.input[0], dst=n.output[0])
+            if len(n.output) > 1:
+                if used is None:
+                    used = {x for node in g.node for x in node.input} | {v.name for v in g.output}
+                mask = n.output[1]
+                if mask and mask in used:
+                    if version < 9:
+                        raise ValueError('Dropout mask requires opset 9 or later')
+                    value = helper.make_tensor('', values[mask].elem_type, [1], [1])
+                    emit('ConstantOfShape', emit('Shape', n.input[0]), value=value, dst=mask)
+            continue
         if op in _TAPERS:
             from spectral import window
             g.initializer.append(window(n, constants, version))
             constants[n.output[0]] = g.initializer[-1]
             continue
+        if op == 'MaxPool' and values[n.input[0]].elem_type in (T.UINT8, T.INT8) and n.output[0] not in byte:
+            from windows import byte_pool
+            x, y = n.input[0], n.output[0]
+            dims = tuple(d.dim_value for d in values[x].shape.dim)
+            if not byte_pool(n, dims):
+                # Every byte is exactly representable in FP32 and max
+                # always selects an existing code.
+                n.input[0], n.output[0] = widened(x), widened(y)
+                emit('Cast', x, to=T.FLOAT, dst=n.input[0])
+                result.append(n)
+                emit('Cast', n.output[0], to=values[y].elem_type, dst=y)
+                continue
         if (n.output[0] in byte or op not in _PROMOTE or op in ('Resize', 'Upsample', 'Tile', 'Softmax')
                 or (op == 'ReverseSequence' and narrow.get(n.input[0]) == T.FLOAT16)
                 or narrow.keys().isdisjoint(n.input)
@@ -1577,6 +1636,24 @@ def lower_math(model, scale_casts, byte):
                 emit('Reshape', x, vector([d.dim_value for d in t.shape.dim]), dst=y)
             else:
                 result[-1].output[0] = y
+            continue
+        if op == 'Pow' and t.elem_type in (T.INT32, T.INT64):
+            exponent = n.input[1]
+            et = values[exponent].elem_type
+            if TYPES.get(et) not in _INTEGER or et == T.UINT64:
+                raise ValueError('integer Pow needs an exponent representable as a signed integer')
+            if exponent in constants and (coefficient(exponent) < 0).any():
+                raise ValueError('integer Pow requires nonnegative exponents')
+            # Widen the product when needed to keep all exponent bits.
+            # Narrowing the low word commutes with integer multiplication.
+            dtype = T.INT64 if et in (T.INT64, T.UINT32) else t.elem_type
+            if et != dtype:
+                exponent = emit('Cast', exponent, to=dtype)
+            if dtype != t.elem_type:
+                x = emit('Cast', x, to=dtype)
+                emit('Cast', emit('Pow', x, exponent), to=t.elem_type, dst=y)
+            else:
+                emit('Pow', x, exponent, dst=y)
             continue
         integer_extrema = op in ('Min', 'Max') and TYPES.get(t.elem_type) in _INTEGER
         if ((t.elem_type != T.FLOAT and not integer_extrema) or not t.HasField('shape')
@@ -1660,7 +1737,8 @@ def lower_math(model, scale_casts, byte):
             # polynomial in ten live registers.
             emit('Where', emit('IsNaN', original), original, value, dst=y)
         elif op == 'Pow':
-            if values[n.input[1]].elem_type != T.FLOAT:
+            et = values[n.input[1]].elem_type
+            if et != T.FLOAT and TYPES.get(et) not in _INTEGER:
                 result.append(n)
                 continue
             # Expand each live input once so all predicates and arithmetic
@@ -1669,13 +1747,40 @@ def lower_math(model, scale_casts, byte):
             x, exponent = (v if v in constants or values[v].shape == dims else
                            emit('Expand', v, vector([d.dim_value for d in dims.dim])) for v in n.input)
             # Only odd powers preserve a negative sign, including -0.
-            # Release the parity temporaries before folding other masks.
-            half = emit('Mul', exponent, lit(.5))
+            # Read parity before binary32 conversion loses low bits.
+            if et == T.FLOAT:
+                parity = exponent
+            elif exponent in constants:
+                data = coefficient(exponent)
+                exponent, parity = fresh(), fresh()
+                g.initializer.append(numpy_helper.from_array(data.astype('f4'), exponent))
+                g.initializer.append(numpy_helper.from_array((data & 1).astype('f4'), parity))
+            else:
+                low = None
+                if et in (T.INT32, T.UINT32, T.INT64, T.UINT64):
+                    low = emit('Cast', exponent, to=T.UINT8)
+                if et in (T.INT64, T.UINT64):
+                    # At 2^31 even the closest non-unit binary32 magnitude
+                    # has overflowed or underflowed. (1 - 2^-24)^(2^31) < exp(-128).
+                    def bound(v):
+                        name = fresh()
+                        g.initializer.append(helper.make_tensor(name, et, [], [v]))
+                        return name
+
+                    exponent = emit('Min', exponent, bound(2**31 - 1))
+                    if et == T.INT64:
+                        exponent = emit('Max', exponent, bound(-2**31))
+                    exponent = emit('Cast', exponent, to=T.INT32)
+                exponent = emit('Cast', exponent, to=T.FLOAT)
+                parity = emit('Cast', low, to=T.FLOAT) if low else exponent
+            half = emit('Mul', parity, lit(.5))
             odd = emit('Equal', emit('Sub', half, emit('Floor', half)), lit(.5))
             # Negative bases require integral exponents. Leave invalid
             # bases outside the domain of Log. For 0^0 use 1^0.
-            integral = emit('Equal', exponent, emit('Floor', exponent))
-            base = emit('Where', integral, emit('Abs', x), x)
+            base = emit('Abs', x)
+            if et == T.FLOAT:
+                integral = emit('Equal', exponent, emit('Floor', exponent))
+                base = emit('Where', integral, base, x)
             zero = emit('Equal', x, lit(0))
             # Select on the base so constant exponent tests only need
             # boolean masks. A negative exponent must still reject zero.

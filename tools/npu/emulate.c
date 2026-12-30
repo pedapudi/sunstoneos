@@ -582,17 +582,27 @@ static int cast(const struct run *r)
     return 1;
 }
 
-static int integer_expression(const struct run *r, unsigned runtime, const struct nbg_span *table,
+/* Logical element i reads (i / stride) % count. The emitter verified
+ * the broadcast against every declared axis when rebuilding the graph. */
+struct operand { const uint8_t *data; size_t count, stride; };
+
+static const uint8_t *read_element(struct operand a, size_t i, unsigned bytes)
+{
+    if (a.stride > 1) i /= a.stride;
+    else if (i >= a.count) i %= a.count;
+    return a.data + i * bytes;
+}
+
+static int integer_expression(const struct run *r, const struct operand *source,
                               unsigned inputs, unsigned count, const struct shader_node *nodes)
 {
     unsigned format = r->x->format, cell = expression_cell(format);
     unsigned out = expression_cell(r->y->format), bits = 8*cell;
     uint64_t mask = UINT64_MAX >> (64-bits), sign = expression_signed(format) ? UINT64_C(1) << (bits-1) : 0;
-    for (size_t j = 0; j < r->x->logical_bytes; j += cell) {
+    for (size_t j = 0; j < r->y->logical_bytes / out; ++j) {
         uint64_t value[256];
         for (unsigned i = 0; i < inputs; ++i) {
-            const uint8_t *p = i < runtime ? r->input + (size_t)i*r->x->logical_bytes + j :
-                               table[i-runtime].data + j % table[i-runtime].bytes;
+            const uint8_t *p = read_element(source[i], j, cell);
             value[i] = 0;
             memcpy(value+i, p, cell);
             if (format == EX_BOOL) value[i] = !!value[i];
@@ -608,6 +618,15 @@ static int integer_expression(const struct run *r, unsigned runtime, const struc
             case EX_ADD: z = x+y; break;
             case EX_SUB: z = x-y; break;
             case EX_MUL: z = x*y; break;
+            case EX_POW:
+                if (y & sign) return 0;
+                z = 1;
+                while (y) {
+                    if (y & 1) z *= x;
+                    x *= x;
+                    y >>= 1;
+                }
+                break;
             case EX_DIV: case EX_MOD: case EX_FMOD: {
                 if (!y) return 0;
                 if (!sign) {
@@ -648,7 +667,7 @@ static int integer_expression(const struct run *r, unsigned runtime, const struc
             }
             value[inputs+i] = z & mask;
         }
-        memcpy(r->output + (j/cell)*out, value + inputs + count - 1, out);
+        memcpy(r->output + j*out, value + inputs + count - 1, out);
     }
     return 1;
 }
@@ -658,8 +677,8 @@ static int integer_expression(const struct run *r, unsigned runtime, const struc
 static int scale_code(const struct run *r, unsigned runtime, const struct nbg_span *gain)
 {
     const struct shader_node op = {EX_MUL,0,1,0};
-    if (!matches(r, npu_expression(r->canonical, EX_I32_SCALE, r->x->dimensions, r->x->sizes,
-                                    runtime, 2-runtime, gain, 1, &op))) return 0;
+    if (!matches(r, npu_expression(r->canonical, EX_I32_SCALE, r->y->dimensions, r->y->sizes,
+                                    runtime, r->x, 2-runtime, gain, 1, &op))) return 0;
     for (unsigned j = 0; j < r->x->logical_bytes; j += 4) {
         int32_t x;
         uint32_t bits;
@@ -700,15 +719,29 @@ static int expression(const struct run *r)
         if (format == EX_F16 && table[i].bytes == 16 && (scalars & (1u << (runtime+i))))
             table[i].bytes = 2;
     }
-    if (!matches(r, npu_expression(r->canonical, format, r->x->dimensions, r->x->sizes,
-                                   runtime, constants, table, count, nodes))) return 0;
-    if (expression_integer(format)) return integer_expression(r, runtime, table, inputs, count, nodes);
-    size_t bytes = r->x->logical_bytes, cell = expression_cell(format);
-    for (size_t j = 0; j < bytes; j += cell) {
+    if (!matches(r, npu_expression(r->canonical, format, r->y->dimensions, r->y->sizes,
+                                   runtime, r->x, constants, table, count, nodes))) return 0;
+    size_t total = r->y->logical_bytes / expression_cell(r->y->format), cell = expression_cell(format);
+    const uint8_t *data = r->input;
+    struct operand source[8];
+    for (unsigned i = 0; i < runtime; ++i) {
+        const struct nbg_tensor *t = &r->x[i];
+        size_t n = t->logical_bytes / cell, stride = 1;
+        if (n != total && n != 1) {
+            unsigned axis = 0;
+            while (axis < r->y->dimensions && r->y->sizes[axis] == 1) ++axis;
+            if (axis >= t->dimensions || t->sizes[axis] == 1) stride = total/n;
+        }
+        source[i] = (struct operand){data, n, stride};
+        data += t->logical_bytes;
+    }
+    for (unsigned i = 0; i < constants; ++i)
+        source[runtime+i] = (struct operand){table[i].data, table[i].bytes/cell, 1};
+    if (expression_integer(format)) return integer_expression(r, source, inputs, count, nodes);
+    for (size_t j = 0; j < total * cell; j += cell) {
         float value[256];
         for (unsigned i = 0; i < inputs; ++i) {
-            const uint8_t *p = i < runtime ? r->input + i*bytes + j :
-                               table[i-runtime].data + j % table[i-runtime].bytes;
+            const uint8_t *p = read_element(source[i], j / cell, cell);
             if (format != EX_F16) {
                 memcpy(&value[i], p, 4);
             } else {
@@ -1331,13 +1364,15 @@ static int gather(struct run *r)
         if (format != GATHER_I32 && format != GATHER_I64) return 0;
     } else if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table)) return 0;
     if (!nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
-        state.bytes != SHADER_GATHER_STATE_BYTES || y->dimensions + 1 < x->dimensions) return 0;
+        (state.bytes != SHADER_GATHER_STATE_BYTES && state.bytes != INDEX_STATE_BYTES) ||
+        y->dimensions + 1 < x->dimensions) return 0;
     /* The descriptor width and per-batch height distinguish the selected
      * axis even when all port dimensions are unchanged. */
     uint32_t image, rows, count;
     memcpy(&image, state.data + 9 * 4, 4);
     memcpy(&rows, state.data + 43 * 4, 4);
-    memcpy(&count, state.data + 45 * 4, 4);
+    /* The plane shader loads both heights in one uniform packet. */
+    memcpy(&count, state.data + (state.bytes == INDEX_STATE_BYTES ? 44 : 45) * 4, 4);
     unsigned cols = image & UINT16_MAX;
     if (!format && table.bytes != (uint64_t)4 * count) return 0;
     unsigned rank = y->dimensions + 1 - x->dimensions;
@@ -1515,6 +1550,24 @@ static float row_round(float x, enum npu_reduction op)
         memcpy(&x, &bits, 4);
     }
     return x;
+}
+
+static int softmax_q31(struct run *r)
+{
+    struct nbg_span state, coeff;
+    if (r->model.header.input_count != 1 ||
+        !nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) || state.bytes != SOFTMAX_Q31_STATE_BYTES ||
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &coeff) || coeff.bytes != 1024) return 0;
+    uint32_t cols, table[256];
+    memcpy(&cols, state.data + 8*4, 4);
+    int sign = r->x->format == 3;
+    int row = r->x->dimensions != r->y->dimensions || r->x->sizes[0] != r->y->sizes[0];
+    if (!cols || !matches(r, npu_softmax_q31(r->canonical, r->x->dimensions, r->x->sizes,
+                                             affine(r->x), sign, cols, row))) return 0;
+    memcpy(table, coeff.data, sizeof table);
+    for (size_t i = 0; i < r->x->logical_bytes; i += cols)
+        softmax_q31_row(table, cols, sign, r->input + i, r->output + i);
+    return 1;
 }
 
 static int softmax_f32(const struct run *r, enum npu_reduction op)
@@ -1727,6 +1780,16 @@ static int mean_bytes(const struct run *r, int away)
     int sign = x->format == 3;
     if (!matches(r, npu_mean_bytes(r->canonical, x->sizes, affine(x), affine(y), sign, away))) return 0;
     unsigned area = x->sizes[0]*x->sizes[1];
+    if (away && !r->model.sections[NBG_NN].bytes) {
+        const uint8_t *src = r->input;
+        int half = area/2;
+        for (unsigned c = 0; c < x->sizes[2]; ++c) {
+            int sum = 0;
+            for (unsigned i = 0; i < area; ++i, ++src) sum += sign ? (int8_t)*src : *src;
+            r->output[c] = (sum < 0 ? sum - half : sum + half) / (int)area;
+        }
+        return 1;
+    }
     /* The store pass packs its scale in the same fields as Add input A. */
     uint32_t multiplier = nbg_add_left(words(r, NBG_NN) + 48);
     float gain;
@@ -1902,9 +1965,11 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
         if (op.kind == 1 && nbg_model_section(&r.model, NBG_LAYER, &layer) &&
             layer.bytes >= sizeof "TensorGather") {
             if (!memcmp(layer.data, "Cast", sizeof "Cast")) return cast(&r);
+            if (!memcmp(layer.data, "AveragePool", sizeof "AveragePool")) return mean_bytes(&r, 1);
             if (!memcmp(layer.data, "Spatial", sizeof "Spatial")) return spatial(&r);
             if (!memcmp(layer.data, "Product", sizeof "Product")) return product(&r, 0);
             if (!memcmp(layer.data, "ProductBias", sizeof "ProductBias")) return product(&r, 1);
+            if (!memcmp(layer.data, "SoftmaxQ31", sizeof "SoftmaxQ31")) return softmax_q31(&r);
             if (!memcmp(layer.data, "TopK", sizeof "TopK")) return topk(&r);
             if (!memcmp(layer.data, "CumSum", sizeof "CumSum")) return scan(&r, 0);
             if (!memcmp(layer.data, "ReduceSum", sizeof "ReduceSum")) return scan(&r, 1);

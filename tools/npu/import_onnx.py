@@ -276,6 +276,7 @@ def _fold_shapes(model, graph):
     from collections import Counter
     import numpy as np
     from onnx import TensorProto, defs, helper, numpy_helper, shape_inference
+    from sequence import _POINTWISE
 
     version = model.opset_import[0].version
     views = {'Squeeze', 'Unsqueeze', 'Flatten', 'Reshape'}
@@ -286,13 +287,23 @@ def _fold_shapes(model, graph):
     signed = (TensorProto.INT32, TensorProto.INT64)
     indices = signed + (TensorProto.BOOL,)
     floats = (TensorProto.FLOAT, TensorProto.FLOAT16, TensorProto.BFLOAT16, TensorProto.DOUBLE)
+    # Packed initializers use one byte per element in the ONNX evaluator.
+    packed = {code: 1 for name, code in TensorProto.DataType.items() if name.startswith('FLOAT8')}
+    for name, count in (('INT4', 2), ('UINT4', 2), ('FLOAT4E2M1', 2), ('INT2', 4), ('UINT2', 4)):
+        if hasattr(TensorProto, name):
+            packed[getattr(TensorProto, name)] = count
+    quantization = {'QuantizeLinear', 'DequantizeLinear'}
     coefficients = views | arithmetic.keys() | {'Cast', 'Neg', 'Abs', 'Sqrt', 'Div', 'Reciprocal', 'Transpose',
                                               'Gather', 'Slice', 'Min', 'Max', 'ConstantOfShape', 'ReduceMax',
                                               'ReduceMin', 'Where', 'Equal', 'Less', 'Floor'}
+    # The byte lookup compiler already identifies deterministic elementwise
+    # functions. Evaluate their float32 coefficients at the source opset.
+    pointwise = _POINTWISE - coefficients
+    foldable = expressions | coefficients | pointwise | quantization
     constants = {t.name: t for t in graph.initializer}
     integers = {x for x, t in constants.items() if t.data_type in signed}
     if version < 7 or not any(n.op_type in views | {'Shape', 'Size'}
-                              or (n.op_type in expressions | coefficients and n.input[0] in constants)
+                              or (n.op_type in foldable and n.input[0] in constants)
                               for n in graph.node):
         return graph
     if (len(constants) != len(graph.initializer) or constants.keys() & {v.name for v in graph.input}
@@ -312,6 +323,8 @@ def _fold_shapes(model, graph):
     capacity = sum(len(t.tensor_type.shape.dim) for t in types.values()) + len(graph.node)
     capacity += sum(min(math.prod(constants[x].dims), constants[x].ByteSize()) for x in integers)
     capacity += sum(min(math.prod(t.dims), t.ByteSize()) for t in constants.values() if t.data_type in floats)
+    capacity += sum(min(math.prod(t.dims), t.ByteSize() * packed[t.data_type])
+                    for t in constants.values() if t.data_type in packed)
     # Each shape element reserves an int64 slot. Charge coefficient
     # tensors by their storage so several masks can share that space.
     slot = np.dtype(np.int64).itemsize
@@ -333,9 +346,16 @@ def _fold_shapes(model, graph):
         x = args[0] if args else None
         known = all(k in constants and constants[k].data_type in indices for k in args)
         expression = op in expressions and known
-        coefficient = (op in coefficients and all(k in constants for k in args)
-                       and y in types and types[y].tensor_type.elem_type in floats + (TensorProto.BOOL,)
-                       and all(constants[k].data_type in floats + indices for k in args))
+        if op in pointwise:
+            coefficient = (not node.domain and not node.metadata_props
+                           and all(k in constants and constants[k].data_type == TensorProto.FLOAT for k in args))
+        else:
+            coefficient = (op in coefficients and all(k in constants for k in args)
+                           and y in types and types[y].tensor_type.elem_type in floats + (TensorProto.BOOL,)
+                           and all(constants[k].data_type in floats + indices for k in args))
+        if op in quantization | {'Cast'} and y in types and all(k in constants for k in args):
+            src, dst = constants[x].data_type, types[y].tensor_type.elem_type
+            coefficient |= (src in packed and dst in floats) or (src in floats and dst in packed)
         metadata = op in ('Shape', 'Size')
         if op in views or (op == 'Slice' and (expression or coefficient)):
             if shape(x) is None or any(k not in constants or len(constants[k].dims) != 1 for k in args[1:]):
@@ -363,6 +383,10 @@ def _fold_shapes(model, graph):
             size = helper.tensor_dtype_to_np_dtype(types[y].tensor_type.elem_type).itemsize
             if math.prod(dims) > min(capacity, remaining // size):
                 coefficient = False
+            elif op in pointwise:
+                # Check one-way broadcasts before allocation. An empty
+                # result could also hide a large intermediate sum.
+                coefficient = 0 not in dims and np.broadcast_shapes(*(shape(k) for k in args)) == dims
         if expression and op == 'Range':
             # Use integer arithmetic to derive the allocation before building
             # an index vector. A tiny model can describe a gigantic range.
@@ -387,6 +411,27 @@ def _fold_shapes(model, graph):
             if math.prod(dims) > capacity:
                 raise ValueError('index expression exceeds the supplied shape data')
             feeds = {k: numpy_helper.to_array(constants[k]) for k in args}
+            operation = node
+            if op in quantization:
+                from tensor_ops import quant_layout
+                scale = feeds[args[1]]
+                if not np.isfinite(scale).all() or (scale <= 0).any():
+                    raise ValueError('expected positive finite quantization scales')
+                if len(args) == 3:
+                    zero = feeds[args[2]]
+                    if zero.shape != scale.shape:
+                        raise ValueError('quantization scale and zero point shapes must agree')
+                    if zero.dtype.name.startswith('float8') and np.any(zero != 0):
+                        raise ValueError('FP8 quantization requires a zero offset')
+                attrs = {a.name: a.i for a in node.attribute}
+                axis, block, _ = quant_layout(dims, scale.shape, attrs, version)
+                # The evaluator repeats whole blocks before trimming the final one.
+                if block and block > dims[axis]:
+                    # One block covers the axis. Avoid allocating padding
+                    # proportional to a model-supplied block size.
+                    operation = type(node)()
+                    operation.CopyFrom(node)
+                    next(a for a in operation.attribute if a.name == 'block_size').i = dims[axis]
             dtype = helper.tensor_dtype_to_np_dtype(types[y].tensor_type.elem_type)
             try:
                 # NumPy integer arithmetic and narrowing casts silently wrap.
@@ -399,13 +444,16 @@ def _fold_shapes(model, graph):
                     result = np.asarray(wide, dtype=dtype)
                 else:
                     from onnx.reference import ReferenceEvaluator
-                    expr = helper.make_graph([node], op, [], [])
+                    expr = helper.make_graph([operation], op, [], [])
                     with np.errstate(all='raise'):
                         result, = ReferenceEvaluator(expr, opsets={'': version}).run([y], feeds)
-            except (IndexError, OverflowError, FloatingPointError, TypeError, RuntimeError) as exc:
+                if result.shape != dims or result.dtype != dtype:
+                    raise ValueError(f'unexpected {op} constant shape or type')
+            except (IndexError, OverflowError, FloatingPointError, TypeError, RuntimeError, ValueError) as exc:
+                if op in pointwise:
+                    nodes.append(node)
+                    continue
                 raise ValueError(f'invalid {op} constant expression') from exc
-            if result.shape != dims or result.dtype != dtype:
-                raise ValueError(f'unexpected {op} constant shape or type')
         else:
             if op == 'ConstantOfShape' and x in constants and dims and min(dims) > 0:
                 name = y + '_fill'
@@ -962,6 +1010,8 @@ def _shape_parameters(graph, version):
             pos = next((i for i in range(1, len(n.input)) if n.input[i] in inputs), len(n.input))
         if op == 'Resize':
             pos = 3
+        if op == 'MaxUnpool':
+            pos = 2
         if len(n.input) <= pos or (name := n.input[pos]) not in inputs:
             continue
         try:
@@ -1014,7 +1064,7 @@ def _shape_parameters(graph, version):
             continue
         if inputs[name] != TensorProto.INT64 or len(dims) != 1:
             continue
-        if op in ('Reshape', 'Expand', 'ConstantOfShape'):
+        if op in ('Reshape', 'Expand', 'ConstantOfShape', 'MaxUnpool'):
             data = dst
         elif op == 'Tile':
             if len(src) != len(dst) or any(b % a for a, b in zip(src, dst)):
@@ -1117,7 +1167,7 @@ def expand_standard(model, scale_casts):
             model = deepcopy(model)
         if controls:
             _lower_controls(model.graph, controls)
-    lower = _PROMOTE | _QUANT | {'Slice'}
+    lower = _PROMOTE | _QUANT | {'Slice', 'Dropout'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain
                  and s.name not in lower and (s.has_function or s.has_context_dependent_function)}
     recurrent = {'RNN', 'GRU', 'LSTM'}
@@ -1173,7 +1223,7 @@ def expand_standard(model, scale_casts):
         # A schema may lack a compatible function body at this opset.
         if any(n.op_type == op and (not byte or n.output[0] not in byte) for n in model.graph.node):
             functions.remove(op)
-    if any(n.op_type in lower and (version >= 9 or n.op_type == 'Upsample') for n in model.graph.node):
+    if any(n.op_type in lower and (version >= 9 or n.op_type in ('Upsample', 'Dropout')) for n in model.graph.node):
         onnx.checker.check_model(model)
         model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
         g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))

@@ -1586,6 +1586,8 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [logits]),
                           helper.make_node('Softmax', [logits], [scores], axis=-1),
                           helper.make_node('QuantizeLinear', [scores, *yq], [dst])])
+            if int8_rounding:
+                nodes[-2].metadata_props.add(key='sunstone.rounding', value='q31')
         else:
             projection = kind == OP.FULLY_CONNECTED
             if projection:
@@ -1623,13 +1625,12 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 if ((pad == tf.Padding.SAME and (strides[0] < h or strides[1] < w))
                         or after != (1, 1, 1, channels) or (opts.FilterHeight(), opts.FilterWidth()) != (h, w)):
                     raise ValueError('expected a global mean')
-                away = int8_rounding and signed
-                if away and (affine(x) != affine(y) or h*w > 16384):
-                    raise ValueError('signed integer average requires equal affines and at most 16384 pixels')
-                if away or h != w or h > 7 or channels >= 1 << 14 or affine(x) != affine(y):
+                if int8_rounding and affine(x) != affine(y):
+                    raise ValueError('integer average requires equal affines')
+                if int8_rounding or h != w or h > 7 or channels >= 1 << 14 or affine(x) != affine(y):
                     real, mean = dst + '_real', dst + '_mean'
                     pool = helper.make_node('GlobalAveragePool', [real], [mean])
-                    if away:
+                    if int8_rounding:
                         pool.metadata_props.add(key='sunstone.rounding', value='away')
                     nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [real]), pool,
                                   helper.make_node('QuantizeLinear', [mean, *yq], [dst])])

@@ -230,7 +230,7 @@ def _samples(path, inputs):
 
 
 def _softmax(fragment, samples, *, half=False, propagate=False):
-    from conv_onnx import _affine, scalar_affine
+    from conv_onnx import _affine, scalar_affine, q31_rounding
     from import_onnx import softmax_width
     from onnx import TensorProto
 
@@ -285,6 +285,8 @@ def _softmax(fragment, samples, *, half=False, propagate=False):
     cmd.append('row' if row else f'cols={cols}')
     if encoded:
         cmd.append(byte)
+        if q31_rounding(op, dtype):
+            cmd.append('q31')
     return cmd, None
 
 
@@ -539,9 +541,9 @@ def _byte_unary(graph, version):
             raise ValueError('expected a global mean on one byte image')
         rounding = [p.value for p in ops[0].metadata_props if p.key == 'sunstone.rounding']
         if rounding:
-            if rounding != ['away'] or x != 'i8' or before != after:
-                raise ValueError('expected signed average pooling with equal quantization')
-            return ['compile', 'avgpool-i8', *map(str, src[:0:-1]), *before], None
+            if rounding != ['away'] or before != after:
+                raise ValueError('expected average pooling with equal quantization')
+            return ['compile', 'avgpool-'+x, *map(str, src[:0:-1]), *before], None
         return ['compile', 'mean-'+x, *map(str, src[:0:-1]), *before, *after], None
     if any(p.key == 'sunstone.rounding' for n in graph.node for p in n.metadata_props):
         raise ValueError('expected ONNX rounding in a byte expression')
@@ -678,22 +680,17 @@ def _encoded(fragment, values, ranges):
         # Raw ONNX integer tensors have no implicit rescaling.
         scale, zero = ranges.get(node.output[0], (1, 0))
         q = [format(scale, '.9g'), str(zero)]
-        attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
         if node.op_type == 'Resize':
             from import_onnx import reindex
+            attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
             cmd, _ = reindex(graph, dims, attrs)
             return ['compile', 'resize'+suffix, *cmd[2:], *q], None
-        kernel = attrs.pop('kernel_shape', [])
-        strides = attrs.pop('strides', [1, 1])
-        pad = attrs.pop('auto_pad', b'NOTSET')
-        if (len(dims[0]) != 4 or dims[0][0] != 1 or kernel not in ([2, 2], [3, 3])
-                or strides not in ([1, 1], [2, 2]) or pad not in (b'NOTSET', b'VALID', b'SAME_UPPER')
-                or attrs.pop('pads', [0]*4) != [0]*4 or attrs.pop('ceil_mode', 0)
-                or attrs.pop('dilations', [1, 1]) != [1, 1] or attrs.pop('storage_order', 0) or attrs):
+        from windows import byte_pool
+        pool = byte_pool(node, dims[0])
+        if not pool:
             raise ValueError('expected a square byte max pool with stride one or two')
         _, c, h, w = dims[0]
-        return ['compile', 'maxpool'+suffix, str(w), str(h), str(c), str(kernel[0]), str(strides[0]),
-                str(int(pad == b'SAME_UPPER')), *q], None
+        return ['compile', 'maxpool'+suffix, str(w), str(h), str(c), *map(str, pool), *q], None
     if graph.node[-1].op_type == 'QuantizeLinear':
         if (len(graph.node) >= 3 and graph.node[-3].op_type == 'DequantizeLinear'
                 and graph.node[-2].op_type == 'Softmax'):
@@ -1182,6 +1179,41 @@ def _literal_ports(graph, constants, values):
     return {y: constants[x] for x, y in aliases.items() if x in constants}
 
 
+def _expression_views(cmd, dims, sources):
+    """Read compatible runtime broadcasts directly on one 2-D dispatch.
+
+    A scalar, row or column needs only a different coordinate swizzle.
+    More complex strides still use the general expansion path.
+    """
+    rank = len(dims)
+    first = 4 + rank
+    if cmd[1] in ('expression', 'expression-i64', 'expression-u64', 'expression-i32-scale'):
+        return
+    total = math.prod(dims)
+    width = None
+    if cmd[first] == 'const':
+        for param in cmd[first+1:]:
+            if not param.isdecimal():
+                break
+            if int(param) not in (1, total):
+                width = int(param)
+    for src in sources:
+        size = math.prod(src)
+        if size in (1, total):
+            continue
+        shape = (1,) * (rank-len(src)) + src
+        axes = [(a, b) for a, b in zip(shape, dims) if b != 1]
+        kept = [a == b for a, b in axes]
+        if sum(m != n for m, n in zip(kept, kept[1:])) != 1:
+            return
+        row = size if kept[-1] else total // size
+        if width not in (None, row) or max(row, total // row) > 65535:
+            return
+        width = row
+    cmd[first:first] = ['read', *(str(d) for src in sources for d in (len(src), *src))]
+    return True
+
+
 def compile_sequence(model, formats, compiler, directory, calibration=None, *, fuse=False):
     from onnx import TensorProto, helper
     from import_onnx import checked_graph, compile_args, expand_standard, inline_functions
@@ -1319,8 +1351,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         ranges = _code_ranges(graph, constants, values)
         if ranges:
             _fold_image_padding(graph, constants, values, ranges)
-        elif fuse:
-            simplify_layout(graph, values)
+        if fuse:
+            simplify_layout(graph, values, ranges)
     readers = Counter(x for node in graph.node for x in node.input)
     readers.update(v.name for v in graph.output)
     # A private converted input can be clamped before rounding. Keep
@@ -1342,6 +1374,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     for nodes, expression in parts:
         if expression:
             args, y, command, fmt, dims = expression
+            shapes = [extents(values[k]) or (1,) for k in args]
+            direct = any(src != dims for src in shapes) and _expression_views(command[0], dims, shapes)
             sources = []
             for x in args:
                 if x in converted and x not in produced:
@@ -1356,7 +1390,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                         produced.add(alias)
                     source = alias
                     readers[source] += 1
-                if src != dims:
+                if src != dims and not direct:
                     key = (source, dims)
                     if key not in expanded:
                         alias = ('expand', source, dims)
@@ -1379,7 +1413,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         if (fuse and formats is None and calibration is None and len(nodes) == 1 and n.op_type == 'Transpose'
                 and n.input[0] in inputs and readers[n.input[0]] == readers[n.output[0]] == 1
                 and n.output[0] in conv_inputs and values[n.input[0]].type.tensor_type.elem_type == TensorProto.UINT8
-                and values[n.input[0]].type.tensor_type.shape.dim[-1].dim_value == 3
+                and len(src := extents(values[n.input[0]])) == 4 and src[-1] == 3
+                and extents(values[n.output[0]]) == (src[0], 3, *src[1:3])
                 and any(a.name == 'perm' and list(a.ints) == [0, 3, 1, 2] for a in n.attribute)):
             rgb[n.output[0]] = n.input[0]
             continue

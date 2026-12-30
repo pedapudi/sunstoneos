@@ -752,15 +752,20 @@ static const uint8_t integer_code[EX_COUNT] = {
 /* Scalar addresses use lane numbers in t0..t13. Uniforms follow them. */
 enum { SP_BASE = 4*TEMPS, SP_PARAM = SP_BASE + 24, SP_MAD = 0x4c, SP_HIGH = 0x40, SP_BRANCH = 0x16 };
 
-static u32 *coordinate(u32 *p, u32 op, u32 dst, int a, int b, int c)
+static u32 *scalar_op(u32 *p, u32 op, u32 type, u32 dst, int a, int b, int c)
 {
     const int src[] = {a,b,c};
-    shader_instruction(p, op, U32, dst / 4, 1u << (dst % 4));
+    shader_instruction(p, op, type, dst / 4, 1u << (dst % 4));
     for (unsigned i = 0; i < 3; ++i) {
         if (src[i] >= SP_BASE) scalar(p, i, src[i] - SP_BASE);
         else if (src[i] >= 0) shader_source(p, i, TEMP, src[i]/4, (src[i]%4)*0x55);
     }
     return p + 4;
+}
+
+static u32 *coordinate(u32 *p, u32 op, u32 dst, int a, int b, int c)
+{
+    return scalar_op(p, op, U32, dst, a, b, c);
 }
 
 static u32 *spatial_branch(u32 *p, u32 cond, u32 a, u32 b, u32 target)
@@ -1105,6 +1110,47 @@ static u32 *integer_division(u32 *p, u32 start, unsigned format, unsigned op,
     return coordinate(p, MOV, 4*dst, -1, -1, result);
 }
 
+/* Multiply modulo the lane width. Only low*low carries into the
+ * high word. Consume both high operands before overwriting either. */
+static u32 *word_product(u32 *p, int wide, int dst, int a, int b)
+{
+    if (wide) {
+        p = coordinate(p, SP_HIGH, BORROW, a, b, -1);
+        p = coordinate(p, SP_MAD, BORROW, a+1, b, BORROW);
+        p = coordinate(p, SP_MAD, dst+1, a, b+1, BORROW);
+    }
+    return coordinate(p, MULLO, dst, a, b, -1);
+}
+
+/* R * Q^D is invariant. D shifts logically, so even an invalid negative
+ * exponent terminates after at most one iteration per bit. */
+static u32 *integer_power(u32 *p, u32 start, int wide, u32 dst, u32 a, u32 b)
+{
+    p = word_imm(p, MOV, R, -1, 1);
+    p = coordinate(p, MOV, Q, -1, -1, 4*a);
+    p = coordinate(p, MOV, D, -1, -1, 4*b);
+    if (wide) {
+        p = coordinate(p, MOV, RH, -1, -1, DZ);
+        p = coordinate(p, MOV, QH, -1, -1, 4*(a+PAIR));
+        p = coordinate(p, MOV, DH, -1, -1, 4*(b+PAIR));
+    }
+    p = word_imm(p, AND, BIT, D, 1);
+    p = word_product(p, wide, TRIAL, R, Q);
+    for (int i = 0; i <= wide; ++i)
+        p = word_if(p, NE, R+i, BIT, DZ, TRIAL+i);
+    p = word_product(p, wide, Q, Q, Q);
+    p = word_imm(p, RSHIFT, D, D, 1);
+    if (wide) {
+        p = word_imm(p, LSHIFT, BIT, DH, 31);
+        p = coordinate(p, OR, D, D, -1, BIT);
+        p = word_imm(p, RSHIFT, DH, DH, 1);
+        p = coordinate(p, OR, BIT, D, -1, DH);
+    }
+    p = spatial_branch(p, NE, wide ? BIT : D, DZ, start + 3*(1+wide));
+    if (wide) p = coordinate(p, MOV, 4*(dst+PAIR), -1, -1, RH);
+    return coordinate(p, MOV, 4*dst, -1, -1, R);
+}
+
 static int division(unsigned op)
 {
     return op == EX_DIV || op == EX_MOD || op == EX_FMOD;
@@ -1121,6 +1167,7 @@ static unsigned division_prefix(unsigned format)
 
 static unsigned integer_length(unsigned format, unsigned op)
 {
+    if (op == EX_POW) return format == EX_I64 ? 25 : format == EX_I32 ? 10 : 0;
     if (division(op)) {
         unsigned sign = expression_signed(format), wide = expression_wide(format);
         unsigned negate = wide ? 7 : 3;
@@ -1330,7 +1377,7 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
         if (format != EX_BOOL && n.op == EX_WHERE && n.a >= inputs &&
             !expression_comparison(nodes[n.a-inputs].op) && !expression_classifies(nodes[n.a-inputs].op)) return 0;
         if (expression_integer(format)) {
-            if (!integer_code[n.op] && !expression_comparison(n.op) && !division(n.op)) return 0;
+            if (!integer_code[n.op] && !expression_comparison(n.op) && !division(n.op) && n.op != EX_POW) return 0;
             if (format == EX_BOOL && !expression_comparison(n.op) && n.op != EX_WHERE &&
                 n.op != EX_AND && n.op != EX_OR && n.op != EX_XOR && n.op != EX_NOT) return 0;
             unsigned length = integer_length(format, n.op);
@@ -1391,12 +1438,17 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
             p = wide_io(p, 2*i, dst, dst+PAIR, 0, repeat[i]);
             continue;
         }
-        if (i < inputs) image(p, 0, 2*i, dst, format, repeat[i] == 1 ? ZZZZ : repeat[i] ? XZZZ : XYYY);
+        if (i < inputs) {
+            const u32 coords[] = {XYYY, ZZZZ, XZZZ, 0x56 /* zyyy */};
+            image(p, 0, 2*i, dst, format, coords[repeat[i]]);
+        }
         else if (half) lanes(p, dst, low + 8, 1, 2);
         else if (expression_integer(format)) {
             struct shader_node n = nodes[i - inputs];
             if (division(n.op))
                 p = integer_division(p, (p-code)/4, format, n.op, dst, reg[n.a], reg[n.b]) - 4;
+            else if (n.op == EX_POW)
+                p = integer_power(p, (p-code)/4, wide, dst, reg[n.a], reg[n.b]) - 4;
             else if (wide) p = wide_alu(p, format, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
             else p = integer_alu(p, format, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
         }
@@ -1462,8 +1514,9 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
     p = shader_prologue(state);
     u32 lanes_per_thread = half ? 8 : 1;
     for (u32 i = 0; i <= inputs; ++i) {
-        u32 period = i == inputs ? 0 : repeat[i];
-        u32 w = period == 1 ? lanes_per_thread : width, h = period ? 1 : rows;
+        u32 view = i == inputs ? READ_MATRIX : repeat[i];
+        u32 w = view == READ_SCALAR || view == READ_COLUMN ? lanes_per_thread : width;
+        u32 h = view == READ_SCALAR || view == READ_ROW ? 1 : rows;
         p = image_state(p, i, i == inputs ? out : format, w, h);
     }
     for (u32 i = 0; half && i < 3; ++i) {
@@ -2107,6 +2160,95 @@ static u32 *two_sum(u32 *p)
     return vector(p, MOV, 1, 0, 0, 4);
 }
 
+/* A signed Q31 high product is twice the high word plus the rounded
+ * top two bits of the low word. Keep the low word in t5.x. */
+static u32 *high_product(u32 *p, int dst, int a, int b)
+{
+    p = coordinate(p, MULLO, 20, a, b, -1);
+    p = scalar_op(p, SP_HIGH, I32, dst, a, b, -1);
+    p = word_imm(p, RSHIFT, 20, 20, 30);
+    p = word_imm(p, ADD, 20, 20, 1);
+    p = word_imm(p, RSHIFT, 20, 20, 1);
+    p = coordinate(p, ADD, dst, dst, -1, dst);
+    return coordinate(p, ADD, dst, dst, -1, 20);
+}
+
+/* One thread per row. t0 = (row, zero, column, distance from peak).
+ * Load a single byte per column so even the last row needs no halo. */
+u32 shader_softmax_q31(u32 rows, u32 cols, int sign, u32 *code, u32 *state)
+{
+    enum { COL = 2, DIST, BYTE, EXP = 8, PEAK = 12, SUM, SHIFT, INV, ERR, TMP,
+           INITIAL = SP_PARAM, SLOPE, UNIT, HALF, MAX_CODE, MAX_WORD, LAST_SHIFT, ROWS };
+    memset(code, 0, SOFTMAX_Q31_PROGRAM_BYTES);
+    u32 *p = spatial_branch(code, GE, 0, ROWS, 0);
+    p = word_imm(p, MOV, PEAK, -1, 0);
+    p = word_imm(p, MOV, SUM, -1, 0);
+    for (int pass = 0; pass < 3; ++pass) {
+        if (pass == 2) {
+            /* The Q12.19 sum is at least one. Normalize it directly
+             * to the Q31 half denominator and track output shift - 1. */
+            p = word_imm(p, MOV, SHIFT, -1, 33);
+            p = word_imm(p, MOV, TMP, -1, 1);
+            u32 *skip = p;
+            p = spatial_branch(p, GE, SUM, HALF, 0);
+            p = word_imm(p, LSHIFT, SUM, SUM, 1);
+            p = word_sub(p, SHIFT, SHIFT, TMP);
+            p = spatial_branch(p, LT, SUM, HALF, (skip+4-code)/4);
+            skip[3] |= ((p-code)/4) << 7;
+            p = word_if(p, GT, SHIFT, SHIFT, LAST_SHIFT, LAST_SHIFT);
+
+            /* Newton reciprocal in Q2.29, then saturating double to Q31. */
+            p = high_product(p, INV, SUM, SLOPE);
+            p = coordinate(p, ADD, INV, INV, -1, INITIAL);
+            for (int i = 0; i < 3; ++i) {
+                p = high_product(p, ERR, SUM, INV);
+                p = word_sub(p, ERR, UNIT, ERR);
+                p = high_product(p, TMP, INV, ERR);
+                p = word_imm(p, LSHIFT, TMP, TMP, 2);
+                p = coordinate(p, ADD, INV, INV, -1, TMP);
+            }
+            p = word_imm(p, LSHIFT, INV, INV, 1);
+            p = word_if(p, GT, INV, INV, MAX_WORD, MAX_WORD);
+        }
+        p = word_imm(p, MOV, COL, -1, 0);
+        u32 loop = (p-code)/4;
+        transfer(p, 0, 0, BYTE/4, U8, 1, 0x52); /* zxyy */
+        p = word_imm(p+4, AND, BYTE, BYTE, 255);
+        if (sign) p = word_imm(p, XOR, BYTE, BYTE, 128);
+        if (!pass) p = word_if(p, GT, PEAK, BYTE, PEAK, BYTE);
+        else {
+            p = word_sub(p, DIST, PEAK, BYTE);
+            transfer(p, 0, 2, EXP/4, F32, 1, 0x57); /* wyyy, raw word */
+            p += 4;
+            if (pass == 1) {
+                p = word_imm(p, ADD, EXP, EXP, 2048);
+                p = word_imm(p, RSHIFT, EXP, EXP, 12);
+                p = coordinate(p, ADD, SUM, SUM, -1, EXP);
+            } else {
+                p = high_product(p, BYTE, EXP, INV);
+                p = coordinate(p, RSHIFT, BYTE, BYTE, -1, SHIFT);
+                p = word_imm(p, ADD, BYTE, BYTE, 1);
+                p = word_imm(p, RSHIFT, BYTE, BYTE, 1);
+                p = word_if(p, GT, BYTE, BYTE, MAX_CODE, MAX_CODE);
+                if (sign) p = word_imm(p, XOR, BYTE, BYTE, 128);
+                transfer(p, 1, 4, BYTE/4, U8, 1, 0x52);
+                p += 4;
+            }
+        }
+        p = word_imm(p, ADD, COL, COL, 1);
+        p = spatial_branch(p, LT, COL, SP_BASE+1, loop);
+    }
+    u32 count = (p-code)/4;
+    code[3] |= count << 7;
+    p = image_state(shader_prologue(state), 0, EX_U8, cols, rows);
+    p = image_state(p, 1, EX_F32, 256, 1);
+    p = image_state(p, 2, EX_U8, cols, rows);
+    p = shader_uniform(p, 24, (u32[]){1515870810,-1010580540,1u<<29,1u<<30});
+    p = shader_uniform(p, 28, (u32[]){255,INT32_MAX,31,rows});
+    shader_dispatch_group(shader_setup(p), count, 6, 1, 1, 1, (rows+3)/4, 1, 1);
+    return count*16;
+}
+
 enum { ROW_BRANCH = 0x16, ROW_Z = 0xaa, ROW_W = 0xff };
 
 static u32 *row_loop(u32 *p, u32 loop)
@@ -2390,7 +2532,8 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
         case CEIL: kind = EX_CEIL; break;
         case FLOOR: kind = EX_FLOOR; break;
         case MOV:
-            if (integer && (p[0] >> 23 & 15) == 8) {
+            if (integer && (p[0] >> 23 & 15) == 4) kind = EX_POW; /* R = 1 in t1.z */
+            else if (integer && (p[0] >> 23 & 15) == 8) {
                 /* Only the divider starts with a count in t0.w. Div
                  * appends a quotient bit. Signed Mod tests r != 0. */
                 unsigned offset = division_prefix(format)*16;
@@ -2432,14 +2575,14 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
             /* The first instruction identifies the sources. DIV uses
              * slots 1 and 2. Most unary instructions use slot 2.
              * Relu, floating Sign, Exp and the trig functions use slot 0. */
-            if (integer && division(kind)) {
+            if (integer && (division(kind) || kind == EX_POW)) {
                 x = value[program[16+12] >> 4];
                 c = value[program[32+12] >> 4];
             } else if (kind == EX_DIV) x = b;
             else if (!expression_has_b(kind) && kind != EX_RELU && (integer || kind != EX_SIGN) &&
                      kind != EX_EXP && !trig(kind) && !expression_classifies(kind))
                 x = c;
-            int slot2 = kind <= EX_SUB || division(kind) || kind == EX_DIV_RN ||
+            int slot2 = kind <= EX_SUB || division(kind) || kind == EX_POW || kind == EX_DIV_RN ||
                         (kind >= EX_AND && kind <= EX_SHR);
             y = slot2 ? c : expression_has_b(kind) ? b : x;
             z = kind == EX_WHERE ? c : x;

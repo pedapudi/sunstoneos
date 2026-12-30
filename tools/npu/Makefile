@@ -24,3 +24,12 @@ $(BUILD):
 	mkdir -p $@
 
 -include $(objects:.o=.d)
+
+.PHONY: check-sh
+check-sh: $(BUILD)/check-sh
+	$<
+
+$(BUILD)/check-sh: ../../checks/npu-sh-eval.c $(addprefix $(BUILD)/,shader.o requantize.o sh_eval.o)
+	$(CC) $(CPPFLAGS) -I. $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^)
+
+-include $(BUILD)/sh_eval.d $(BUILD)/check-sh.d

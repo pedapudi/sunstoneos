@@ -135,6 +135,14 @@ assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == struct.pack('<5f
 run('compile', 'expression-f32', 2, 1, 8, 'add', 0, 1, 'where', 2, 0, 1, reject=True)
 run('compile', 'expression-f32', 1, 1, 2**30, 'neg', 0, reject=True)
 
+# One image holds a column, another a row. Each output reads both
+# directly, including the final unaligned lane.
+c = np.arange(5, dtype='<f4')[:, None]
+r = np.arange(7, dtype='<f4')
+graph.write_bytes(run('compile', 'expression-f32', 2, 2, 5, 7, 'read', 2, 5, 1, 1, 7, 'sub', 0, 1))
+assert run('emulate', graph, data=c.tobytes() + r.tobytes()) == (c - r).tobytes()
+run('compile', 'expression-f32', 1, 3, 5, 7, 2, 'read', 3, 5, 1, 2, 'neg', 0, reject=True)
+
 # The unused last sum overflows, but both exclusive outputs are finite.
 graph.write_bytes(run('compile', 'cumsum', 'f32', 0, 0, 1, 2))
 x = np.array([3e38, 3e38], '<f4')
@@ -325,13 +333,20 @@ assert run('emulate', graph, data=pixels.tobytes()) == pixels.repeat(2, axis=0)[
 graph.write_bytes(run('compile', 'bilinear-i8', 2, 1, 1, 4, 2, 1, 0))
 assert run('emulate', graph, data=b'\xff\x01') == b'\xff\xff\x01\x01' * 2
 
-# Signed pooling rounds raw codes away at half ties. Test the adjacent
-# sums at the area bound, with a nonzero input and output zero point.
+# Pooling rounds raw codes away at half ties. Check the SP boundary
+# and a larger plane with a partial final DP16 load.
 graph.write_bytes(run('compile', 'avgpool-i8', 128, 128, 6, .25, -122))
 planes = (126 + (np.arange(16384) < np.arange(8191, 8194)[:, None])).astype('i1')
 assert run('emulate', graph, data=planes.tobytes()+(-planes).tobytes()) == struct.pack(
     '<6b', 126, 127, 127, -126, -127, -127)
-run('compile', 'avgpool-i8', 128, 129, 1, 1, 0, reject=True)
+area = 258*515
+extra = np.arange(area) < (area//2 + np.arange(-1, 2)[:, None])
+for kind, base, zero in [('i8', -128, -122), ('u8', 254, 249)]:
+    graph.write_bytes(run('compile', 'avgpool-'+kind, 515, 258, 3, .25, zero))
+    planes = (base + extra).astype('u1')
+    expected = [base, base + (base > 0), base + 1]
+    assert run('emulate', graph, data=planes.tobytes()) == bytes(x & 255 for x in expected)
+    run('compile', 'avgpool-'+kind, 4096, 4096, 1, 1, 0, reject=True)  # Overflows the reference sum.
 
 # The first product rounds ties up, then division rounds ties away
 # from zero. One low multiplier bit changes the result for -1.
@@ -371,7 +386,26 @@ assert hashlib.sha256(nb).hexdigest() == 'ec7c34b524bbab31466c3d13f794f610c5d224
 graph.write_bytes(nb)
 rows = np.arange(2 * 7 * 13, dtype='<u2').reshape(2, 7, 13)
 assert run('emulate', graph, data=rows.tobytes()) == rows[:, indices].tobytes()
-run('compile', 'gather-axis', 1, 3, 2, 32768, 13, 3, 2, data=indices.tobytes(), reject=True)
+
+# At 65536 input rows the table still selects the same rows in both
+# batches. Its height is the index count, independent of the batch.
+rows = np.arange(2 * 32768 * 3, dtype='<u2').reshape(2, 32768, 3)
+graph.write_bytes(run('compile', 'gather-axis', 1, 3, *rows.shape, *indices.shape, data=indices.tobytes()))
+assert run('emulate', graph, data=rows.tobytes()) == rows[:, indices].tobytes()
+run('compile', 'gather-axis', 1, 3, *rows.shape, 1, data=struct.pack('<i', 32768), reject=True)
+
+# One lookup table feeds an entire detector feature map. Preserve the
+# index rank, split the tall dispatch and zero invalid runtime lookups.
+table = np.arange(256, dtype='<i4') + 1
+indices = np.resize(np.array([-256, -1, 0, 255, 256], '<i4'), (1, 85, 52, 52))
+graph.write_bytes(run('compile', 'gather-i32', 'i32', 0, 1, len(table), *indices.shape))
+assert 'rank=4 sizes=52,52,85,1,' in run('inspect', graph).decode().split('output[0]')[1]
+_, height, depth = dispatch(graph.read_bytes())
+assert max(height, depth) <= 65536 and height * depth == indices.size
+expected = np.where(indices == 256, 0, table[indices % 256])
+assert run('emulate', graph, data=table.tobytes() + indices.tobytes()) == expected.tobytes()
+run('compile', 'gather-i64', 'i32', 0, 1, 1, 2**29, reject=True)  # index byte overflow
+run('compile', 'gather-i32', 'i64', 0, 1, 1, 2**29, reject=True)  # output byte overflow
 
 # Both the image and its transposed grid have more rows than a 16-bit
 # image height. A bad first component must clear all three channels.
@@ -975,6 +1009,12 @@ run('compile', 'softmax-u8', 10, 0, 104, reject=True)
 graph.write_bytes(run('compile', 'softmax-i8', 1, 2, np.log(65/2), 0, 'i8'))
 assert run('emulate', graph, data=bytes([1, 0])) == struct.pack('bb', 248-128, 8-128)
 
+# LiteRT integer Softmax. The first row saturates, the second exercises
+# the reciprocal and per-lane rounding across a non-power-of-two width.
+graph.write_bytes(run('compile', 'softmax-i8', 2, 7, .125, -13, 'i8', 'q31'))
+x = bytes([128, 129, 127, 0, 1, 7, 9, 127, 126, 125, 124, 123, 122, 121])
+assert run('emulate', graph, data=x) == bytes([128,128,127,128,128,128,128,180,174,168,163,159,156,152])
+
 # Multiple softmax blocks on a non-power-of-two row. SDK simulator output.
 graph.write_bytes(run('compile', 'softmax', 128, 176))
 sample = np.random.default_rng(7).standard_normal((128, 176)).astype('<f4').astype('<f2')
@@ -1335,6 +1375,21 @@ else:
         from onnx.reference import ReferenceEvaluator
         from import_onnx import bind_inputs, checked_graph
         node, info = helper.make_node, helper.make_tensor_value_info
+
+        # Only inference makes Dropout independent of a live ratio.
+        x = np.array([0x8000, 0x7e16, 0x3c00, 0], '<u2').view('<f2')
+        inputs = [info('x', T.FLOAT16, x.shape), info('ratio', T.FLOAT, []), info('train', T.BOOL, [])]
+        outputs = [info('y', T.FLOAT16, x.shape), info('mask', T.BOOL, x.shape)]
+        drop = node('Dropout', ['x', 'ratio', 'train'], ['y', 'mask'])
+        model = helper.make_model(helper.make_graph([drop], 'drop', inputs, outputs),
+                                  opset_imports=[helper.make_opsetid('', 13)])
+        path = d / 'drop'
+        with np.testing.assert_raises_regex(ValueError, 'training_mode'):
+            compile_sequence(model, None, work / 'npucc', path)
+        fixed = bind_inputs(model, dict(train=np.array(False)))
+        compile_sequence(fixed, None, work / 'npucc', path, fuse=True)
+        got = emulate(path, work / 'npucc', dict(x=x))
+        assert got == dict(y=x.tobytes(), mask=np.ones(x.shape, bool).tobytes())
 
         # The first NT tile ends inside the tensor. Preserve every bit,
         # including NaN payloads, through two different 16-bit port types.
@@ -2061,6 +2116,21 @@ else:
         with np.testing.assert_raises_regex(ValueError, 'overridable'):
             checked_graph(model, infer=True)
 
+        # Generate a broadcast coefficient table once. Runtime samples
+        # still reach the device and the reference rounds each float32 step.
+        x = np.arange(1, 7, dtype='<f4').reshape(2, 3)
+        params = [numpy_helper.from_array(np.array([[.25], [1.5]], '<f4'), 'base'),
+                  numpy_helper.from_array(np.array([.5, 2, 3], '<f4'), 'power')]
+        nodes = [node('Pow', ['base', 'power'], ['phase']), node('Cos', ['phase'], ['gain']),
+                 node('Mul', ['x', 'gain'], ['y'])]
+        g = helper.make_graph(nodes, 'gain', [info('x', 1, x.shape)], [info('y', 1, x.shape)], params)
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        expected, = ReferenceEvaluator(model).run(None, dict(x=x))
+        assert [n.op_type for n in checked_graph(model, infer=True).node] == ['Mul']
+        path = d / 'gain'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x)) == dict(y=expected.tobytes())
+
         # Reading one dimension needs no image allocation. A wrapped
         # int32 would silently select row zero in this Gather.
         nodes = [node('Shape', ['x'], ['cols'], start=1),
@@ -2098,6 +2168,22 @@ else:
         np.testing.assert_allclose(p, np.exp(x)/np.exp(x).sum(), atol=.00025)
         assert out['z'] == np.rint(p * 32768).astype('<i2').tobytes()
         assert out['r'] == np.rint((x + p) * 8192).astype('<i2').tobytes()
+
+        # An odd weight count leaves a padding nibble. The last scale block
+        # covers just one row. Only the projection has a runtime operand.
+        if hasattr(T, 'INT4'):
+            x = np.array([[1, 2, -2, 1, 1]], 'f')
+            w = np.arange(-7, 8).reshape(5, 3)
+            scales = np.array([[.5, .25, 1], [2, 1, .5], [1, 2, 1]], 'f')
+            dtype = helper.tensor_dtype_to_np_dtype(T.INT4)
+            params = [numpy_helper.from_array(w.astype(dtype), 'w'), numpy_helper.from_array(scales, 's'),
+                      numpy_helper.from_array(np.ones(scales.shape, dtype), 'z')]
+            nodes = [node('DequantizeLinear', ['w', 's', 'z'], ['a'], axis=0, block_size=2),
+                     node('MatMul', ['x', 'a'], ['y'])]
+            g = helper.make_graph(nodes, 'weights', [info('x', 1, x.shape)], [info('y', 1, [1, 3])], params)
+            compile_sequence(helper.make_model(g), None, work / 'npucc', d / 'weights', fuse=True)
+            out = emulate(d / 'weights', work / 'npucc', dict(x=x))
+            assert out['y'] == (x @ ((w.astype('f') - 1) * scales[[0, 0, 1, 1, 2]])).tobytes()
 
         # Halfway values round before adding the odd zero point. Keep the
         # codes observable as they feed a second per-axis conversion.

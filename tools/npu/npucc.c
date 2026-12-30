@@ -1249,13 +1249,18 @@ size_t npu_reduce(struct npu_buffer out, enum npu_reduction op, unsigned rank, c
     return reduce_planes(&g, op, cols, 1, rows, op == REDUCE_MEAN ? 1.f / cols : 1, 0, 0);
 }
 
-/* Every partial sum of the packed plane fits exactly in binary32. */
+static size_t average_shader(struct npu_buffer out, u32 w, u32 h, u32 c, int sign, struct npu_affine x);
 size_t npu_mean_bytes(struct npu_buffer out, const u32 size[3], struct npu_affine x,
                       struct npu_affine y, int sign, int away)
 {
     u32 w = size[0], h = size[1], c = size[2];
-    if (!w || !h || !c || w > 8191 || h > 8191 || c > 16383 ||
+    if (!w || !h || !c || w > UINT32_MAX/h/c ||
         !byte_affine(x, sign) || !byte_affine(y, sign)) return 0;
+    int stream = w <= 8191 && h <= 8191 && c <= 16383;
+    if (away) {
+        if (x.zero != y.zero || x.scale != y.scale) return 0;
+        if (!stream || w*h > (sign ? 16384u : 8192u)) return average_shader(out, w, h, c, sign, x);
+    } else if (!stream) return 0;
     int bias = sign * 128;
     int xz = away ? 0 : x.zero, yz = away ? 0 : y.zero;
     u32 area = w*h, below = xz + bias, above = 255 - below;
@@ -1263,14 +1268,13 @@ size_t npu_mean_bytes(struct npu_buffer out, const u32 size[3], struct npu_affin
     if (area > (1u << 24) / bound) return 0;
     float gain;
     if (away) {
-        /* TFLite averages raw signed codes. For even N, multiply the
+        /* TFLite averages raw codes. For even N, multiply the
          * reciprocal by 1+4u, u=2^-24. Rounding the division and product
          * leaves a strictly outward error below 7u relative, so exact
          * half ties round away. Other values are at least 1/N from a
          * tie. Odd N has no ties and the ordinary product errs by <3u
-         * relative. Both bounds suffice since |mean| <= 128 and
-         * 128*7u < 1/16384, 128*3u < 1/(2*16384). */
-        if (!sign || x.zero != y.zero || x.scale != y.scale || area > 16384) return 0;
+         * relative. Both suffice for |mean|*N <= 2^21, i.e.
+         * N <= 16384 signed or N <= 8192 unsigned. */
         gain = (area & 1 ? 1.f : 1.f + 0x1p-22f) / area;
     } else gain = (double)x.scale / ((double)y.scale * area);
     if (!__builtin_isnormal(gain) || !__builtin_isfinite(gain * (bound*area))) return 0;
@@ -1509,6 +1513,22 @@ static u32 *shader_graph(struct graph *g, struct npu_buffer out, const char *nam
     return state + 10;
 }
 
+static size_t average_shader(struct npu_buffer out, u32 w, u32 h, u32 c, int sign, struct npu_affine x)
+{
+    /* LiteRT adds half the count to a signed 32-bit magnitude.
+     * The most negative signed input can reach INT32_MIN. */
+    u32 area = w*h;
+    if (c > UINT16_MAX || (sign ? 128ull : 255ull)*area + area/2 > (u32)INT32_MAX + sign) return 0;
+    struct graph g = {0};
+    u32 *state = shader_graph(&g, out, "AveragePool", 1, AVG_STATE_BYTES, AVG_PROGRAM_BYTES,
+                              AVG_STATE_BYTES - (74-5)*4, NULL, 0, 0, 0, 0, 1);
+    if (!state) return 0;
+    g.shader_range[1] = shader_average(area, c, sign, g.coeff, state);
+    tensor(g.input, w, h, c, 2+sign, 2, bits(x.scale), x.zero, "input/output[0]");
+    tensor(g.output, 1, 1, c, 2+sign, 2, bits(x.scale), x.zero, "uid_1_out_0");
+    return seal(&g);
+}
+
 static int spatial_axis(u32 size, u32 count, u32 kernel, u32 stride, u32 dilation, u32 pad, int needs_sample)
 {
     if (!size || !count || !kernel || !stride || !dilation || size > UINT16_MAX ||
@@ -1633,8 +1653,37 @@ size_t npu_cast(struct npu_buffer out, unsigned rank, const u32 *sizes, unsigned
     return seal(&g);
 }
 
-size_t npu_expression(struct npu_buffer out, unsigned format, unsigned rank, const u32 *sizes, unsigned runtime,
-                      unsigned constants, const struct nbg_span *data, unsigned count, const struct shader_node *nodes)
+/* Collapse contiguous axes into a matrix. A broadcast may keep its
+ * leading or trailing block, but cannot skip a non-unit axis within it. */
+static int expression_view(unsigned rank, const u32 *sizes, const struct nbg_tensor *src,
+                           u32 total, u32 *row, u32 *view)
+{
+    if (!src->dimensions) return 1;
+    u32 n = elements(src->dimensions, src->sizes);
+    if (!n || src->dimensions > rank) return 0;
+    u32 width = 1, last = 0;
+    for (unsigned i = 0; i < rank; ++i) {
+        u32 d = i < src->dimensions ? src->sizes[i] : 1;
+        if (d != 1 && d != sizes[i]) return 0;
+        if (sizes[i] == 1) continue;
+        u32 mode = d == 1 ? READ_COLUMN : READ_ROW;
+        if (mode != last) {
+            if (*view) return 0; /* More than one change of stride. */
+            *view = last;
+            last = mode;
+        }
+        if (!*view) width *= sizes[i];
+    }
+    if (n == total) return 1;
+    if (n == 1) { *view = READ_SCALAR; return 1; }
+    if (*row && *row != width) return 0;
+    *row = width;
+    return 1;
+}
+
+size_t npu_expression(struct npu_buffer out, unsigned format, unsigned rank, const u32 *sizes,
+                      unsigned runtime, const struct nbg_tensor *sources, unsigned constants,
+                      const struct nbg_span *data, unsigned count, const struct shader_node *nodes)
 {
     if (!runtime || runtime > 8 || constants > 8 - runtime || (constants && !data)) return 0;
     unsigned inputs = runtime + constants;
@@ -1647,27 +1696,39 @@ size_t npu_expression(struct npu_buffer out, unsigned format, unsigned rank, con
     struct nbg_span table[8];
     uint16_t lanes[8][8];
     u32 repeat[8] = {0}, row = 0;
+    for (unsigned i = 0; sources && i < runtime; ++i) {
+        if (!expression_view(rank, sizes, sources+i, total, &row, repeat+i)) return 0;
+        if (repeat[i] && (expression_wide(format) || format == EX_F16 || format == EX_I32_SCALE)) return 0;
+    }
     for (unsigned i = 0; i < constants; ++i) {
         table[i] = data[i];
         if (!data[i].data || !data[i].bytes || data[i].bytes % cell || data[i].bytes > total*cell) return 0;
         unsigned n = data[i].bytes / cell;
         if (n == total) continue;
-        repeat[runtime+i] = n;
+        repeat[runtime+i] = n == 1 ? READ_SCALAR : READ_ROW;
         if (n == 1 && format == EX_F16) {
             /* A half image load returns eight pixels at once. */
             for (unsigned j = 0; j < 8; ++j) memcpy(lanes[i]+j, data[i].data, cell);
             table[i] = (struct nbg_span){(uint8_t *)lanes[i], sizeof lanes[i]};
         } else if (n > 1) {
-            if ((row && n != row) || n > UINT16_MAX || total % n || total/n > UINT16_MAX) return 0;
+            if ((row && n != row) || total % n) return 0;
             row = n;
-            im = (struct packed_image){n, total/n, 0, 0};
         }
+    }
+    if (row) {
+        if (row > UINT16_MAX || total/row > UINT16_MAX) return 0;
+        im = (struct packed_image){row, total/row, 0, 0};
     }
     struct graph g = {0};
     u32 state_bytes = shader_expression_state_bytes(format, inputs, count, nodes);
     u32 *state = shader_graph(&g, out, "Expression", 1, state_bytes, bytes,
                               state_bytes - (74-5)*4, table, constants, 0, im.tail_start*cell,
                               im.tail_start*expression_cell(result), runtime);
+    if (state && im.tail) {
+        /* A scalar is the same allocation on the final partial row. */
+        for (u32 i = 0; i < runtime; ++i)
+            if (repeat[i] == READ_SCALAR) g.patch[7*(4+inputs+i)+4] = 0;
+    }
     if (!state || !shader_expression(format, inputs, count, nodes, repeat, im.width, im.rows, g.coeff, state)) return 0;
     if (im.tail && !shader_expression(format, inputs, count, nodes, repeat, im.tail, 1, g.coeff, state + state_bytes/4))
         return 0;
@@ -1677,7 +1738,9 @@ size_t npu_expression(struct npu_buffer out, unsigned format, unsigned rank, con
         unsigned type = format == EX_I32_SCALE ? (i ? EX_F32 : EX_I32) :
                         format == EX_F32_MASK ? EX_F32 : format;
         tensor(g.input + 28*i, 1, 1, 0, type, 0, 0x3f800000, 0, name);
-        extents(g.input + 28*i, rank, sizes);
+        if (sources && sources[i].dimensions)
+            extents(g.input + 28*i, sources[i].dimensions, sources[i].sizes);
+        else extents(g.input + 28*i, rank, sizes);
     }
     tensor(g.output, 1, 1, 0, result, 0, 0x3f800000, 0, "uid_1_out_0");
     extents(g.output, rank, sizes);
@@ -1790,6 +1853,31 @@ size_t npu_reduce_sum(struct npu_buffer out, unsigned format, unsigned rank, con
     return scan(out, format, rank, sizes, 0, 0, 0, out_rank, result);
 }
 
+size_t npu_softmax_q31(struct npu_buffer out, unsigned rank, const u32 *sizes,
+                       struct npu_affine x, int sign, u32 cols, int row)
+{
+    u32 count = elements(rank, sizes);
+    if (row) cols = count;
+    if (!cols && count) cols = sizes[0];
+    /* Each term can add 2^19 to the signed sum. The scaling step
+     * requires an input multiplier of at least one in Q5.26. */
+    if (!count || !cols || count % cols || cols >= 4096 || count/cols > UINT16_MAX ||
+        !byte_affine(x, sign) || x.scale < 0x1p-26f) return 0;
+    u32 table[256];
+    softmax_exp_table(x.scale, table);
+    struct graph g = {0};
+    u32 state_bytes = SOFTMAX_Q31_STATE_BYTES;
+    u32 *state = shader_graph(&g, out, "SoftmaxQ31", 1, state_bytes, SOFTMAX_Q31_PROGRAM_BYTES,
+                              state_bytes - (74-5)*4, &(struct nbg_span){(const uint8_t *)table, sizeof table}, 1, 0, 0, 0, 1);
+    if (!state) return 0;
+    g.shader_range[1] = shader_softmax_q31(count/cols, cols, sign, g.coeff, state);
+    tensor(g.input, cols, count/cols, 0, 2+sign, 2, bits(x.scale), x.zero, "input/output[0]");
+    tensor(g.output, cols, count/cols, 0, 2+sign, 2, bits(0x1p-8f), -128*sign, "uid_1_out_0");
+    extents(g.input, rank, sizes);
+    if (!row) extents(g.output, rank, sizes);
+    return seal(&g);
+}
+
 static size_t row_f32(struct npu_buffer out, enum npu_reduction op, unsigned rank, const u32 *sizes,
                       unsigned out_rank, const u32 *result, u32 rows)
 {
@@ -1887,7 +1975,8 @@ size_t npu_encode_gather(struct npu_buffer out, unsigned rank, const u32 *sizes,
     if (type != EX_F16 && type != EX_F32 && type != EX_I32 && type != EX_U32 && !expression_wide(type)) return 0;
     u32 total = elements(rank, sizes);
     if (!total || axis >= rank || index_rank > 7 - rank ||
-        !count || count > UINT16_MAX || (index_rank ? elements(index_rank, shape) : 1) != count) return 0;
+        !count || count > UINT32_MAX / (format == GATHER_I64 ? 8 : 4) ||
+        (index_rank ? elements(index_rank, shape) : 1) != count || !shader_gather_bytes(format)) return 0;
     /* NBG represents a scalar as a one-element vector. For a scalar
      * result this is exactly a Gather with one vector index. */
     if (rank == 1 && !index_rank) {
@@ -1897,9 +1986,6 @@ size_t npu_encode_gather(struct npu_buffer out, unsigned rank, const u32 *sizes,
     u32 cols = axis ? elements(axis, sizes) : 1;
     u32 rows = sizes[axis], batch = total / cols / rows;
     struct graph g = {0};
-    u32 *state = shader_graph(&g, out, "TensorGather", 1, SHADER_GATHER_STATE_BYTES,
-                              shader_gather_bytes(format), SHADER_GATHER_PATCH_PROGRAM,
-                              &(struct nbg_span){table, count * 4}, !format, 0, 0, 0, format ? 2 : 1);
     u32 cell = nbg_format_bits(type) / 8;
     /* Each index selects a whole row. Transfer both words of a wide
      * sample as adjacent columns while keeping logical port extents. */
@@ -1908,7 +1994,18 @@ size_t npu_encode_gather(struct npu_buffer out, unsigned rank, const u32 *sizes,
         cols *= 2;
         cell = 4;
     }
-    if (!state || !shader_gather(batch, rows, cols, count, cell, format, table, g.coeff, state)) return 0;
+    /* The same index vector addresses each matrix. Beyond the image
+     * height field use GatherND's one-line planes with one coordinate. */
+    int planes = rows > UINT16_MAX / batch || count > UINT16_MAX / batch;
+    struct gather_layout layout = {batch, rows, cols, count, cell, 1, {rows},
+                                   format ? format : GATHER_I32, 0, axis};
+    u32 bytes = planes ? INDEX_STATE_BYTES : SHADER_GATHER_STATE_BYTES;
+    u32 code = planes ? shader_index_bytes(&layout) : shader_gather_bytes(format);
+    u32 *state = shader_graph(&g, out, "TensorGather", 1, bytes, code, bytes - (74-5)*4,
+                              &(struct nbg_span){table, count * 4}, !format, 0, 0, 0, format ? 2 : 1);
+    if (!state || (!format && !gather_table_valid(table, rows, count))) return 0;
+    if (planes) shader_index(&layout, 1, g.coeff, state);
+    else if (!shader_gather(batch, rows, cols, count, cell, format, g.coeff, state)) return 0;
     if (format) {
         tensor(g.input + 28, 1, 1, 0, format, 0, 0x3f800000, 0, "input/output[1]");
         extents(g.input + 28, index_rank ? index_rank : 1, index_rank ? shape : &count);
@@ -1963,7 +2060,7 @@ size_t npu_encode_index(struct npu_buffer out, unsigned per_cell, unsigned axis,
     u32 *state = shader_graph(&g, out, per_cell ? "GatherCells" : "GatherND", 1, bytes,
                               shader_index_bytes(layout), bytes - (74-5)*4, NULL, 0, 0, 0, 0, 2);
     if (!state) return 0;
-    shader_index(layout, g.coeff, state);
+    shader_index(layout, 0, g.coeff, state);
     tensor(g.input, 1, 1, 0, type, 0, 0x3f800000, 0, "input/output[0]");
     tensor(g.input + 28, 1, 1, 0, format, 0, 0x3f800000, 0, "input/output[1]");
     tensor(g.output, 1, 1, 0, type, 0, 0x3f800000, 0, "uid_1_out_0");

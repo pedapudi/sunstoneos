@@ -44,6 +44,7 @@ int npu_emulate_buffer(struct npu_workspace *, struct npu_buffer canonical, cons
  * EX_I32_SCALE multiplies an INT32 sum by a nonnegative finite FP32
  * gain and returns the ties-even integer clipped to [-255,255] as FP32. */
 struct nbg_span;
+struct nbg_tensor;
 size_t npu_constant(struct npu_buffer, unsigned rank, const uint32_t *shape, unsigned format,
                     const struct npu_affine *q, struct nbg_span data);
 /* Bit i selects an embedded tensor. Its bytes follow the earlier selected tensors. */
@@ -54,8 +55,9 @@ size_t npu_spatial(struct npu_buffer, struct npu_spatial, const void *weights, s
 /* 32-bit MatMul. A shared binary32 right matrix can include a final bias row. */
 size_t npu_product(struct npu_buffer, unsigned na, const uint32_t *a, unsigned nb, const uint32_t *b,
                    const void *weights, unsigned format, int bias);
-size_t npu_expression(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes, unsigned runtime,
-                      unsigned constants, const struct nbg_span *data, unsigned count, const struct shader_node *nodes);
+size_t npu_expression(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes,
+                      unsigned runtime, const struct nbg_tensor *sources, unsigned constants,
+                      const struct nbg_span *data, unsigned count, const struct shader_node *nodes);
 
 /* Unit input scales and a binary16 store for Add and Sub. */
 size_t npu_half_binary(struct npu_buffer, enum npu_op, unsigned na, const uint32_t *a,
@@ -134,6 +136,8 @@ size_t npu_reencode_projection(struct npu_buffer, const struct npu_linear *, int
 size_t npu_encode_projection(struct npu_buffer, const struct npu_linear *, int fixed);
 
 /* cols selects a contiguous reduction. A row view flattens only the output. */
+size_t npu_softmax_q31(struct npu_buffer, unsigned rank, const uint32_t *sizes,
+                       struct npu_affine x, int sign, uint32_t cols, int row);
 size_t npu_encode_softmax(struct npu_buffer, unsigned rank, const uint32_t *sizes,
                           const struct npu_affine *x, int sign, unsigned cols, int row, int codes);
 

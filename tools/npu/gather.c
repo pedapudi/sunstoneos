@@ -11,7 +11,7 @@ enum { ADD = 1, MOV = 9, BRANCH = 0x16, CMP = 0x31, IMADLO = 0x4c, RSHIFT = 0x5a
 enum { TEMP = 0, UNIFORM = 2, IMMEDIATE = 7, F32 = 0, I32 = 1, I16 = 5, U32 = 6 };
 enum { X = 1, Y = 2, Z = 4, W = 8 };
 enum { XXXX = 0, YYXX = 5, YXXX = 1, XYYY = 0x54, YYYY = 0x55, ZZZZ = 0xaa,
-       XXXZ = 0x80, ZYYY = 0x56, XYZW = 0xe4, XYZZ = 0xa4, WYZZ = 0xa7, XWWW = 0xfc, ZWWW = 0xfe, WWWW = 0xff };
+       XXXZ = 0x80, XXYZ = 0x90, ZYYY = 0x56, XYZW = 0xe4, XYZZ = 0xa4, WYZZ = 0xa7, XWWW = 0xfc, ZWWW = 0xfe, WWWW = 0xff };
 enum { INPUT = 0, INDICES = 2, OUTPUT = 4, HEIGHTS = 6 };
 
 static void move(u32 *p, u32 dst, u32 mask, u32 src, u32 swizzle)
@@ -174,16 +174,19 @@ static int valid(u32 batch, u32 rows, u32 cols, u32 count, u32 cell, u32 height)
     return 1;
 }
 
+int gather_table_valid(const void *table, u32 rows, u32 count)
+{
+    if (!table) return 0;
+    for (u32 i = 0; i < count; ++i)
+        if (selected(table, i, rows, GATHER_CONSTANT) >= rows) return 0;
+    return 1;
+}
+
 int shader_gather(u32 batch, u32 rows, u32 cols, u32 count, u32 cell, enum gather_indices format,
-                  const void *table, u32 *code, u32 state[SHADER_GATHER_STATE_BYTES / 4])
+                  u32 *code, u32 state[SHADER_GATHER_STATE_BYTES / 4])
 {
     u32 bytes = shader_gather_bytes(format);
     if (!bytes || !code || !state || cell == 8 || !valid(batch, rows, cols, count, cell, UINT16_MAX)) return 0;
-    if (!format) {
-        if (!table) return 0;
-        for (u32 i = 0; i < count; ++i)
-            if (selected(table, i, rows, format) >= rows) return 0;
-    }
     memset(code, 0, (bytes + 255) & ~255u);
     program(code, format, cell);
     u32 *p = shader_prologue(state);
@@ -206,7 +209,7 @@ int shader_gather(u32 batch, u32 rows, u32 cols, u32 count, u32 cell, enum gathe
 int shader_gather_run(u32 batch, u32 rows, u32 cols, u32 count, u32 cell, enum gather_indices format,
                       const void *indices, const void *input, void *output)
 {
-    if (!indices || !input || !output || cell == 8 || !valid(batch, rows, cols, count, cell, UINT16_MAX)) return 0;
+    if (!indices || !input || !output || cell == 8 || !valid(batch, rows, cols, count, cell, UINT32_MAX)) return 0;
     const unsigned char *src = input;
     unsigned char *dst = output;
     u32 stride = cell * cols;
@@ -248,7 +251,7 @@ u32 shader_index_bytes(const struct gather_layout *g)
                  g->depth * (g->format == GATHER_I64 ? 13 : 9));
 }
 
-void shader_index(const struct gather_layout *g, u32 *code, u32 *state)
+void shader_index(const struct gather_layout *g, int shared, u32 *code, u32 *state)
 {
     u32 words = g->format == GATHER_I64 ? 2 : 1;
     u32 lanes = g->cell == 2 && !g->elements ? 8 : 1;
@@ -258,9 +261,11 @@ void shader_index(const struct gather_layout *g, u32 *code, u32 *state)
     u32 grid[] = {g->cols,g->count,g->batch};
     u32 *p = shader_grid(code, grid);
     shader_grid_end(code, p, bytes/16);
-    /* t4.xy holds the output address. Start the flattened input row
-     * t4.w at the batch number, then append one coordinate at a time. */
-    move(p, 4, X | W, 0, XXXZ);
+    /* t4.xy holds the output address and t4.w starts with the batch.
+     * A shared table needs the in-batch index saved in t4.z until
+     * the first validity mask. Both data addresses include the batch. */
+    if (shared) move(p, 4, X | Z | W, 0, XXYZ);
+    else move(p, 4, X | W, 0, XXXZ);
     row(p + 4, 4, Y, YYYY, YYYY);
     p += 8;
     /* t0.xyz becomes (column, 0, address). t0.w alternates between
@@ -276,7 +281,7 @@ void shader_index(const struct gather_layout *g, u32 *code, u32 *state)
         p += 4;
         shader_instruction(p, MOV, I32, 0, Y);
         shader_source(p, 2, IMMEDIATE, 0, 0);
-        p = plane(p + 4, INDICES, YYYY);
+        p = plane(p + 4, INDICES, shared ? ZZZZ : YYYY);
     }
     u32 reg = planes ? 0 : 4, component = planes ? W : Z;
     u32 mask = planes ? 4 : 1, lane = planes ? ZZZZ : YYYY;
@@ -329,9 +334,10 @@ void shader_index(const struct gather_layout *g, u32 *code, u32 *state)
 
     p = shader_prologue(state);
     p = tensor(p, INPUT, cols, g->rows * g->batch, cell, planes);
-    p = tensor(p, INDICES, words * (g->elements ? g->cols : g->depth), g->count * g->batch, 4, planes);
+    p = tensor(p, INDICES, words * (g->elements ? g->cols : g->depth),
+               shared ? g->count : g->count * g->batch, 4, planes);
     p = tensor(p, OUTPUT, cols, g->count * g->batch, cell, planes);
-    p = shader_uniform(p, 4 * HEIGHTS, (u32[]){g->axis, g->count, g->dims[0], g->dims[1]});
+    p = shader_uniform(p, 4 * HEIGHTS, (u32[]){shared ? g->rows : g->axis, g->count, g->dims[0], g->dims[1]});
     p = shader_uniform(p, 4 * HEIGHTS + 4, g->dims + 2);
     u32 y = shader_group(grid[1]), z = shader_group(grid[2]);
     shader_dispatch_group(shader_setup(p), bytes / 16, 5, lanes, y, z,

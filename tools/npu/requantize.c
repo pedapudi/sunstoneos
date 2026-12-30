@@ -276,16 +276,19 @@ static u32 *dot_inputs(u32 *p, u32 lanes, int partial, u32 bytes)
     return p;
 }
 
+static void dot_lane(u32 *p, u32 dst, u32 weight, u32 i)
+{
+    shader_instruction(p, DOT, S32, dst, 0);
+    p[0] |= (16u+i) << 27 | i << 23;
+    p[1] = S8 << 3 | S8 << 6;
+    shader_source(p, 0, TEMP, 2+i, X);
+    shader_source(p, 1, TEMP, weight, XYZW);
+    shader_source(p, 2, CONTROL, MAP, XYZW);
+}
+
 static u32 *dot_products(u32 *p, u32 dst, u32 weight)
 {
-    for (u32 i = 0; i < 4; ++i, p += 4) {
-        shader_instruction(p, DOT, S32, dst, 0);
-        p[0] |= (16u+i) << 27 | i << 23;
-        p[1] = S8 << 3 | S8 << 6;
-        shader_source(p, 0, TEMP, 2+i, X);
-        shader_source(p, 1, TEMP, weight, XYZW);
-        shader_source(p, 2, CONTROL, MAP, XYZW);
-    }
+    for (u32 i = 0; i < 4; ++i, p += 4) dot_lane(p, dst, weight, i);
     return p;
 }
 
@@ -304,15 +307,107 @@ static u32 *dot_image(u32 *p, u32 slot, u32 width, u32 height, u32 depth)
     return shader_uniform(p, slot*4+4, d+4);
 }
 
+static u32 *dot_map_uniforms(u32 *p)
+{
+    u32 m[16] = {0};
+    dot_mapping(m);
+    for (u32 i = 0; i < 16; i += 4) p = shader_uniform(p, 4*MAP+i, m+i);
+    return p;
+}
+
+/* Each thread scans one channel. t1.w advances by sixteen
+ * bytes at a time. A short last load gets zero weights past its end. */
+u32 shader_average(u32 area, u32 channels, int sign, u32 *code, u32 *state)
+{
+    enum { OUT = 2, PARAM = 4, GAIN = 5, TAIL = 6, CMP = 0x31, WRITE = 0x7a };
+    u32 tail = area % 16;
+    memset(code, 0, AVG_PROGRAM_BYTES);
+    u32 *p = skip_edge(code, 0, X, OUT);
+    shader_instruction(p, IMAD, U32, 1, 8);
+    shader_source(p, 0, TEMP, 0, X);
+    shader_source(p, 1, UNIFORM, PARAM, X);
+    shader_source(p, 2, UNIFORM, INPUT, X);
+    shader_instruction(p+4, ADD, U32, 0, 8);
+    shader_source(p+4, 0, TEMP, 1, W);
+    shader_source(p+4, 2, UNIFORM, PARAM, Y);
+    shader_instruction(p+8, MOV, U32, 1, 5);
+    immediate(p+8, 0);
+    shader_instruction(p+12, MOV, U32, 4, 1);
+    immediate(p+12, 0);
+    p += 16;
+    for (u32 i = area < 16; i <= !!tail; ++i) {
+        shader_instruction(p, MOV, U32, 3, 15);
+        shader_source(p, 2, UNIFORM, i ? TAIL : PARAM, i ? XYZW : W);
+        p += 4;
+        u32 loop = (p-code)/4;
+        dot_load(p, 2, 0, i ? tail : 16);
+        p += 4;
+        if (!sign) p = vector(p, XOR, U32, 2, 2, UNIFORM, PARAM, Z);
+        dot_lane(p, 5, 3, 0);
+        shader_instruction(p+4, ADD, S32, 4, 1);
+        shader_source(p+4, 0, TEMP, 4, X);
+        shader_source(p+4, 2, TEMP, 5, X);
+        p += 8;
+        if (i) break;
+        shader_instruction(p, ADD, U32, 1, 8);
+        shader_source(p, 0, TEMP, 1, W);
+        immediate(p, 16);
+        shader_instruction(p+4, BRANCH, U32, UINT32_MAX, 0);
+        p[4] |= 6u << 6; /* NE */
+        shader_source(p+4, 0, TEMP, 1, W);
+        shader_source(p+4, 1, TEMP, 0, W);
+        p[7] |= loop << 7;
+        p += 8;
+    }
+    /* DP16 consumes signed bytes. Restore the 128*N shift for UINT8,
+     * or translate INT8 to the same positive interval. Bias by N/2,
+     * one less on negative signed ties to round them down. */
+    if (sign && !(area & 1)) {
+        p = vector(p, RSHIFT, S32, 3, 4, IMMEDIATE, 31, 0);
+        p = vector(p, ADD, S32, 4, 4, TEMP, 3, XYZW);
+    }
+    p = vector(p, ADD, U32, 4, 4, UNIFORM, GAIN, X);
+    /* A * floor((2^32-1)/N) / 2^32 undershoots A/N by < 1
+     * since A fits in a word. Correct the quotient if R >= N. */
+    shader_instruction(p, MULHI, U32, 3, 1);
+    shader_source(p, 0, TEMP, 4, X);
+    shader_source(p, 1, UNIFORM, GAIN, Y);
+    shader_instruction(p+4, IMAD, U32, 4, 1);
+    shader_source(p+4, 0, TEMP, 3, X);
+    shader_source(p+4, 1, UNIFORM, GAIN, Z);
+    shader_source(p+4, 2, TEMP, 4, X);
+    shader_instruction(p+8, CMP, U32, 4, 1);
+    p[8] |= 3u << 6;
+    shader_source(p+8, 0, TEMP, 4, X);
+    shader_source(p+8, 1, UNIFORM, PARAM, X);
+    immediate(p+8, 1);
+    p = vector(p+12, ADD, U32, 3, 3, TEMP, 4, XYZW);
+    if (sign) p = vector(p, XOR, U32, 3, 3, IMMEDIATE, 128, 0);
+    shader_instruction(p, WRITE, U8, UINT32_MAX, 0);
+    p[0] |= 1u << 11;
+    shader_source(p, 0, UNIFORM, OUT, XYZW);
+    shader_source(p, 1, TEMP, 0, 0x54); /* xyyy */
+    shader_source(p, 2, TEMP, 3, XYZW);
+    u32 instructions = (p+4-code)/4;
+    code[3] |= instructions << 7;
+
+    p = dot_image(shader_prologue(state), INPUT, 16, 1, 1);
+    p = dot_image(p, OUT, channels, 1, 1);
+    p = shader_uniform(p, 4*PARAM, (u32[]){area, area-tail, 0x80808080, 0x01010101});
+    p = shader_uniform(p, 4*GAIN, (u32[]){128*area + area/2, UINT32_MAX/area, -area, 0});
+    u32 weights[4] = {0};
+    memset(weights, 1, tail);
+    p = shader_uniform(p, 4*TAIL, weights);
+    shader_dispatch_group(shader_setup(dot_map_uniforms(p)), instructions, 6, 1, 1, 1, (channels+3)/4, 1, 1);
+    return instructions*16;
+}
+
 static u32 *dot_params(u32 *p, int sign, int zero, u32 last)
 {
     int low = sign ? -128 : 0;
     p = shader_uniform(p, 4*LIMIT, (u32[]){low, 255, zero-low, 0xc840});
     p = shader_uniform(p, 4*STEP, (u32[]){31, 1, 0, last});
-    u32 m[16] = {0};
-    dot_mapping(m);
-    for (u32 i = 0; i < 16; i += 4) p = shader_uniform(p, 4*MAP+i, m+i);
-    return p;
+    return dot_map_uniforms(p);
 }
 
 u32 shader_dot_bytes(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,

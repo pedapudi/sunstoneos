@@ -136,9 +136,9 @@ def dynamic_window(n, values, constants, emit, vector):
             if mode == b'reflect':
                 r = emit('Min', r, emit('Sub', period, r))
             index = emit('Add', left, r)
-        # Gather uses 16-bit image extents. For taller tensors put
-        # the axis last and let GatherElements stripe the dispatch grid.
-        if prod(dst[:i]) * max(d, m) > 65535 or prod(src[i+1:]) * words > 65535:
+        # Plane addresses cover tall tensors. Only the row width still
+        # uses the image extent field.
+        if prod(src[i+1:]) * words > 65535:
             perm = list(range(rank))
             perm[-1], perm[i] = i, rank-1
             shape = dst[:i+1] + src[i+1:]
@@ -205,8 +205,8 @@ def _indices(op, a, size, count, k, stride, dilation, lo, hi):
     # Nonoverlapping, consecutive windows are already packed in memory.
     if op != 'ConvTranspose' and lo == 0 and stride == k and dilation == 1 and size == count * k:
         return None, None, None
-    if count * k > 65535:
-        raise ValueError('gather index count exceeds the 16-bit image height')
+    if count * k > (2**32 - 1) // 8:
+        raise ValueError('INT64 gather indices exceed the addressable tensor size')
     if op == 'ConvTranspose':
         # A tap t contributes at output j only if j + lo - t*dilation
         # lies on the input stride grid. Keep filter taps in their original order.
@@ -318,9 +318,8 @@ def _col2im(n, a, src, dst, constants, view, emit, vector, lit, reduce):
             continue
 
         # Each row lists the tap and grid pairs reaching one pixel.
-        # Gather stacks the planes vertically in a 16-bit image.
-        if max(planes * size, planes * g * k, taps * positions) > 65535:
-            raise ValueError('Col2Im exceeds the 16-bit Gather image dimensions')
+        if taps * positions > 65535 or planes * max(size, g*k) * taps * positions >= 2**30:
+            raise ValueError('Col2Im exceeds the Gather row width or addressable FP32 tensor size')
         rows = [[] for _ in range(size)]
         for t in range(k):
             for j in range(g):
@@ -328,8 +327,8 @@ def _col2im(n, a, src, dst, constants, view, emit, vector, lit, reduce):
                 if 0 <= pixel < size:
                     rows[pixel].append(t*g + j)
         width = max(1, max(map(len, rows)))
-        if planes * size * width > 65535:
-            raise ValueError('Col2Im overlaps exceed Gather image height')
+        if planes * size * width * taps * positions >= 2**30 or size * width >= 2**29:
+            raise ValueError('Col2Im overlaps exceed the addressable FP32 result or INT64 index size')
         indices = [p for row in rows for p in row + [-1] * (width - len(row))]
         if taps > 1 and g > 1:
             x = emit('Transpose', x, perm=[0, 1, 3, 2, 4])
@@ -341,6 +340,82 @@ def _col2im(n, a, src, dst, constants, view, emit, vector, lit, reduce):
         if width > 1:
             x = reduce('ReduceSum', view(x, [-1, size, width]), [-1], keep=0)
     view(x, dst, dst=n.output[0])
+
+
+def byte_pool(n, dims):
+    """Geometry supported by the native batch-one byte image kernel."""
+    from onnx import helper
+    a = {v.name: helper.get_attribute_value(v) for v in n.attribute}
+    kernel = a.pop('kernel_shape', [])
+    strides = a.pop('strides', [1, 1])
+    pad = a.pop('auto_pad', b'NOTSET')
+    if (len(dims) == 4 and dims[0] == 1 and not any(n.output[1:]) and kernel in ([2, 2], [3, 3])
+            and strides in ([1, 1], [2, 2]) and pad in (b'NOTSET', b'VALID', b'SAME_UPPER')
+            and a.pop('pads', [0]*4) == [0]*4 and not a.pop('ceil_mode', 0)
+            and a.pop('dilations', [1, 1]) == [1, 1] and not a.pop('storage_order', 0) and not a):
+        return kernel[0], strides[0], int(pad == b'SAME_UPPER')
+
+
+def _indexed_max(n, a, src, dst, kernel, strides, dilations, pads, emit, view, vector, reduce):
+    # Every live FP32 plane fits in the 32-bit device address space.
+    if prod(src) * 4 >= 2**32:
+        raise ValueError('MaxPool input exceeds device address space')
+    column = a.get('storage_order', 0)
+    if column not in (0, 1):
+        raise ValueError('invalid MaxPool storage order')
+    x, offset = n.input[0], None
+    rank = len(kernel)
+    # Reduce the fastest varying tap first. This preserves row-major
+    # first-winner ties even when the reported indices are column-major.
+    for i in reversed(range(rank)):
+        size, count, k = src[i+2], dst[i+2], kernel[i]
+        outer, inner = prod(src[:i+2]), prod(dst[i+3:])
+        indices, _, _ = _indices('MaxPool', a, size, count, k, strides[i], dilations[i],
+                                 pads[i], pads[i+rank])
+        x = view(x, [outer, size, inner])
+        if indices is not None:
+            x = emit('Gather', x, vector(indices, T.INT32), axis=1)
+        taps = view(x, [outer, count, k, inner])
+        x = reduce('ReduceMax', taps, [2], keep=0)
+        winner = emit('Cast', emit('ArgMax', taps, axis=2, keepdims=0), to=T.INT32)
+        # Translate a local tap through the same padding map as the data.
+        start = view(vector(range(0, count*k, k), T.INT32), [1, count, 1])
+        coord = emit('Add', winner, start)
+        if indices is not None:
+            coord = emit('Gather', vector(indices, T.INT32), coord, axis=0)
+        step = prod(src[2:i+2]) if column else prod(src[i+3:])
+        term = emit('Mul', coord, vector([step], T.INT32)) if step != 1 else coord
+        if offset is not None:
+            prior = view(offset, [outer, size, inner])
+            term = emit('Add', term, emit('GatherElements', prior, coord, axis=1))
+        offset = term
+    if prod(src[:2]) > 1:
+        planes = view(vector(range(0, prod(src), prod(src[2:])), T.INT32), [-1, 1, 1])
+        offset = emit('Add', offset, planes)
+    view(x, dst, dst=n.output[0])
+    emit('Cast', view(offset, dst), to=T.INT64, dst=n.output[1])
+
+
+def _lp_norm(x, axes, p, emit, lit, reduce):
+    x = emit('Abs', x)
+    if p == 1:
+        return reduce('ReduceSum', x, axes)
+    # Scale each window before exponentiation. At least one term has
+    # unit magnitude unless the entire window is zero.
+    peak = reduce('ReduceMax', x, axes)
+    safe = emit('Where', emit('Equal', peak, lit(0)), lit(1), peak)
+    base = emit('Div', x, safe)
+    power = base
+    for bit in bin(p)[3:]:
+        power = emit('Mul', power, power)
+        if bit == '1':
+            power = emit('Mul', power, base)
+    total = reduce('ReduceSum', power, axes)
+    if p == 2:
+        root = emit('Sqrt', total)
+    else:
+        root = emit('Exp', emit('Mul', lit(1/p), emit('Log', emit('Max', total, lit(1)))))
+    return emit('Mul', peak, root)
 
 
 def window(n, a, values, emit, vector, lit, reduce, constants):
@@ -357,6 +432,14 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
 
     x, y = n.input[0], n.output[0]
     src, dst = shape(x), shape(y)
+    if n.op_type == 'MaxUnpool':
+        # Indices already include the batch and channel offset. The
+        # optional shape disambiguates the destination, not the indices.
+        if shape(n.input[1]) != src or tuple(_parameter(n, 2, constants, dst)) != dst:
+            raise ValueError('inconsistent MaxUnpool indices or result shape')
+        zeros = emit('Expand', lit(0), vector([prod(dst)]))
+        flat = emit('ScatterElements', zeros, view(n.input[1], [-1]), view(x, [-1]), axis=0)
+        return view(flat, dst, dst=y)
     if n.op_type == 'Col2Im':
         return _col2im(n, a, src, dst, constants, view, emit, vector, lit, reduce)
     if n.op_type == 'LRN':
@@ -385,10 +468,15 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
         # ONNX function bodies can encode a scalar as a one-element vector.
         if not fill.HasField('shape') or [d.dim_value for d in fill.shape.dim] not in ([], [1]):
             raise ValueError('Pad fill must be a single value')
-    if any(n.output[1:]):
-        raise ValueError('MaxPool indices are unsupported')
+    indexed = maximum and any(n.output[1:])
+    lp = n.op_type in ('LpPool', 'GlobalLpPool')
     if not pad and (len(src) < 3 or len(src) != len(dst) or src[0] != dst[0]):
         raise ValueError(f'{n.op_type} requires a batch, channels and spatial axes')
+    if lp and a.get('p', 2) <= 0:
+        raise ValueError('expected a positive LpPool exponent')
+    if n.op_type == 'GlobalLpPool':
+        norm = _lp_norm(x, list(range(2, len(src))), a.get('p', 2), emit, lit, reduce)
+        return view(norm, dst, dst=y)
     if conv:
         weight = shape(n.input[1])
         group = a.get('group', 1)
@@ -425,11 +513,13 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
             pads[i] = (missing + (auto == b'SAME_LOWER')) // 2
             pads[i + rank] = missing - pads[i]
 
+    if indexed:
+        return _indexed_max(n, a, src, dst, kernel, strides, dilations, pads, emit, view, vector, reduce)
     bias = n.input[2] if conv and len(n.input) > 2 else None
     if bias and shape(bias) != (dst[1],):
         raise ValueError('Conv needs one bias per output channel')
     integer = values[x].elem_type == T.INT32
-    if (not integer and not transposed and not pad and rank == 2 and x not in constants
+    if (not integer and not transposed and not pad and not lp and rank == 2 and x not in constants
             and max(*src, *dst, *kernel, *strides, *dilations, *pads) <= 65535
             and dst[0] * dst[1] <= 65535
             and all((count-1)*s + k*d < 1 << 32 for count, s, k, d in
@@ -497,7 +587,9 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
             # directly. Only flatten when adding the tap axis exceeds rank six.
             outer = dims if len(dims) < 5 else [prod(dims)]
             x = view(x, (*outer, count, k))
-            if counts is None:
+            if lp:
+                x = view(_lp_norm(x, [-1], a.get('p', 2), emit, lit, reduce), (*outer, count))
+            elif counts is None:
                 x = reduce('ReduceMax' if maximum else 'ReduceMean', x, [-1], keep=0)
             else:
                 x = emit('Div', reduce('ReduceSum', x, [-1], keep=0), vector(counts, T.FLOAT))
@@ -505,6 +597,8 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
                 x = view(x, (*dims, count))
         dims.append(count * k if conv else count)
     if not conv:
+        if lp and prod(kernel) == 1:
+            x = emit('Abs', x)
         view(x, dst, dst=y)
         return
 
