@@ -87,7 +87,9 @@ unique to each input into rows and columns. For example, multiplying
 to [2, 3, 5, 11]. Neither input is replicated six times.
 
 ONNX MatMul, Gemm and Einsum share this operation with LiteRT BatchMatMul
-and FullyConnected. Einsum handles distinct indices within each input.
+and FullyConnected. With `--fuse` a private product can read a constant
+column bias as one extra row of its shared right matrix. Adding it after
+the last product preserves the order of rounding. Einsum handles distinct indices within each input.
 It currently rejects diagonals. A binary16 matrix product widens the
 operands and rounds once at the result. Explicit quantization and calibration
 retain their existing paths.
@@ -99,6 +101,10 @@ spatial axis at a time. MaxPool repeats a valid sample over padding so
 that a negative maximum stays negative. Indices as a second output remain
 unsupported. Gather dimensions must fit the current 16-bit image fields.
 Large windows can still require substantial intermediate storage.
+ConvTranspose inverts each tap's stride and dilation, masking locations
+that do not map to an input. [Resize](../tools/npu/resample.py) computes
+coordinates and interpolation weights at compile time. The image stays
+live. Supply sizes or scales and any crop region as constants.
 
 ## Pinned host compiler image
 

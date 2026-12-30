@@ -10,7 +10,9 @@ The [subsystem index](#subsystem-status) links to current limits and evidence.
 [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks the
 source-built NPU toolkit. [Typed graph execution](npu-conformance.md#typed-graphs)
 on 3-1 covers integer and boolean expressions, multidimensional indexing,
-compact RGB constants and masked Softmax. Earlier linked FP32 products,
+compact RGB constants, masked Softmax, 64-bit indices and arithmetic,
+BF16 conversions, dense bias and grouped transposed convolution.
+Earlier linked FP32 products,
 attention, convolution and pooling agreed with ONNX and LiteRT within
 9.54 × 10⁻⁷. Attention
 and average pooling differ from both emulators in low bits. Keep the packed

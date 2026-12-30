@@ -8,6 +8,19 @@ filters](#rebuilt-shufflenetv2). The original floating-point model is unavailabl
 
 ## Typed graphs
 
+On 3-1 [run 1798593304531409000-dab3aa97](evidence/npu.jsonl) matched
+all 593,228 bytes across 34 results. The application first filled each
+output with the complement of its expected bytes. Both emulators agreed
+with the device on 64-bit arithmetic and extrema indices, BF16 and integer
+casts, and dense products with bias. The SDK's own dense export also
+matched all 70 results. A linked grouped transposed convolution with live
+weights and bias matched an independent scatter calculation.
+
+FP16 causal attention has a separate host discrepancy. In ONNX 1.24's
+`test_attention_4d_causal_fp16` two of 192 results missed tolerance by
+up to 0.0004883 absolute error. Computing just the reference Softmax in
+FP32 reproduced all 192 native results. Keep the original tolerance.
+
 On 3-1 the integer, indexing and masked Softmax [run](evidence/npu.jsonl)
 (`1798592362611864120-d63a8034`) matched all 1,295,533 bytes across 16
 results. It covered GatherElements and GatherND with negative and invalid
