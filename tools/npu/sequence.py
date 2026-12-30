@@ -45,25 +45,44 @@ def _matrix_pair(nodes, i, values, conversions):
 
 def _schedule(nodes, uses, formats, conversions, selecting):
     """Delay private chains until their consumer, keeping shared values in source order."""
+    from tensor_ops import _FULL, _INT_OPS, _LOGIC
+
+    expr_ops = _FULL | _LOGIC | _INT_OPS
     producer = {}
+    consumers = {}
     for i, node in enumerate(nodes):
         if len(node.output) != 1:
             if selecting:
                 continue  # Multi-output nodes such as Split are lowered later.
             raise ValueError(f'expected a single result from {node.op_type}')
         x = node.output[0]
+
         # Explicit arithmetic fusion needs the unconverted fixed-point
         # operand next to its reader, even if the half operand came later.
         if uses[x] == 1 and (formats is None or (x not in conversions and formats[x].startswith('q'))):
             producer[x] = i
 
+    if formats is None:
+        for i, node in enumerate(nodes):
+            if node.op_type in expr_ops:
+                for x in node.input:
+                    consumers.setdefault(x, []).append(i)
+
     # A private producer can move to its sole reader without crossing a
-    # dependency. At joins keep the last incoming chain next to the join.
-    # Keep both dequantizations with the join, but leave their image
-    # producers in separate chains.
+    # dependency. At joins keep the last incoming chain next to the join,
+    # while keeping closed elementwise cones together so unrelated branches
+    # do not split expression fusion. Keep both dequantizations with the
+    # join, but leave their image producers in separate chains.
     end = list(range(len(nodes)))
     for i in reversed(range(len(nodes))):
         node = nodes[i]
+        # Every use must lie in this expression, including duplicate
+        # operands. A public output contributes an extra use.
+        if len(node.output) == 1 and node.op_type in expr_ops:
+            x = node.output[0]
+            readers = consumers.get(x)
+            if readers and len(readers) == uses[x] and all(end[c] == end[readers[0]] for c in readers):
+                end[i] = end[readers[0]]
         parents = [producer[x] for x in node.input if x in producer]
         if not parents:
             continue
@@ -827,6 +846,27 @@ def _calibrated(fragment, operands, samples, positions, storage, propagate, half
     return compile_args(fragment, ','.join(f'q{positions[x]}' for x in operands + [y])), 'q', 'q'
 
 
+def _direct_cast(first, last):
+    """A cast through a wider integer preserves the low bits of the final code."""
+    from tensor_ops import _INTEGER
+    a, b, c = first[2], first[3], last[3]
+    if b != last[2] or a == c or not {a, b, c} <= _INTEGER - {'bool'}:
+        return None
+    wa, wb, wc = (int(t[1:]) for t in (a, b, c))
+    if wb < max(wa, wc) or (wa < wc < wb and a[0] != b[0]):
+        return None
+    # One optional affine describes the byte endpoint of the direct cast.
+    i = first.index('affine') if 'affine' in first else len(first)
+    j = last.index('affine') if 'affine' in last else len(last)
+    if first[4:i] != last[4:j]:
+        return None
+    if i < len(first) and (wa != 8 or wc == 8 or j < len(last)):
+        return None
+    if j < len(last) and (wc != 8 or wa == 8):
+        return None
+    return ['compile', 'cast', a, c, *first[4:], *last[j:]]
+
+
 def _combine(compiler, stages, ports, uses):
     """Keep the linked operations if the device declines a combined job."""
     from quantize import SIGN_FLIP
@@ -843,6 +883,23 @@ def _combine(compiler, stages, ports, uses):
             result[-1] = ([*previous[:-2], *cmd[6:8], 'out-u8'], weights)
             names[-1] = [names[-1][0], args[-1]]
             continue
+        # Compose consecutive private 256-entry byte lookups into one table.
+        if (cmd[1] == 'lookup' and result and result[-1] and names[-1][-1] == args[0]
+                and uses[args[0]] == 1 and result[-1][0][1] == 'lookup'
+                and result[-1][0][5:8] == cmd[2:5] and result[-1][0][8:] == cmd[8:]
+                and result[-1][1] is not None and data is not None
+                and len(result[-1][1]) == 256 and len(data) == 256):
+            prev_cmd, prev_table = result[-1]
+            result[-1] = ([*prev_cmd[:5], *cmd[5:]], prev_table.translate(data))
+            names[-1] = [names[-1][0], args[-1]]
+            continue
+        if (cmd[1] == 'cast' and result and result[-1] and names[-1][-1] == args[0]
+                and uses[args[0]] == 1 and result[-1][0][1] == 'cast'):
+            direct = _direct_cast(result[-1][0], cmd)
+            if direct:
+                result[-1] = (direct, None)
+                names[-1] = [names[-1][0], args[-1]]
+                continue
         # A shape-only move changes the public extents of the adjacent NT
         # command. Its tile geometry depends only on the packed element count.
         if (cmd[1] == 'transpose' and result and result[-1] and names[-1][-1] == args[0]

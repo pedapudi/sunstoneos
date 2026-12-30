@@ -2159,16 +2159,19 @@ else:
                  node('Optional', ['v'], ['opt']),
                  node('OptionalGetElement', ['opt'], ['values']),
                  node('Transpose', ['values'], ['cols']),
-                 node('Cast', ['cols'], ['codes'], to=6)]
+                 node('Cast', ['cols'], ['codes'], to=6),
+                 node('ReduceMax', ['cols', 'axis'], ['peak'], keepdims=0)]
         g = helper.make_graph(nodes, 'selected', [info('x', 1, [3, 2]), info('mask', 9, [3])],
-                              [info('codes', 6, [2, 'n'])], [helper.make_tensor('pos', 7, [], [-1])])
+                              [info('codes', 6, [2, 'n']), info('peak', 1, ['n'])],
+                              [helper.make_tensor('pos', 7, [], [-1]), helper.make_tensor('axis', 7, [1], [0])])
         path = d / 'selected'
         model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
         x = np.array([[3, 7], [-4, 8], [5, 9]], '<f4')
         for live in (x[:, 0] > 0, x[:, 0] > 5):
             got = emulate(path, work / 'npucc', dict(x=x, mask=live), steps=5000000)
-            assert got == dict(codes=(-x[live].T).astype('<i4').tobytes())
+            assert got == dict(codes=(-x[live].T).astype('<i4').tobytes(),
+                               peak=(-x[live]).max(axis=1).tobytes())
 
         # Unique values and counts share a dynamic length. The inverse
         # maps every original column, including repeats, back to its group.

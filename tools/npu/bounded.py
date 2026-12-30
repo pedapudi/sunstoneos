@@ -1,4 +1,4 @@
-"""Lower bounded NonZero, Compress and Unique outputs through elementwise and layout consumers."""
+"""Lower bounded NonZero, Compress and Unique outputs through elementwise, layout and static-axis reduction consumers."""
 from copy import deepcopy
 import math
 
@@ -9,12 +9,17 @@ from sequence import _POINTWISE
 from tensor_ops import TYPES
 
 # Each element's result depends only on the corresponding live inputs.
-# Reductions and shape queries would see the padding or the capacity.
+# Shape queries and reductions across the live axis would see the padding or capacity.
 _ELEMENTWISE = _POINTWISE | {
     'Identity', 'Cast', 'CastLike', 'BitCast', 'BitwiseNot', 'IsInf', 'IsNaN', 'Not',
     'And', 'BitShift', 'BitwiseAnd', 'BitwiseOr', 'BitwiseXor', 'Equal', 'Greater',
     'GreaterOrEqual', 'Less', 'LessOrEqual', 'Or', 'Where', 'Xor', 'Mod',
 }
+_REDUCE = {
+    'ReduceSum', 'ReduceMean', 'ReduceMax', 'ReduceMin', 'ReduceProd',
+    'ReduceL1', 'ReduceL2', 'ReduceLogSum', 'ReduceLogSumExp', 'ReduceSumSquare',
+}
+_INDEX_REDUCE = {'ArgMax', 'ArgMin'}
 
 
 def _static_dims(tensor_type):
@@ -108,8 +113,51 @@ def _reshape_dims(dims, req, allowzero):
     return tuple(out)
 
 
+def _reduction_state(n, sid, dims, capacity, dtype, output, states, values, initializers, producers, version):
+    """Propagate a bounded live axis through reductions over other static axes only."""
+    op = n.op_type
+    if n.input[0] not in states:
+        return None
+    rank = len(dims)
+    attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+    keepdims = attrs.pop('keepdims', 1)
+    out_dtype = T.INT64 if op in _INDEX_REDUCE else dtype
+    if keepdims not in (0, 1) or output.elem_type != out_dtype:
+        return None
+
+    if op in _INDEX_REDUCE:
+        axes = [attrs.pop('axis', 0)]
+        if len(n.input) != 1 or (version >= 12 and attrs.pop('select_last_index', 0) not in (0, 1)):
+            return None
+    elif version >= (13 if op == 'ReduceSum' else 18):
+        noop = attrs.pop('noop_with_empty_axes', 0)
+        if len(n.input) > 2 or noop not in (0, 1):
+            return None
+        axes = []
+        if len(n.input) == 2 and n.input[1]:
+            axes = _const_int64_vector(n.input[1], initializers, producers, states, values)
+        if axes is None or (not axes and not noop):
+            return None
+    else:
+        axes = attrs.pop('axes', ())
+        if len(n.input) != 1 or not axes:
+            return None
+
+    lo = -rank if version >= 11 else 0
+    if attrs or any(not lo <= axis < rank for axis in axes):
+        return None
+    reduced = {axis % rank for axis in axes}
+    if len(reduced) != len(axes) or dims.index(None) in reduced:
+        return None
+    out_dims = tuple(1 if i in reduced else d for i, d in enumerate(dims) if keepdims or i not in reduced)
+    size = helper.tensor_dtype_to_np_dtype(out_dtype).itemsize
+    if math.prod(capacity if d is None else d for d in out_dims) * size >= 2**32:
+        return None
+    return sid, out_dims, capacity, out_dtype
+
+
 def _consumer_state(n, states, values, initializers, producers, annotated, version):
-    """Propagate a single selection count through elementwise or axis-preserving layout ops."""
+    """Propagate a single selection count through elementwise, layout or static-axis reduction ops."""
     op = n.op_type
     if n.domain or len(n.output) != 1 or not n.output[0] or n.output[0] in annotated:
         return None
@@ -157,6 +205,9 @@ def _consumer_state(n, states, values, initializers, producers, annotated, versi
         req = _const_int64_vector(n.input[1], initializers, producers, states, values)
         new_dims = None if req is None else _reshape_dims(dims, req, allowzero)
         return None if new_dims is None else (sid, new_dims, capacity, dtype)
+    if op in _REDUCE or op in _INDEX_REDUCE:
+        return _reduction_state(n, sid, dims, capacity, dtype, output, states, values,
+                                initializers, producers, version)
     if op not in _ELEMENTWISE or any(s[:-1] != bound[0][:-1] for s in bound[1:]):
         return None
     size = helper.tensor_dtype_to_np_dtype(output.elem_type).itemsize

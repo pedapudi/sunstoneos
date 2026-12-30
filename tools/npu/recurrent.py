@@ -288,14 +288,14 @@ def lite_svdf(nodes, store, xs, y, opts, width, state_width, *, quant=None):
 
     if quant:
         from quantize import requantize_i32
-        constants, input_zero, state_gain, output_gain, output_zero = quant
+        constants, input_zero, state_gain, state_zero, state_dtype, output_gain, output_zero = quant
         x = emit('_x32', 'Cast', x, to=T.INT32)
         if input_zero:
             x = emit('_center', 'Sub', x, store(y + '_xz', np.int32(input_zero)))
         feature, time = feature.astype('i4'), time.astype('i4')
     newest = emit('_feat', 'MatMul', x, store(y + '_w_feat', feature.T))
     if quant:
-        requantize_i32(nodes, constants, newest, y + '_new', state_gain, 0, np.int16)
+        requantize_i32(nodes, constants, newest, y + '_new', state_gain, state_zero, state_dtype)
         newest = y + '_new'
     axes = vec('_axes2', 2)
     if memory > 1:
@@ -308,6 +308,8 @@ def lite_svdf(nodes, store, xs, y, opts, width, state_width, *, quant=None):
         time = time[:, 0]
     if quant:
         window = emit('_window32', 'Cast', window, to=T.INT32)
+        if state_zero:
+            window = emit('_wcenter', 'Sub', window, store(y + '_sz', np.int32(state_zero)))
     cur = emit('_weighted', 'Mul', window, store(y + '_w_time', time))
     if memory > 1:
         cur = emit('_time', 'ReduceSum', cur, axes, keepdims=0)

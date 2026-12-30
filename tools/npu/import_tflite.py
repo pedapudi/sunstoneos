@@ -2335,22 +2335,29 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     def integer_svdf():
         from recurrent import lite_svdf
         opts = options(op, tf.SVDFOptions, i, optional=False, state_slots=(4,))
-        if (op.InputsLength() != 5 or op.OutputsLength() != 1 or code.Version() != 3
+        if (op.InputsLength() != 5 or op.OutputsLength() != 1 or code.Version() not in (3, 4)
                 or opts.AsymmetricQuantizeInputs()
                 or index in runtime or index in plain or index in folded or index in casts):
             raise ValueError(f'invalid integer SVDF at operator {i}')
-        _, f, w, b, state = op.InputsAsNumpy()
+        _, f, w, b, state = (int(k) for k in op.InputsAsNumpy())
+        if not (0 <= state < g.TensorsLength()):
+            raise ValueError('invalid integer SVDF state tensor')
+        state_type = g.Tensors(state).Type()
+        if state_type not in (tf.TensorType.INT16, tf.TensorType.INT8):
+            raise ValueError('expected INT16 or INT8 SVDF state')
         x = runtime[source][0]
         feature = tensor(f, tf.TensorType.INT8)
-        time = tensor(w, tf.TensorType.INT16)
-        history = dense(model, state, tf.TensorType.INT16, batch_one=True, variable=True)
+        time = tensor(w, state_type)
+        history = dense(model, state, state_type, batch_one=True, variable=True)
         dst = byte_name(index, i)
         y = runtime_value(index, dst, boundary=True)
         if (x.Type() != tf.TensorType.INT8 or y.Type() != tf.TensorType.INT8
                 or len(shape(x)) != 2 or len(shape(time)) != 2 or opts.Rank() <= 0
+                or shape(time)[0] % opts.Rank()
                 or shape(history) != (shape(x)[0], math.prod(shape(time)))
                 or shape(y) != (shape(x)[0], shape(time)[0] // opts.Rank())
-                or model.Buffers(history.Buffer()).DataLength() or state in names or b < -1):
+                or model.Buffers(history.Buffer()).DataLength()
+                or state in names or state in runtime or state in plain or state in wide or b < -1):
             raise ValueError('inconsistent integer SVDF shapes or state')
         xs, xz = affine(x)
         fs, fz = affine(feature)
@@ -2358,9 +2365,12 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         ss, sz = affine(history)
         ys, yz = affine(y)
         # Integer SVDF saturates to the full code range. ReLU is equivalent
-        # only when real zero is the minimum code.
+        # only when real zero is the minimum code. INT16 state is symmetric;
+        # INT8 state may carry an asymmetric zero point (saturated after adding
+        # sz rather than wrapping as in TFLM's pre-addition clamp).
         activation = opts.FusedActivationFunction()
-        if fz or tz or sz or not (activation == ACT.NONE or activation == ACT.RELU and yz == -128):
+        if (fz or tz or (state_type == tf.TensorType.INT16 and sz)
+                or not (activation == ACT.NONE or activation == ACT.RELU and yz == -128)):
             raise ValueError('unsupported integer SVDF zero point or activation')
         bias = None
         if b >= 0:
@@ -2372,10 +2382,11 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                     raise ValueError('inconsistent SVDF bias scale')
         gain1 = np.float32(xs) * np.float32(fs) / np.float32(ss)
         gain2 = np.float32(ss) * np.float32(ts) / np.float32(ys)
+        state_dtype = np.int16 if state_type == tf.TensorType.INT16 else np.int8
         args = (row_view(source), codes(f, feature), codes(w, time), bias,
                 states.get(state, f'state{state}_in'))
         states[state] = lite_svdf(nodes, store, args, dst, opts, shape(x)[1], shape(history)[1],
-                                  quant=(constants, xz, gain1, gain2, yz))
+                                  quant=(constants, xz, gain1, sz, state_dtype, gain2, yz))
         runtime[index] = y, dst, pair(dst, (ys, yz), y.Type())
         annotated.update((source, index))
 
@@ -2995,13 +3006,17 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     tensors.extend(numpy_helper.from_array(v, k) for k, v in constants.items() if k in used)
     ports = values[:len(inputs)]
     for index, value in states.items():
-        dims = shape(g.Tensors(index))
-        dtype = helper.np_dtype_to_tensor_dtype(np.dtype(PLAIN[g.Tensors(index).Type()]))
+        t = g.Tensors(index)
+        dims = shape(t)
+        dtype = helper.np_dtype_to_tensor_dtype(np.dtype(PLAIN[t.Type()]))
         if f'state{index}_in' in used:
             ports.append(helper.make_tensor_value_info(f'state{index}_in', dtype, dims))
         out = f'state{index}_out'
         nodes.append(helper.make_node('Identity', [value], [out]))
         results.append(helper.make_tensor_value_info(out, dtype, dims))
+        if t.Type() in BYTES and not unquantized(t):
+            runtime[index] = t, out, pair(out, affine(t), t.Type())
+            annotated.add(index)
     graph = helper.make_graph(nodes, 'image' if runtime else 'tflite', ports, results, tensors,
                               value_info=info.values())
     # A graph may consist entirely of code-preserving operations. Its

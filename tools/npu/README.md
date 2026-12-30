@@ -107,8 +107,11 @@ LiteRT FP32 SVDF, RNN and LSTM (including unidirectional sequences) expose their
 state as `stateN_in` and `stateN_out`, where N is the variable tensor
 index. Zero the inputs for a new stream. Feed each output back into its
 matching input for the next window. Keep separate buffers for each stream.
-Integer SVDF accepts INT8 features, symmetric INT16 time weights and
-INT16 state. It shares the floating filter history and rank reduction.
+Integer SVDF accepts INT8 feature weights. Time weights and history use
+the same signed width, 8 or 16 bits. Both weight arrays and INT16 history
+use zero point 0. For INT8 history, add its zero point before saturation
+and subtract it before applying the time filter. Initialize the state
+with the codes the application expects, including for asymmetric history.
 A one-step filter needs no previous state. RNN supports ReLU
 and tanh in either sequence layout. LSTM accepts both
 sequence layouts, coupled gates and cell clipping. Projection, layer normalization
@@ -186,7 +189,9 @@ for the largest possible result and returns a count. The emulator compacts
 the valid rows. In C, call `npu_model_rows` after acquiring the fence.
 Each row starts `stride_bytes` after the previous one and contains `count`
 items of `item_bytes` each. Zero items is valid. The view borrows output
-storage until the next submission.
+storage until the next submission. A reduction along fixed axes keeps the
+live count. Reducing across the selected axis would include padding, so
+that case is rejected.
 
 LiteRT `WHERE` and a terminal transpose of ONNX `NonZero` return one row of
 INT64 coordinates per match. In the borrowed view, each item contains all

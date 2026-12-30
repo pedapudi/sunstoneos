@@ -285,9 +285,19 @@ The SDK exported MobileNet and the LSTM, but both binaries failed SunstoneOS
 admission. The native LSTM also matched within 1.2e−7 when the clip was
 reduced to 0.125 to exercise saturation.
 
-On 3-3 the native keyword sequence took 684 µs from submission to release
-in one run (197 jobs, 217 links). With the previous step's state supplied,
-all 10,240 history bytes and eight output bytes matched. The scrambled
+The loader accepts FP32 ports when only shaders and tensor transfers
+access them. Stream processing may use internal buffers. On 3-3 the SDK
+batch LSTM (24 shaders, 10 transfers, 18 stream operations) matched all
+96 simulator bytes in run `1798659338555685066-0fa3c9ae`. Its maximum
+absolute difference from LiteRT was 2.24e−5. The digit LSTM writes an
+external port from a stream operation and remains unsupported.
+
+Keeping branches together until their arithmetic joins reduced the native
+keyword sequence from 197 jobs and 217 links to 168 jobs and 167 links.
+Tensor workspace fell from 12 to 8 KiB. On 3-3 the two submissions took
+684 and 658 µs respectively, one sample each. With the previous step's
+state supplied, all 10,240 history bytes and eight output bytes matched
+again in run `1798658957255630752-bfc198c7`. The scrambled
 final biases force tied scores. A separate unequal-logit test checks
 INT16 Softmax rounding. These runs establish execution on the tested
 inputs. Recognition accuracy and sustained speed remain open.
