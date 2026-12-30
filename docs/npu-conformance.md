@@ -142,6 +142,13 @@ zeros, infinities, subnormals and the maximum finite exponent gap. NaNs
 were canonicalized. The 94 graphs and 153 links took 853 µs in one run.
 That time has no same-precision SDK baseline.
 
+For 37 further unresolved cases, choose one inference example per
+operator, input type signature and output count, excluding the earlier
+inputs. The pinned ONNX importer refused 34. It imported the opset 19
+inverse DFT and two integer-base, floating-exponent Pow examples, but
+none exported to a binary. This leaves gaps in ONNX support. It does
+not establish equivalent coverage of all inputs accepted by the SDK.
+
 The native compiler built all twelve small source graphs that produced
 SDK binaries in this comparison. With one input set per graph, native
 emulation matched 184 elements across 16 outputs. Compare integer values
@@ -1188,6 +1195,33 @@ over union, requiring at least 0.5. LiteRT and native each returned 11
 matches out of 30 labels. The SDK returned 12, including one more on
 image 9. None had false positives at this threshold. Eight training images
 cannot establish general accuracy or a performance advantage.
+
+On the same eight inputs, all three native packs met those criteria.
+The times below are means from submission through release, excluding the
+CPU decoder. The tensor column is the largest page-rounded tensor, not
+the memory needed for a whole inference. See [board runs](evidence/npu.jsonl).
+
+| 5×5 depthwise implementation | Graphs | Largest tensor (bytes) | Mean (ms) | Run |
+| --- | ---: | ---: | ---: | --- |
+| Expand and transpose | 400 | 9,601,024 | 569.953 | `1798633335744471400-31379fe8` |
+| Two reads per row per pixel | 382 | 2,461,696 | 652.907 | `1798634006839319002-53d616d1` |
+| Share rows across pixels | 391 | 2,461,696 | 500.925 | `1798634691047957222-e9e37e96` |
+
+The compiler now pads the border once. Four adjacent outputs share each
+row through DP16 byte selectors. Stride one needs five input reads and
+stride two needs ten, down from forty. The pinned simulator and instruction
+emulator matched independent integer arithmetic for both strides.
+
+For a fresh build on the same host, cut the model at those two tensors
+(`heads.tflite` SHA-256 prefix `41354834713a8e8c`). Use one thread per
+math library and fresh tmpfs directories. Native `import_tflite.py --sequence`
+took 0.742 s and 118,668 KiB peak child RSS. SDK import, input metadata
+and quantized export including simulator setup took 73.213 s and 4,511,568 KiB,
+excluding container startup. These are single build observations using
+Linux `RUSAGE_CHILDREN`, which reports the largest process, not the sum.
+The native pack (`0b6157ffd3ec3d4b`) ran on 3-1. The SDK reproduced its
+simulator binary (`a479f19f63f92c41`), but the OS refused its first RGB
+filter descriptor. There is no paired SDK device time for this model.
 
 ## Encoder layout
 
