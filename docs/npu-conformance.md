@@ -297,10 +297,9 @@ Compare the ordered input and output formats in the native `plan.json`
 with `npucc inspect` on the SDK exports. At `c066473eb`, use default
 precision with `--fuse`. Keep interleaved RGB for Inception, MobileNet V1,
 the residual graph and MobileDet. Use planar RGB for EfficientDet.
-Across the 38 pairs, 21 matched in
-type, size, quantization and dimensions padded to six axes. Six differed
-in axis order, and
-two LSTMs exposed state ports in the native plan. For six floating-point
+Across the 38 pairs, 21 matched in type, size, quantization and dimensions
+padded to six axes. Six differed in axis order. Two LSTMs exposed state
+ports in the native plan. For six floating-point
 models the SDK used quantized bytes. For three 64-bit models it narrowed
 at least one port. The native compiler retained the source types. These
 distinctions matter when preparing inputs and comparing timings. This
@@ -1530,6 +1529,13 @@ Keep explicit 5×5 padding. Handling the border in each thread saved
 Wider row reads and skipping idle dot-product threads preserved the
 results but raised joined time to 349.912 ms in `1798669944858222697-c61721a3`.
 The 5×5 stages alone rose from 41.49 to 45.43 million cycles.
+
+Tighter coefficient bounds and paired accumulator reads reduced the
+same detector's convolution tiles from 177 to 166. [Run
+1798673017323840846-2ac46d13](evidence/npu.jsonl) matched all output
+bytes and 25 detections in 336.795 and 338.594 ms, compared with 345.166
+and 346.756 ms above. The 93 pairs used 93.4 million cycles. The joined
+read counter fell from 13,384,352 to 13,070,040.
 
 On five more [sample images](sources.md), native host emulation matched all
 9,026,820 LiteRT reference bytes and all 125 decoded results. The SDK
