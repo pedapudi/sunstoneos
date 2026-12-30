@@ -2209,12 +2209,17 @@ else:
                  node('Optional', ['v'], ['opt']),
                  node('OptionalGetElement', ['opt'], ['values']),
                  node('Transpose', ['values'], ['cols']),
-                 node('Cast', ['cols'], ['codes'], to=6),
+                 # The first axis is fixed. The second may be empty.
+                 node('Slice', ['cols', 'axis', 'live_axis', 'axis'], ['first']),
+                 node('Concat', ['cols', 'first'], ['stacked'], axis=0),
+                 node('Pad', ['stacked', 'pads'], ['padded']),
+                 node('Cast', ['padded'], ['codes'], to=6),
                  node('ReduceMax', ['cols', 'axis'], ['peak'], keepdims=0),
                  node('ReduceSum', ['cols', 'live_axis'], ['total'], keepdims=0)]
         g = helper.make_graph(nodes, 'selected', [info('x', 1, [3, 2]), info('mask', 9, [3])],
-                              [info('codes', 6, [2, 'n']), info('peak', 1, ['n']), info('total', 1, [2])],
+                              [info('codes', 6, [4, 'n']), info('peak', 1, ['n']), info('total', 1, [2])],
                               [helper.make_tensor('pos', 7, [], [-1]), helper.make_tensor('axis', 7, [1], [0]),
+                               helper.make_tensor('pads', 7, [4], [1, 0, 0, 0]),
                                helper.make_tensor('live_axis', 7, [1], [1])])
         path = d / 'selected'
         model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
@@ -2222,7 +2227,9 @@ else:
         x = np.array([[3, 7], [-4, 8], [5, 9]], '<f4')
         for live in (x[:, 0] > 0, x[:, 0] > 5):
             got = emulate(path, work / 'npucc', dict(x=x, mask=live), steps=5000000)
-            assert got == dict(codes=(-x[live].T).astype('<i4').tobytes(),
+            cols = -x[live].T
+            codes = np.vstack((np.zeros_like(cols[:1]), cols, cols[:1]))
+            assert got == dict(codes=codes.astype('<i4').tobytes(),
                                total=(-x[live].T).sum(axis=1).tobytes(),
                                peak=(-x[live]).max(axis=1).tobytes())
 

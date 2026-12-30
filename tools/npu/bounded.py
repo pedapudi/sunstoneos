@@ -260,7 +260,66 @@ def _consumer_state(n, states, values, initializers, producers, annotated, versi
     # A consumer must preserve exactly one selection axis. Normalization
     # and matrix contractions must see only fixed-size dimensions.
     attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
-    if op in ('Softmax', 'LogSoftmax', 'Hardmax', 'LayerNormalization', 'RMSNormalization'):
+    if op in ('Pad', 'Slice'):
+        # A view may change any fixed axis. Its live axis must still
+        # describe exactly the same prefix, including an empty selection.
+        if n.input[0] not in states or len(bound) != 1 or output.elem_type != dtype:
+            return None
+
+        def vector(pos, default=None):
+            if pos >= len(n.input) or not n.input[pos]:
+                return default
+            arr = _const_array(n.input[pos], initializers, producers)
+            if arr is None or arr.ndim != 1 or arr.dtype.kind != 'i':
+                return None
+            return arr.tolist()
+
+        rank = len(dims)
+        if op == 'Pad':
+            pads = vector(1, attrs.get('pads'))
+            axes = vector(3, range(rank))
+            if pads is None or axes is None or len(pads) != 2 * len(axes):
+                return None
+        else:
+            starts, ends = vector(1, attrs.get('starts')), vector(2, attrs.get('ends'))
+            if starts is None or ends is None:
+                return None
+            axes = vector(3, attrs.get('axes', range(len(starts))))
+            steps = vector(4, [1] * len(starts))
+            if (axes is None or steps is None or 0 in steps
+                    or not len(starts) == len(ends) == len(axes) == len(steps)):
+                return None
+        if any(not -rank <= a < rank for a in axes) or len({a % rank for a in axes}) != len(axes):
+            return None
+        out = list(dims)
+        for i, axis in enumerate(axes):
+            if op == 'Pad':
+                left, right = pads[i], pads[i + len(axes)]
+                if not left and not right:
+                    continue
+                if dims[axis] is None:
+                    return None
+                out[axis] += left + right
+            else:
+                if dims[axis] is None:
+                    return None
+                out[axis] = len(range(dims[axis])[starts[i]:ends[i]:steps[i]])
+            if out[axis] <= 0:
+                return None
+        dims = tuple(out)
+    elif op == 'Concat':
+        axis = attrs.get('axis')
+        if (len(bound) != len(n.input) or axis is None or not -len(dims) <= axis < len(dims)
+                or dims[axis] is None or output.elem_type != dtype):
+            return None
+        axis %= len(dims)
+        # Separate selections can have equal capacity but different lengths.
+        if any((source, cap, kind) != (sid, capacity, dtype) or len(other) != len(dims)
+               or other[:axis] != dims[:axis] or other[axis+1:] != dims[axis+1:]
+               for source, other, cap, kind in bound):
+            return None
+        dims = dims[:axis] + (sum(b[1][axis] for b in bound),) + dims[axis+1:]
+    elif op in ('Softmax', 'LogSoftmax', 'Hardmax', 'LayerNormalization', 'RMSNormalization'):
         if n.input[0] not in states or len(bound) != 1:
             return None
         rank = len(dims)

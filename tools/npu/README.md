@@ -134,6 +134,9 @@ A one-step filter needs no previous state. RNN supports ReLU
 and tanh in either sequence layout. LSTM accepts both
 sequence layouts, coupled gates and cell clipping. Projection, layer normalization
 and diagonal recurrent weights are unsupported.
+Quantized LiteRT dense layers accept multiple rows and optional bias.
+With `keep_num_dims`, the last dimension holds the features. Otherwise
+the importer groups consecutive values into rows of the filter width.
 For signed Q31 Softmax, `i16 q31` writes signed probability codes with
 zero at −32768. The next stage can rescale them as integers. An explicit
 transpose into NHWC before a spatial kernel can expose a planar input
@@ -200,8 +203,11 @@ Graph inputs and outputs still use tensors. A selection can flow through
 casts and pointwise operations that preserve its shape and live count.
 Transpose can move the selected axis. Explicit squeeze and unsqueeze
 can change fixed singleton axes. A constant ONNX reshape must preserve
-the products of dimensions on each side of the selected axis. LiteRT
-`WHERE` and `UNIQUE` can feed casts and these axis changes directly.
+the products of dimensions on each side of the selected axis. Slice
+and pad fixed axes only. Concatenating along a fixed axis requires every
+operand to come from the same selection. LiteRT `WHERE` and `UNIQUE`
+can feed gathers, slices, elementwise operations and reductions while
+the compiler tracks one shared count.
 
 For `Compress`, `NonZero` and `Unique`, leave the selected dimension
 symbolic if its length can change. If you declare a length, the host emulator

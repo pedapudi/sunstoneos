@@ -49,7 +49,7 @@ OPTIONS = {
     OP.PRELU: (None, 2),
     OP.RESIZE_BILINEAR: (tf.ResizeBilinearOptions, 2),
     OP.RESIZE_NEAREST_NEIGHBOR: (tf.ResizeNearestNeighborOptions, 2),
-    OP.FULLY_CONNECTED: (tf.FullyConnectedOptions, 3),
+    OP.FULLY_CONNECTED: (tf.FullyConnectedOptions, None),
     OP.CONV_2D: (tf.Conv2DOptions, 3),
     OP.DEPTHWISE_CONV_2D: (tf.DepthwiseConv2DOptions, 3),
     OP.AVERAGE_POOL_2D: (tf.Pool2DOptions, 1),
@@ -1001,10 +1001,26 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
             raise ValueError(f'invalid operands at operator {i}')
         opts = options(op, cls, i, optional=kind not in REQUIRED_OPTIONS)
         args, results = list(op.InputsAsNumpy()), list(op.OutputsAsNumpy())
+        dyn_args = [j for j in args if j in dynamic]
         live = dynamic.get(args[0])
-        if (any(j in dynamic for j in args[1:]) or live and (
-                aliases or kind not in (OP.CAST, OP.TRANSPOSE, OP.EXPAND_DIMS, OP.SQUEEZE))):
-            raise ValueError('unsupported consumer of a variable-length tensor')
+        if dyn_args:
+            # A dynamic control or two independent selections would change
+            # the result extent without a single count to describe it.
+            syms = {d for j in dyn_args for d in dynamic[j] if isinstance(d, str)}
+            if aliases or len(syms) != 1:
+                raise ValueError('expected one shared variable dimension')
+            if kind in (OP.CAST, OP.TRANSPOSE, OP.EXPAND_DIMS, OP.SQUEEZE, OP.RESHAPE, OP.SLICE, *REDUCE):
+                if not live or len(dyn_args) != 1:
+                    raise ValueError('expected static layout and reduction controls')
+            elif kind == OP.GATHER:
+                if len(dyn_args) != 1:
+                    raise ValueError('expected fixed Gather data or indices')
+            elif kind not in (*BINARY, OP.DIV, OP.ABS, OP.NEG, OP.FLOOR, OP.CEIL, OP.ROUND, OP.SIGN,
+                              OP.SQRT, OP.EXP, OP.LOG, OP.SIN, OP.COS, OP.LOGISTIC, OP.TANH,
+                              OP.RELU, OP.RELU6, OP.MINIMUM, OP.MAXIMUM, *COMPARISONS,
+                              OP.LOGICAL_OR, OP.LOGICAL_AND, OP.LOGICAL_NOT, OP.SELECT_V2,
+                              OP.SQUARE, OP.SQUARED_DIFFERENCE):
+                raise ValueError('unsupported consumer of a variable-length tensor')
         if kind == OP.FULLY_CONNECTED:
             if len(args) == 3 and args[-1] == -1:
                 args.pop()
@@ -1027,8 +1043,9 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
                     store(name(j), numpy_helper.to_array(packed))
                 else:
                     store(name(j), data.view(PLAIN[t.Type()]).reshape(shape(t)))
-        if live:
-            dims = list(live)
+        if dyn_args:
+            dims = list(live) if live else []
+            live_ax = next((k for k, d in enumerate(dims) if isinstance(d, str)), None)
             if kind == OP.TRANSPOSE:
                 perm = integers(args[1]).tolist()
                 if sorted(perm) != list(range(len(dims))):
@@ -1047,7 +1064,65 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
                     raise ValueError('squeeze needs a fixed singleton dimension')
                 removed = {a % len(dims) for a in axes}
                 dims = [d for a, d in enumerate(dims) if a not in removed]
-            variable_result(results[0], dims)
+            elif kind == OP.RESHAPE:
+                req = (integers(args[1]).tolist() if len(args) == 2 else
+                       [opts.NewShape(k) for k in range(opts.NewShapeLength())] if opts else None)
+                if req is None or req.count(-1) != 1 or any(v < -1 or v == 0 for v in req):
+                    raise ValueError('variable-length reshape requires one -1 and positive fixed dimensions')
+                dyn_pos = req.index(-1)
+                if (math.prod(req[:dyn_pos]) != math.prod(live[:live_ax])
+                        or math.prod(req[dyn_pos + 1:]) != math.prod(live[live_ax + 1:])):
+                    raise ValueError('inconsistent variable-length reshape dimensions')
+                dims = list(req)
+                dims[dyn_pos] = live[live_ax]
+            elif kind == OP.SLICE:
+                start, size = map(integers, args[1:3])
+                if (start.shape != (len(live),) or size.shape != start.shape
+                        or start[live_ax] != 0 or size[live_ax] != -1):
+                    raise ValueError('variable-length Slice cannot slice the variable axis')
+                for a, d in enumerate(live):
+                    if a == live_ax:
+                        continue
+                    lo, ln = int(start[a]), int(size[a])
+                    if lo < 0 or lo >= d or ln < -1 or ln == 0 or (ln > 0 and lo + ln > d):
+                        raise ValueError('invalid static slice bounds on variable-length tensor')
+                    dims[a] = d - lo if ln == -1 else ln
+            elif kind == OP.GATHER:
+                if opts.BatchDims():
+                    raise ValueError('batched Gather on variable-length tensor is unsupported')
+                p_dims = dims if live else list(shape(g.Tensors(args[0])))
+                i_dims = list(dynamic[args[1]]) if args[1] in dynamic else list(shape(g.Tensors(args[1])))
+                axis = int(opts.Axis())
+                if not -len(p_dims) <= axis < len(p_dims):
+                    raise ValueError('Gather axis outside input rank')
+                axis %= len(p_dims)
+                if isinstance(p_dims[axis], str):
+                    raise ValueError('cannot Gather along a variable-length axis')
+                dims = p_dims[:axis] + i_dims + p_dims[axis + 1:]
+            elif kind in REDUCE:
+                axes = integers(args[1])
+                if any(not -len(live) <= int(a) < len(live) for a in axes):
+                    raise ValueError('reduction axis outside input rank')
+                reduced = {int(a) % len(live) for a in axes}
+                keepdims = int(opts.KeepDims())
+                if live_ax in reduced:
+                    if kind not in (OP.SUM, OP.MEAN, OP.REDUCE_PROD):
+                        raise ValueError('unsupported reduction over a variable-length axis')
+                    dims = None
+                else:
+                    dims = [1 if a in reduced else d for a, d in enumerate(live) if keepdims or a not in reduced]
+            elif kind != OP.CAST:
+                from bounded import _broadcast
+                dims = ()
+                for j in args:
+                    cur = dynamic[j] if j in dynamic else shape(g.Tensors(j))
+                    dims = _broadcast(dims, cur)
+                    if dims is None:
+                        raise ValueError('incompatible variable-length broadcast shapes')
+            if dims is None:
+                define(results[0])
+            else:
+                variable_result(results[0], list(dims))
         elif kind not in (OP.WHERE, OP.UNIQUE):
             for j in results:
                 if j not in aliases:
@@ -1564,9 +1639,12 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
                 dims = np.array([opts.NewShape(k) for k in range(opts.NewShapeLength())], 'i8')
             else:
                 raise ValueError('expected static reshape dimensions')
-            after = shape(g.Tensors(results[0]))
-            check_reshape(before, after, dims)
-            xs = [x, store(y + '_shape', np.asarray(after, 'i8'))]
+            if live:
+                xs = [x, store(y + '_shape', dims)]
+            else:
+                after = shape(g.Tensors(results[0]))
+                check_reshape(before, after, dims)
+                xs = [x, store(y + '_shape', np.asarray(after, 'i8'))]
         elif kind == OP.SQUEEZE and opts and opts.SqueezeDimsLength():
             xs.append(store(y + '_axes', opts.SqueezeDimsAsNumpy().astype('i8')))
         elif kind == OP.TRANSPOSE:
@@ -1688,7 +1766,16 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
             xs = [aliases.get(data, name(data)), store(y + '_sizes', sizes)]
         elif typ == 'Slice':
             if kind == OP.SLICE:
-                if xs[1] in constants and xs[2] in constants:
+                if live:
+                    s_axes = [a for a in range(len(live)) if a != live_ax]
+                    if not s_axes:
+                        typ, xs = 'Identity', [x]
+                    else:
+                        starts = start[s_axes]
+                        ends = starts + np.asarray([dims[a] for a in s_axes], 'i8')
+                        xs = [x, store(y + '_start', starts), store(y + '_end', ends),
+                              store(y + '_axes', np.asarray(s_axes, 'i8'))]
+                elif xs[1] in constants and xs[2] in constants:
                     start, end = map(integers, args[1:3])
                     if (start.shape != (len(before),) or end.shape != start.shape or (start < 0).any()
                             or (end < -1).any()):
@@ -1768,7 +1855,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
             a_t, b_t = g.Tensors(args[0]).Type(), g.Tensors(args[1]).Type()
             if (results[0] in aliases or g.Tensors(results[0]).Type() != tf.TensorType.BOOL
                     or a_t != b_t or a_t == getattr(tf.TensorType, 'INT4', -1)
-                    or np.broadcast_shapes(before, shape(g.Tensors(args[1]))) != shape(g.Tensors(results[0]))):
+                    or (not dyn_args and np.broadcast_shapes(before, shape(g.Tensors(args[1]))) != shape(g.Tensors(results[0])))):
                 raise ValueError('expected matching NotEqual operands and broadcast BOOL output')
             nodes.append(helper.make_node('Equal', xs, [y + '_eq']))
             typ, xs = 'Not', [y + '_eq']
@@ -1778,7 +1865,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
         elif kind == OP.ROUND:
             a, b = g.Tensors(args[0]).Type(), g.Tensors(results[0]).Type()
             if (aliases or a not in (tf.TensorType.FLOAT32, tf.TensorType.FLOAT16)
-                    or b != a or shape(g.Tensors(results[0])) != before):
+                    or b != a or (not dyn_args and shape(g.Tensors(results[0])) != before)):
                 raise ValueError('expected unquantized floating-point Round with matching shape and type')
         elif kind == OP.TILE:
             repeats = integers(args[1])
@@ -2139,14 +2226,21 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         # Folded constants can already be expanded over the image. Look
         # at the values, not just the extents, before choosing a kernel.
         if (data == data.flat[0]).all():
-            return data.reshape(-1)[:1]
-        if len(dims) == 4 and dims[0] == 1:
-            planes = np.moveaxis(data.reshape((1,)*(4-data.ndim) + data.shape), 1 if logical else 3, 0)
-            vals = planes[:, 0, 0, 0]
-            if (vals[:, None, None, None] == planes).all():
-                return vals
+            return data.reshape(-1)[:1], None
+        rank = len(dims)
+        if not rank or data.ndim > rank:
+            return None, None
+        aligned = data.reshape((1,) * (rank - data.ndim) + data.shape)
+        varying = [ax for ax, a in enumerate(aligned.shape)
+                   if a > 1 and not (aligned == np.take(aligned, [0], axis=ax)).all()]
+        if len(varying) != 1:
+            return None, None
+        ax = varying[0]
+        vals = np.moveaxis(aligned, ax, 0).reshape(aligned.shape[ax], -1)[:, 0]
+        storage_axis = ax if logical else (0, 2, 3, 1)[ax]
+        return vals, storage_axis
 
-    def constant_binary(kind, source, k, vals, reverse, index, limits):
+    def constant_binary(kind, source, k, vals, axis, reverse, index, limits):
         # A scalar map applies to every raw input code. Its arithmetic
         # and rounding must be independent of the preceding producer.
         x, src, _ = runtime[source]
@@ -2167,11 +2261,11 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         for a, b in zip(ends, ends[1:]):
             part = f'{dst}_part{a}'
             bounds = [store(part + name, np.array([value], 'i8'))
-                      for name, value in (('_start', a), ('_end', b), ('_axis', 1))]
+                      for name, value in (('_start', a), ('_end', b), ('_axis', axis))]
             nodes.append(helper.make_node('Slice', [src, *bounds], [part + '_slice']))
             nodes.extend(table_nodes(part + '_slice', part, table(vals[a])))
             parts.append(part)
-        nodes.append(helper.make_node('Concat', parts, [dst], axis=1))
+        nodes.append(helper.make_node('Concat', parts, [dst], axis=axis))
 
     def control_tensor(j):
         if not 0 <= j < g.TensorsLength():
@@ -2472,7 +2566,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             continue
         kind = model.OperatorCodes(op.OpcodeIndex()).BuiltinCode()
         source, index = op.Inputs(0), op.Outputs(0)
-        if kind in IMAGE:
+        if kind in IMAGE or kind in (OP.RESIZE_NEAREST_NEIGHBOR, OP.RESIZE_BILINEAR):
             image_tensors.update((source, index))
             continue
         if index not in image_tensors and index not in rows:
@@ -2480,7 +2574,14 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         target = image_tensors if index in image_tensors else rows
         if kind == OP.TRANSPOSE and op.InputsLength() == 2:
             control = op.Inputs(1)
-            perm = constant(tensor(control, tf.TensorType.INT32))
+            if not 0 <= control < g.TensorsLength():
+                continue
+            ct = g.Tensors(control)
+            if (ct.Type() not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                    or ct.Buffer() >= model.BuffersLength()
+                    or not model.Buffers(ct.Buffer()).DataLength()):
+                continue
+            perm = constant(dense(model, control, ct.Type(), scalar=True))
             if perm.shape != (4,) or perm[0] != 0:
                 continue
             if perm[3] != 3:
@@ -2668,8 +2769,10 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         sources = [j for j in args if j in runtime]
         if kind == OP.PRELU and sources != [args[0]]:
             raise ValueError('expected PReLU with constant slope')
-        if len(sources) != len(args) and not (binary or kind == OP.SCATTER_ND):
+        if len(sources) != len(args) and not (binary or kind in (OP.SCATTER_ND, OP.CONCATENATION)):
             raise ValueError(f'expected a computed input at operator {i}')
+        if kind == OP.CONCATENATION and not sources:
+            raise ValueError(f'expected at least one computed Concat input at operator {i}')
         if sources:
             x, src, xq = runtime[sources[0]]
         else:
@@ -2686,7 +2789,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                                      OP.PRELU, OP.RELU_0_TO_1, OP.RELU_N1_TO_1, OP.REVERSE_V2):
             version = {OP.CONV_2D: 3, OP.DEPTHWISE_CONV_2D: 3, OP.FULLY_CONNECTED: 4}.get(kind, 2)
         versions = (1, version) if kind in (OP.QUANTIZE, OP.LEAKY_RELU) else (version,)
-        if kind in (OP.CONV_2D, OP.DEPTHWISE_CONV_2D, OP.STRIDED_SLICE):
+        if kind in (OP.CONV_2D, OP.DEPTHWISE_CONV_2D, OP.STRIDED_SLICE, OP.FULLY_CONNECTED):
             versions += EXTRA_VERSIONS[kind]
         if kind == OP.SUB:
             versions += (3,)  # Broadcast across more than four dimensions.
@@ -2715,7 +2818,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             if len(sources) == 1:
                 j = args[1] if sources[0] == args[0] else args[0]
                 k = dense(model, j, x.Type(), scalar=True)
-                vals = channel_values(codes(j, k), out, logical)
+                vals, val_axis = channel_values(codes(j, k), out, logical)
                 general = shape(x) != out or vals is None
                 if general and kind == OP.PRELU:
                     raise ValueError('expected a scalar or channel slope')
@@ -2778,7 +2881,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             yq = xq if reuse else pair(dst, affine(y), y.Type())
         output = dst
         limits = lowest, lowest + 255
-        if kind in BINARY or kind in IMAGE or kind == OP.FULLY_CONNECTED:
+        if kind in BINARY or kind in IMAGE or kind in (OP.FULLY_CONNECTED, OP.CONCATENATION):
             activation = opts.FusedActivationFunction()
             if activation != ACT.NONE:
                 if activation not in FUSED:
@@ -2794,26 +2897,36 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             nodes.append(helper.make_node('Transpose', [src], [dst + '_nhwc'], perm=[0, 2, 3, 1]))
             src = dst + '_nhwc'
         if kind == OP.CONCATENATION:
-            parts = []
-            for k, j in enumerate(sources):
-                t, part_name, q = runtime[j]
-                if logical and j not in rows:
-                    part_name = row_view(j)
-                elif not logical and j in rows:
-                    planed = f'{dst}_planes{k}'
-                    nodes.append(helper.make_node('Transpose', [part_name], [planed], perm=[0, 3, 1, 2]))
-                    part_name = planed
-                parts.append((t, part_name, q))
             axis = opts.Axis()
-            if (not -len(before) <= axis < len(before)
-                    or opts.FusedActivationFunction() != tf.ActivationFunctionType.NONE
-                    or any(len(shape(t)) != len(before) for t, _, _ in parts)):
-                raise ValueError('expected equal-rank concatenation without activation')
+            if not -len(before) <= axis < len(before):
+                raise ValueError('expected equal-rank concatenation with a valid axis')
             axis = layout[axis]
+            parts = []
+            for k_idx, j in enumerate(args):
+                if j in runtime:
+                    t, part_name, q = runtime[j]
+                    if len(shape(t)) != len(before):
+                        raise ValueError('expected equal-rank concatenation')
+                    if logical and j not in rows:
+                        part_name = row_view(j)
+                    elif not logical and j in rows:
+                        planed = f'{dst}_planes{k_idx}'
+                        nodes.append(helper.make_node('Transpose', [part_name], [planed], perm=[0, 3, 1, 2]))
+                        part_name = planed
+                else:
+                    t = byte_tensor(j)
+                    if len(shape(t)) != len(before) or t.Type() != y.Type():
+                        raise ValueError('expected equal-rank concatenation of matching byte type')
+                    arr = codes(j, t)
+                    if not logical:
+                        arr = arr.transpose(0, 3, 1, 2)
+                    part_name = store(f'{dst}_const{k_idx}', arr)
+                    q = pair(part_name, affine(t), t.Type())
+                parts.append((t, part_name, q))
             # Each input reaches the output scale before its bytes are copied.
-            args = [name if affine(t) == affine(y) else requantize(name, q, f'{dst}_part{j}', yq)
-                    for j, (t, name, q) in enumerate(parts)]
-            nodes.append(helper.make_node('Concat', args, [dst], axis=axis))
+            concat_in = [name if affine(t) == affine(y) else requantize(name, q, f'{dst}_part{j}', yq)
+                         for j, (t, name, q) in enumerate(parts)]
+            nodes.append(helper.make_node('Concat', concat_in, [dst], axis=axis))
         elif kind == OP.QUANTIZE:
             if before != after:
                 raise ValueError('expected equal requantization shapes')
@@ -2828,7 +2941,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             else:
                 requantize(src, xq, dst, yq)
         elif kind == OP.TRANSPOSE:
-            perm = codes(op.Inputs(1), tensor(op.Inputs(1), tf.TensorType.INT32))
+            perm = control_tensor(op.Inputs(1))
             if (perm.shape != (len(before),) or sorted(perm) != list(range(len(before)))
                     or tuple(before[a] for a in perm) != after):
                 raise ValueError('expected a constant permutation matching the output')
@@ -2843,7 +2956,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         elif kind in (OP.STRIDED_SLICE, OP.REVERSE_V2):
             emit_slice(src, dst, after, layout, plan, nodes, store, logical=logical)
         elif kind in (OP.RESIZE_NEAREST_NEIGHBOR, OP.RESIZE_BILINEAR):
-            size = codes(op.Inputs(1), tensor(op.Inputs(1), tf.TensorType.INT32))
+            size = control_tensor(op.Inputs(1))
             linear = kind == OP.RESIZE_BILINEAR
             if (size.shape != (2,) or tuple(size) != after[1:3] or before[::3] != after[::3]
                     or opts.AlignCorners() or opts.HalfPixelCenters() != linear):
@@ -2870,7 +2983,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                                               mode='nearest', coordinate_transformation_mode='asymmetric',
                                               nearest_mode='floor'))
         elif kind == OP.PAD:
-            pads = codes(op.Inputs(1), tensor(op.Inputs(1), tf.TensorType.INT32))
+            pads = control_tensor(op.Inputs(1))
             if (pads.shape != (len(before), 2) or (pads < 0).any()
                     or tuple(pads.sum(axis=1) + before) != after
                     or (not logical and len(before) != 4)):
@@ -2880,7 +2993,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             widths = pads[order].T.flatten().astype('i8')
             nodes.append(helper.make_node('Pad', [src, store(dst + '_pads', widths), xq[1]], [dst]))
         elif kind == OP.SCATTER_ND:
-            indices, dims = [codes(op.Inputs(j), tensor(op.Inputs(j), tf.TensorType.INT32)) for j in (0, 2)]
+            indices, dims = [control_tensor(op.Inputs(j)) for j in (0, 2)]
             if dims.shape != (len(after),) or tuple(dims) != after:
                 raise ValueError('expected a constant scatter output shape')
             axis, start, end = scatter_span(indices, before, after)
@@ -2910,7 +3023,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             if len(sources) == 1:
                 reverse = args[0] != sources[0]
                 runtime[index] = y, dst, yq
-                constant_binary(kind, sources[0], k, vals, reverse, index, limits)
+                constant_binary(kind, sources[0], k, vals, val_axis, reverse, index, limits)
                 continue
             else:
                 if kind == OP.SUB:
@@ -2931,7 +3044,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                               helper.make_node('DequantizeLinear', [other, *oq], [right]),
                               join, helper.make_node('QuantizeLinear', [total, *yq], [dst])])
         elif kind == OP.RESHAPE:
-            dims = codes(op.Inputs(1), tensor(op.Inputs(1), tf.TensorType.INT32))
+            dims = control_tensor(op.Inputs(1))
             check_reshape(before, after, dims)
             if not logical and before[1:3] == (1, 1) and after == (1, before[-1]):
                 nodes.append(helper.make_node('Flatten', [src], [dst], axis=1))
@@ -2957,17 +3070,31 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 nodes[-2].metadata_props.add(key='sunstone.rounding', value='q31')
         else:
             projection = kind == OP.FULLY_CONNECTED
+            fc_rows = 1
             if projection:
-                if (opts.WeightsFormat() != tf.FullyConnectedOptionsWeightsFormat.DEFAULT
-                        or opts.AsymmetricQuantizeInputs() or opts.KeepNumDims() or opts.QuantizedBiasType()
-                        or before[0] != 1 or len(after) != 2 or after[0] != 1):
-                    raise ValueError('expected a single dense projection with standard weights')
-                # One dot product per output is a 1x1 convolution with
+                if (op.InputsLength() not in (2, 3)
+                        or opts.WeightsFormat() != tf.FullyConnectedOptionsWeightsFormat.DEFAULT
+                        or opts.AsymmetricQuantizeInputs() or opts.QuantizedBiasType()):
+                    raise ValueError('expected a dense projection with standard weights')
+                w_shape = shape(tensor(op.Inputs(1), x.Type()))
+                if len(w_shape) != 2 or math.prod(before) % w_shape[1]:
+                    raise ValueError('inconsistent dense projection weight shape')
+                out_ch, channels = w_shape
+                fc_rows = math.prod(before) // channels
+                if ((opts.KeepNumDims() and (before[-1] != channels or after != (*before[:-1], out_ch)))
+                        or (not opts.KeepNumDims() and after != (fc_rows, out_ch))):
+                    raise ValueError('expected a supported dense projection shape')
+                # Each row dot product is a 1x1 convolution pixel with
                 # one input channel per feature in TFLite storage order.
-                channels = math.prod(before)
-                target = store(dst + '_shape', np.array([1, channels, 1, 1], 'i8'))
-                nodes.append(helper.make_node('Reshape', [src, target], [dst + '_features']))
-                src = dst + '_features'
+                if fc_rows == 1:
+                    target = store(dst + '_shape', np.array([1, channels, 1, 1], 'i8'))
+                    nodes.append(helper.make_node('Reshape', [src, target], [dst + '_features']))
+                    src = dst + '_features'
+                else:
+                    target = store(dst + '_shape', np.array([1, fc_rows, 1, channels], 'i8'))
+                    nodes.append(helper.make_node('Reshape', [src, target], [dst + '_rows']))
+                    nodes.append(helper.make_node('Transpose', [dst + '_rows'], [dst + '_features'], perm=[0, 3, 1, 2]))
+                    src = dst + '_features'
                 strides, pad = [1, 1], tf.Padding.VALID
                 axes = (0, 1)
             else:
@@ -3013,23 +3140,29 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 bias = np.zeros(channels, 'i4')
                 strides = [1, 1]  # A full valid window has only one origin.
             else:
-                kernel, offset = tensor(op.Inputs(1), x.Type()), tensor(op.Inputs(2), tf.TensorType.INT32)
+                kernel = tensor(op.Inputs(1), x.Type())
+                has_bias = not projection or (op.InputsLength() == 3 and op.Inputs(2) >= 0)
                 if not projection and (opts.DilationHFactor(), opts.DilationWFactor()) != (1, 1):
                     padding['dilations'] = [opts.DilationHFactor(), opts.DilationWFactor()]
-                weights, bias = codes(op.Inputs(1), kernel).transpose(axes), codes(op.Inputs(2), offset)
+                weights = codes(op.Inputs(1), kernel).transpose(axes)
                 if projection:
                     weights = weights[:, :, None, None]
                 wparams = affine(kernel, axes[0] if signed else None)
-                bs, bz = affine(offset, 0 if signed else None, bias_axis=axes[0] if signed else None)
                 if signed and np.any(wparams[1]):
                     raise ValueError('expected zero-centered INT8 weights')
-                if np.any(bz) or np.shape(bs) != np.shape(wparams[0]):
-                    raise ValueError('expected symmetric bias quantization matching the filters')
-                # INT8 kernels add raw bias codes before scaling by xs * ws / ys.
-                # A shared bias can have scale metadata from a different layer.
-                # UINT8 checks the product, allowing for binary32 rounding.
-                if not signed and not np.isclose(bs, affine(x)[0] * wparams[0], rtol=3 * 2**-24, atol=0):
-                    raise ValueError('expected int32 bias in accumulator units')
+                if has_bias:
+                    offset = tensor(op.Inputs(2), tf.TensorType.INT32)
+                    bias = codes(op.Inputs(2), offset)
+                    bs, bz = affine(offset, 0 if signed else None, bias_axis=axes[0] if signed else None)
+                    if np.any(bz) or np.shape(bs) != np.shape(wparams[0]):
+                        raise ValueError('expected symmetric bias quantization matching the filters')
+                    # INT8 kernels add raw bias codes before scaling by xs * ws / ys.
+                    # A shared bias can have scale metadata from a different layer.
+                    # UINT8 checks the product, allowing for binary32 rounding.
+                    if not signed and not np.isclose(bs, affine(x)[0] * wparams[0], rtol=3 * 2**-24, atol=0):
+                        raise ValueError('expected int32 bias in accumulator units')
+                else:
+                    bias = np.zeros(weights.shape[0], 'i4')
             # Keep both spatial extents and strides. The ONNX compiler
             # checks which filter geometries the device can execute.
             outputs, planes, _, _ = weights.shape
@@ -3047,7 +3180,15 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 conv.metadata_props.add(key='sunstone.rounding', value='q31')
             nodes.append(conv)
             if projection:
-                nodes.append(helper.make_node('Flatten', [result], [dst], axis=1))
+                if fc_rows == 1 and len(after) == 2:
+                    nodes.append(helper.make_node('Flatten', [result], [dst], axis=1))
+                else:
+                    flat_src = result
+                    if fc_rows > 1:
+                        nodes.append(helper.make_node('Transpose', [result], [dst + '_out_nhwc'], perm=[0, 2, 3, 1]))
+                        flat_src = dst + '_out_nhwc'
+                    nodes.append(helper.make_node(
+                        'Reshape', [flat_src, store(dst + '_out_shape', np.asarray(after, 'i8'))], [dst]))
         publish()
     if not runtime and keep_rgb:
         raise ValueError('--keep-rgb applies to quantized graphs')
