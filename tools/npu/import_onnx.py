@@ -617,7 +617,7 @@ def _expand_qlinear(model):
     pools = {'QLinearGlobalAveragePool', 'QLinearAveragePool'}
     supported = binary | pools | {'QLinearSigmoid', 'QLinearLeakyRelu'}
     if ([o.version for o in model.opset_import if o.domain == 'com.microsoft'] != [1]
-            or any(n.domain and (n.domain != 'com.microsoft' or n.op_type not in supported or n.overload)
+            or any(n.domain == 'com.microsoft' and (n.op_type not in supported or n.overload)
                    for n in model.graph.node)):
         raise ValueError('unsupported ONNX domain, operator or opset')
     onnx.checker.check_model(model)
@@ -625,11 +625,14 @@ def _expand_qlinear(model):
     constants = {t.name: t for t in g.initializer}
     types = {v.name: v.type.tensor_type.elem_type for v in (*g.input, *g.value_info, *g.output)}
     types.update({t.name: t.data_type for t in g.initializer})
+    ranks = {v.name: len(v.type.tensor_type.shape.dim) for v in (*g.input, *g.value_info, *g.output)
+             if v.type.tensor_type.HasField('shape')}
+    ranks.update({t.name: len(t.dims) for t in g.initializer})
     names = set(types) | {x for n in g.node for x in n.output}
     fresh = (f'_q{i}' for i in count() if f'_q{i}' not in names)
     nodes, windows = [], []
     for n in g.node:
-        if not n.domain:
+        if n.domain != 'com.microsoft':
             nodes.append(n)
             continue
         arity = 8 if n.op_type in binary else 5
@@ -659,10 +662,21 @@ def _expand_qlinear(model):
                 nodes.append(helper.make_node('DequantizeLinear', [x, scale, z], [value]))
                 decoded.append(value)
         op = helper.make_node(n.op_type.removeprefix('QLinear'), decoded, [next(fresh)])
+        rank = 0
         for a in n.attribute:
             if n.op_type in pools and a.name == 'channels_last':
-                if a.type != onnx.AttributeProto.INT or a.i != 0:
-                    raise ValueError('expected channels-first quantized pooling')
+                if a.type != onnx.AttributeProto.INT or a.i not in (0, 1):
+                    raise ValueError('expected a boolean channels_last flag')
+                if a.i:
+                    rank = ranks.get(args[0]) or ranks.get(n.output[0])
+                    if rank is None and op.op_type == 'AveragePool':
+                        kernel = next((v.ints for v in n.attribute if v.name == 'kernel_shape'), ())
+                        rank = 2 + len(kernel)
+                    if not rank or rank < 3:
+                        raise ValueError('channels-last pooling needs one or more spatial axes')
+                    op.input[0] = next(fresh)
+                    nodes.append(helper.make_node('Transpose', decoded, op.input,
+                                                  perm=[0, rank - 1, *range(1, rank - 1)]))
             elif a.name == 'dilations' or (a.name in ('ceil_mode', 'count_include_pad') and a.i not in (0, 1)):
                 raise ValueError(f'unsupported {n.op_type} attribute {a.name}')
             else:
@@ -675,6 +689,11 @@ def _expand_qlinear(model):
         if op.op_type == 'AveragePool':
             windows.append(len(nodes))
         nodes.extend((op, q))
+        if rank:
+            q.output[0] = next(fresh)
+            nodes.append(helper.make_node('Transpose', q.output, n.output,
+                                          perm=[0, *range(2, rank), 1]))
+            ranks[n.output[0]] = rank
     del g.node[:]
     g.node.extend(nodes)
     if g is not model.graph:
@@ -700,6 +719,74 @@ def _expand_qlinear(model):
                 op.op_type = 'GlobalAveragePool'
                 del op.attribute[:]
                 del q.metadata_props[:]
+
+
+def _expand_ml(model):
+    """Express dense numeric preprocessing in the graph's core opset."""
+    import onnx
+    from onnx import TensorProto as T, helper
+
+    onnx.checker.check_model(model)
+    if not any(not o.domain for o in model.opset_import):
+        # ML-only models can omit the core import. IR 4 allows the new
+        # scalar parameters to be initializers without input ports.
+        model.opset_import.append(helper.make_opsetid('', 13))
+        model.ir_version = max(model.ir_version, 7)
+    inferred = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+    g = inferred.graph
+    types = {v.name: v.type.tensor_type for v in (*g.input, *g.value_info, *g.output)}
+    types.update({v.name: helper.make_tensor_type_proto(v.data_type, v.dims).tensor_type
+                  for v in g.initializer})
+    nodes, _, literal, emit = _new_nodes(g)
+    for n in g.node:
+        if n.domain != 'ai.onnx.ml':
+            nodes.append(n)
+            continue
+        x, y = n.input[0], n.output[0]
+        src = types.get(x)
+        if n.overload or src is None or src.elem_type not in (T.FLOAT, T.DOUBLE, T.INT32, T.INT64):
+            raise ValueError(f'expected a dense numeric input for {n.op_type}')
+        dtype = src.elem_type
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if n.op_type == 'Binarizer':
+            threshold = attrs.get('threshold', 0.)
+            if dtype in (T.INT32, T.INT64):
+                # Compare in the integer domain, even beyond the last
+                # consecutive integer representable in binary32.
+                limit = 1 << (31 if dtype == T.INT32 else 63)
+                if math.isnan(threshold) or threshold >= limit - 1:
+                    mask = emit('Less', x, x)
+                elif threshold < -limit:
+                    mask = emit('Equal', x, x)
+                else:
+                    mask = emit('Greater', x, literal(math.floor(threshold), dtype))
+            else:
+                mask = emit('Greater', x, literal(threshold, dtype))
+            emit('Cast', mask, to=dtype, dst=y)
+        elif n.op_type == 'ArrayFeatureExtractor':
+            if not src.HasField('shape') or not src.shape.dim:
+                raise ValueError('feature extraction requires a feature axis')
+            # The indices form one list. A vector input returns a single row.
+            dims = (1, -1) if len(src.shape.dim) == 1 else (-1,)
+            index = emit('Reshape', n.input[1], literal(dims))
+            emit('Gather', x, index, axis=-1, dst=y)
+        elif n.op_type == 'Scaler':
+            offset, scale = (tuple(attrs.get(k, ())) for k in ('offset', 'scale'))
+            if not offset or len(scale) != len(offset) or (len(offset) > 1 and
+                    (not src.shape.dim or src.shape.dim[-1].dim_value != len(offset))):
+                raise ValueError('Scaler requires matching per-feature or scalar offset and scale')
+            if dtype != T.FLOAT:
+                x = emit('Cast', x, to=T.FLOAT)
+            if len(scale) == 1:
+                offset, scale = offset[0], scale[0]
+            centered = emit('Sub', x, literal(offset, T.FLOAT))
+            emit('Mul', centered, literal(scale, T.FLOAT), dst=y)
+        else:
+            raise ValueError(f'unsupported ai.onnx.ml operator {n.op_type}')
+    model.ir_version = max(model.ir_version, 4)
+    del g.node[:]
+    g.node.extend(nodes)
+    model.graph.CopyFrom(g)
 
 
 def inline_functions(model):
@@ -742,10 +829,15 @@ def inline_functions(model):
             onnx.checker.check_model(result)
             result = onnx.shape_inference.infer_shapes(result, check_type=True, strict_mode=True)
             result = inliner.inline_selected_functions(result, sorted(preview), inline_schema_functions=True)
-        if any(n.domain for n in result.graph.node):
+        if any(n.domain not in ('', 'com.microsoft', 'ai.onnx.ml') for n in result.graph.node):
+            raise ValueError('unsupported ONNX domain, operator or opset')
+        if any(n.domain == 'com.microsoft' for n in result.graph.node):
             _expand_qlinear(result)
+        if any(n.domain == 'ai.onnx.ml' for n in result.graph.node):
+            _expand_ml(result)
+        default = [op for op in result.opset_import if not op.domain]
         del result.opset_import[:]
-        result.opset_import.extend(op for op in model.opset_import if not op.domain)
+        result.opset_import.extend(default)
         model = result
     return model
 
@@ -1742,7 +1834,7 @@ def expand_standard(model, scale_casts, private_ops, counts):
         # A schema may lack a compatible function body at this opset.
         if any(n.op_type == op and (not byte or n.output[0] not in byte) for n in model.graph.node):
             functions.remove(op)
-    from numeric import CODES, SMALL
+    from numeric import CODES, SMALL, wide_cast
     # Only conversions involving non-native formats need bitwise arithmetic.
     # An earlier opset may declare the source type but lack BitCast.
     kinds = {v.type.tensor_type.elem_type for v in (*model.graph.input, *model.graph.output, *model.graph.value_info)}
@@ -1750,8 +1842,18 @@ def expand_standard(model, scale_casts, private_ops, counts):
     kinds.update(a.t.data_type for n in model.graph.node if n.op_type == 'Constant'
                  for a in n.attribute if a.name == 'value')
     kinds.update(a.i for n in model.graph.node for a in n.attribute if a.name in ('to', 'output_dtype'))
-    conversions = bool(kinds & (CODES | {onnx.TensorProto.DOUBLE}))
-    if conversions and version < 26 and kinds & (SMALL | {onnx.TensorProto.DOUBLE}):
+    wide = False
+    casts = [(n.input[0], a.i) for n in model.graph.node if n.op_type == 'Cast' and n.input
+             for a in n.attribute if a.name == 'to']
+    if casts:
+        types = {v.name: v.type.tensor_type.elem_type for v in (*model.graph.input, *model.graph.value_info)}
+        types.update((v.name, v.data_type) for v in model.graph.initializer)
+        if any(x not in types for x, _ in casts):
+            inferred = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+            types.update((v.name, v.type.tensor_type.elem_type) for v in inferred.graph.value_info)
+        wide = any(wide_cast(types.get(x), dst) for x, dst in casts)
+    conversions = wide or bool(kinds & (CODES | {onnx.TensorProto.DOUBLE}))
+    if conversions and version < 26 and (wide or kinds & (SMALL | {onnx.TensorProto.DOUBLE})):
         onnx.checker.check_model(model)
         try:
             model = onnx.version_converter.convert_version(model, 26)

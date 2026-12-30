@@ -102,7 +102,7 @@ NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
 for floats. Refreshing the affected cases raised matches from 1,173 to
-1,473. The compiler rejected 96 cases. For variable outputs compare
+1,475. The compiler rejected 94 cases. For variable outputs compare
 the returned shape and values, allowing spare capacity in the device
 buffer. All 11 NonMaxSuppression cases matched through both emulators.
 All eleven LogCumSumExp cases passed, including NaN prefixes. Four BF16
@@ -111,6 +111,13 @@ each BF16 partial sum reproduced the attention references. We keep the
 wider accumulator. The inverse DFTs returned exact zeros where the fixture
 had residuals up to 1.91 × 10⁻⁷. The corpus includes training and text.
 These counts do not measure parity with the SDK.
+
+The pinned rule generator names 122 standard ONNX operators among 130
+aliases. The node cases include a match for 121 of them. For MaxRoiPool,
+the two native emulators and the pinned simulator agreed on 32 FP32
+results for a 1×4×6×7 input and two 2×2 pooled regions. This checks
+one example per name at minimum. It does not cover every combination
+of types, attributes or shapes.
 
 On 479 binary64 inputs per function, shader replay differed from NumPy
 by at most one ULP for Exp, Log and Log1p and two for Expm1. These are
@@ -253,6 +260,14 @@ gathered order. The 45% improvement applies to this batch. The largest
 direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
+
+On 3-1, [run 1798640034144815006-72261835](evidence/npu.jsonl)
+matched all 24 words after correcting instruction replay for saturating
+FP32 casts, unsigned absolute value and guarded oversized shifts.
+[Run 1798640473816999301-e8ba2101](evidence/npu.jsonl) matched all
+304 NumPy bytes across six conversions between 64-bit integers and
+FP32 or FP64. The 57 graphs took 142 µs. The pair 2⁶² + 2³⁸ and
+its successor checks that converting to FP32 rounds only once.
 
 [Run 1798626128131255405-fcdc4e21](evidence/npu.jsonl) on 3-1 joined
 269 graphs with 443 edges for binary64 add, subtract, multiply and divide.
@@ -1260,6 +1275,11 @@ Preparing signed Q31 rounding once per filter cut joined latency from
 502.057 to 472.161 ms (`1798639081164444462-e458512d`). All four passes
 matched 1,805,364 reference bytes and 25 detections. Host emulation of
 the new pack matched all eight images. The latency pair covers one image.
+
+[Run 1798639912206235729-db7efe24](evidence/npu.jsonl) shared 12 transpose
+and nine copy programs. All 391 registrations kept their own bindings.
+Storing 370 distinct binaries saved 300 KiB (6,758,400 bytes total).
+Both passes on the same image still matched every byte and detection.
 
 For a fresh build on the same host, cut the model at those two tensors
 (`heads.tflite` SHA-256 prefix `41354834713a8e8c`). Use one thread per

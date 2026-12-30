@@ -21,6 +21,8 @@ struct sh_view {
  * It does not check packet admission, scheduling or uninitialized lane use.
  * FP32 assumes round-to-nearest (plus round-toward-zero ADD) and fused MAD.
  * DP4 uses pairwise sums. Its internal rounding on silicon is unknown.
+ * Raw word shifts use five count bits in replay. The compiler selects a
+ * defined result for oversized counts. Only that result is device-tested.
  * F2I (truncating) and F2IRND (ties-to-even) saturate to integer range and
  * map NaN to zero. Packed F16 lane-converter unpack/pack and CONVERT flush
  * binary16 subnormals to zero, saturate overflow to +-65504 and reject

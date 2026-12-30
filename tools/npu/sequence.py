@@ -1784,6 +1784,13 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         if scalars:
             plan['scalar_' + direction] = scalars
     count = len(payloads)
+    # Registrations retain independent slots and links. Identical binaries
+    # need only one copy of the program and its read-only coefficients.
+    first = {}
+    for slot, payload in enumerate(payloads):
+        original = first.setdefault(payload, slot)
+        if original != slot:
+            payloads[slot] = original
     with TemporaryDirectory(dir=directory.parent) as tmp:
         root = Path(tmp)
         path = root / 'models.region'
@@ -1862,6 +1869,10 @@ def emulate(directory, compiler, inputs, *, steps=None):
     mode = ['emulate'] if steps is None else ['emulate-binary', str(steps)]
     for slot, args in enumerate(ports):
         offset, size = struct.unpack_from('<QQ', header, 16 + slot * 16)
+        if not size:
+            if offset >= slot:
+                raise ValueError('expected a graph alias referencing an earlier slot')
+            offset, size = struct.unpack_from('<QQ', header, 16 + offset * 16)
         if not size or set(args) != set(range(len(args))):
             raise ValueError('expected one complete graph with contiguous input ports per stage')
         data = b''.join(results[x] if isinstance(x, int) else x for _, x in sorted(args.items()))

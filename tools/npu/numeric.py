@@ -14,6 +14,7 @@ _FORMAT = {
     'FLOAT8E5M2': (5, 2, 15, 'ieee'),
     'FLOAT8E5M2FNUZ': (5, 2, 16, 'fnuz'),
     'FLOAT16': (5, 10, 15, 'ieee'),
+    'BFLOAT16': (8, 7, 127, 'ieee'),
     'FLOAT': (8, 23, 127, 'ieee'),
     'DOUBLE': (11, 52, 1023, 'ieee'),
 }
@@ -38,7 +39,7 @@ def integer(x, dtype, encode, emit, lit):
 
 
 def _bits(dtype):
-    return {T.FLOAT: T.UINT32, T.DOUBLE: T.UINT64, T.FLOAT16: T.UINT16}.get(dtype, T.UINT8)
+    return {T.FLOAT: T.UINT32, T.DOUBLE: T.UINT64, T.FLOAT16: T.UINT16, T.BFLOAT16: T.UINT16}.get(dtype, T.UINT8)
 
 
 def _scale(x, encode, emit, u, saturate, rounding):
@@ -199,11 +200,98 @@ def floating(x, src, dst, emit, lit, saturate=1, rounding=b'up'):
     return code if dst in SMALL else emit('BitCast', code, to=dst)
 
 
+_WIDE = {T.INT64, T.UINT64}
+_INTS = _WIDE | {T.INT32, T.UINT32, T.INT16, T.UINT16, T.INT8, T.UINT8, T.BOOL}
+
+
+def wide_cast(src, dst):
+    return ((src in _WIDE and dst in (T.FLOAT, T.FLOAT16, T.BFLOAT16)) or
+            (dst in _WIDE and src in (T.FLOAT, T.FLOAT16, T.BFLOAT16)))
+
+
+def _integer_float(x, src, dst, emit, lit):
+    """Normalize a magnitude once. Round before dropping any low bits."""
+    def u(v):
+        return lit(v, T.UINT64)
+
+    def shift(v, k):
+        return emit('BitShift', v, u(k), direction='RIGHT')
+
+    e, m, bias, _ = FORMATS[dst]
+    if src not in _WIDE:
+        x = emit('Cast', x, to=T.INT64)
+        src = T.INT64
+    mag = x
+    if src == T.INT64:
+        mag = emit('Cast', x, to=T.UINT64)
+        negative = emit('Less', x, lit(0, src))
+        mag = emit('Where', negative, emit('Sub', u(0), mag), mag)
+    zeros = emit('Clz', mag)
+    norm = emit('BitShift', mag, zeros, direction='LEFT')
+    cut = 63 - m
+    top = shift(norm, cut)
+    tail = emit('BitwiseAnd', norm, u((1 << cut) - 1))
+    odd = emit('BitwiseAnd', top, u(1))
+    increment = shift(emit('Add', tail, emit('Add', odd, u((1 << (cut-1)) - 1))), cut)
+    # The leading one contributes one exponent unit. Carry from rounding
+    # can supply a second, including overflow to half precision infinity.
+    exp = emit('Sub', u(bias + 62), zeros)
+    exp = emit('BitShift', exp, u(m), direction='LEFT')
+    bits = emit('Add', exp, emit('Add', top, increment))
+    if dst == T.FLOAT16:
+        bits = emit('Min', bits, u(31 << m))
+    bits = emit('Where', emit('Equal', mag, u(0)), u(0), bits)
+    if src == T.INT64:
+        bits = emit('Where', negative, emit('BitwiseOr', bits, u(1 << (e+m))), bits)
+    if dst != T.DOUBLE:
+        bits = emit('Cast', bits, to=_bits(dst))
+    return emit('BitCast', bits, to=dst)
+
+
+def _float_integer(x, src, dst, emit, lit):
+    """Shift the normalized significand to integer units, truncating toward zero."""
+    if src in (T.FLOAT16, T.BFLOAT16):
+        src, x = T.FLOAT, emit('Cast', x, to=T.FLOAT)
+    def u(v):
+        return lit(v, T.UINT64)
+
+    e, m, bias, _ = FORMATS[src]
+    bits = emit('BitCast', x, to=_bits(src))
+    if src != T.DOUBLE:
+        bits = emit('Cast', bits, to=T.UINT64)
+    mag = emit('BitwiseAnd', bits, u((1 << (m+e)) - 1))
+    negative = emit('Greater', bits, mag)
+    exp = emit('BitShift', mag, u(m), direction='RIGHT')
+    sig = emit('BitwiseOr', emit('BitwiseAnd', bits, u((1 << m) - 1)), u(1 << m))
+    norm = emit('BitShift', sig, u(63-m), direction='LEFT')
+    count = emit('Sub', u(bias+63), emit('Min', exp, u(bias+63)))
+    value = emit('BitShift', norm, count, direction='RIGHT')
+    signed = dst in (T.INT64, T.INT32, T.INT16, T.INT8)
+    limit = 1 << (63 if signed else 64)
+    over = emit('Greater', exp, u(bias + (62 if signed else 63)))
+    value = emit('Where', over, u(limit-1), value)
+    if signed:
+        neg = emit('Where', over, u(limit), emit('Sub', u(0), value))
+    else:
+        neg = u(0)
+    result = emit('Where', negative, neg, value)
+    nan = emit('Greater', mag, u(((1 << e) - 1) << m))
+    result = emit('Where', nan, u(0), result)
+    return result if dst == T.UINT64 else emit('Cast', result, to=dst)
+
+
 def cast(x, src, dst, attrs, emit, lit):
     """Bridge the declared types at a Cast, keeping all computation on the NPU."""
     if src in INTEGER:
         x = integer(x, src, False, emit, lit)
         src = T.INT8 if INTEGER[src][1] else T.UINT8
+    if src in _INTS and (dst == T.DOUBLE or wide_cast(src, dst)):
+        return _integer_float(x, src, dst, emit, lit)
+    if src == T.DOUBLE and dst == T.BOOL:
+        bits = emit('BitCast', x, to=T.UINT64)
+        return emit('Greater', emit('BitwiseAnd', bits, lit((1 << 63)-1, T.UINT64)), lit(0, T.UINT64))
+    if dst in _INTS and (src == T.DOUBLE or wide_cast(src, dst)):
+        return _float_integer(x, src, dst, emit, lit)
     if dst in INTEGER:
         if src in SMALL or src == T.DOUBLE:
             raise ValueError('unsupported narrow integer source')

@@ -2201,6 +2201,8 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
                 emit('Cast', n.output[i], to=narrow[y], dst=y)
 
     nodes, result = result, []
+    byte_indices = {n.output[0] for n in nodes if n.op_type == 'Cast' and
+                    n.input[0] in values and values[n.input[0]].elem_type in (T.INT8, T.UINT8)}
     for n in nodes:
         op = n.op_type
         if n.output[0] in byte:
@@ -2208,7 +2210,11 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             continue
         if op in ('Gather', 'GatherElements', 'GatherND') and n.input[0] in values:
             dtype = values[n.input[0]].elem_type
-            if dtype in (T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL) and n.input[0] not in constants:
+            table = constants.get(n.input[0])
+            lookup = (op == 'Gather' and n.input[1] in byte_indices and table is not None
+                      and dtype in (T.INT8, T.UINT8)
+                      and list(table.dims) == [256])
+            if dtype in (T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL) and not lookup:
                 # A byte data port cannot be bound to the word-addressed
                 # Gather shader. Preserve every code through an integer lane.
                 n.input[0] = emit('Cast', n.input[0], to=T.INT32)
@@ -2304,7 +2310,7 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             src = values[n.input[0]].elem_type
             attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
             dst = attrs['to']
-            if src in numeric.CODES or dst in numeric.CODES or T.DOUBLE in (src, dst):
+            if src in numeric.CODES or dst in numeric.CODES or T.DOUBLE in (src, dst) or numeric.wide_cast(src, dst):
                 numeric.cast(n.input[0], src, dst, attrs, emit, lit)
                 result[-1].output[0] = n.output[0]
                 continue

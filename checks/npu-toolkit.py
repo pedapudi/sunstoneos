@@ -263,6 +263,12 @@ graph.write_bytes(run('compile', 'cast', 'i16', 'f16', len(x)))
 assert run('emulate', graph, data=x.tobytes()) == x.astype('<f2').tobytes()
 graph.write_bytes(run('compile', 'cast', 'f32', 'u8', 5))
 assert run('emulate', graph, data=struct.pack('<5f', -1.5, -0., 1.75, 257., np.nan)) == bytes([255, 0, 1, 1, 0])
+graph.write_bytes(run('compile', 'cast', 'f32', 'i32', 4))
+assert run('emulate-binary', 1024, graph, data=struct.pack('<4f', np.nan, np.inf, -np.inf, 2**31)) == (
+    struct.pack('<4i', 0, 2**31-1, -2**31, 2**31-1))
+graph.write_bytes(run('compile', 'expression-u32', 2, 1, 3, 'shl', 0, 1, 'abs', 2))
+assert run('emulate-binary', 1024, graph, data=struct.pack('<6I', 2**31+1, 3, 4, 0, 31, 32)) == (
+    struct.pack('<3I', 2**31+1, 2**31, 0))
 
 # Affine metadata lets byte ports link to quantized operators. Cast still
 # converts raw codes, so the float side needs no scale or zero point.
@@ -1510,6 +1516,17 @@ else:
             ports = json.loads((path / 'plan.json').read_text())['output_formats']
             assert [ports[y]['format'] for y in ('b', 'y')] == ['7', '5']
             assert emulate(path, work / 'npucc', dict(x=x)) == dict(b=x.tobytes(), y=x.tobytes())
+
+            # The halfway value and its neighbor coincide if the converter
+            # rounds through binary64 before converting to binary32.
+            edge = 2**62 + 2**38
+            x = np.array([-2**63, -1, 0, edge, edge+1], '<i8')
+            g = helper.make_graph([node('Cast', ['x'], ['y'], to=T.FLOAT)], 'wide cast',
+                                  [info('x', T.INT64, x.shape)], [info('y', T.FLOAT, x.shape)])
+            path = d / 'integer-float'
+            compile_sequence(helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)]),
+                             None, work / 'npucc', path, fuse=True)
+            assert emulate(path, work / 'npucc', dict(x=x), steps=100000)['y'] == x.astype('<f4').tobytes()
 
         # Preserve the high word across integer casts. Divisors and
         # comparisons straddle the sign bit, and prefix sums can wrap.

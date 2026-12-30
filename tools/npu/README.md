@@ -50,7 +50,10 @@ python3 tools/npu/import_tflite.py model.tflite --sequence lite
 
 Without precision flags the importer keeps the declared storage. It can
 inline local ONNX functions and use standard definitions at the model's
-opset. The [typed lowering](tensor_ops.py) handles scalar results, packed
+opset. Dense numeric `ai.onnx.ml` Binarizer, ArrayFeatureExtractor and
+Scaler lower to comparisons, indexing and arithmetic. Quantized average
+and global average pooling accept both channel orders.
+The [typed lowering](tensor_ops.py) handles scalar results, packed
 views, permutations, joins, signed-stride slices, Split, runtime Gather, GatherElements and GatherND,
 casts, reductions, floating-point and integer expressions and [matrix products and
 image windows](../../docs/npu-compiler.md#matrix-products-and-windows). A split or normalization
@@ -99,7 +102,9 @@ Use the plan's `input_formats` and `output_formats` to distinguish the
 model's `onnx_type` from its port storage. Each INT2, INT4, UINT2, UINT4,
 FP4 or FP8 value occupies one byte at the port with the code in the low
 bits. The importer unpacks sub-byte initializers. [Numeric conversion](numeric.py)
-uses device expressions for casts and quantization. Binary64 scans use
+uses device expressions for casts and quantization. The sequence compiler
+converts 64-bit integers directly to floating point with ties to even.
+The reverse conversion truncates toward zero. Binary64 scans use
 ordered steps and contractions use pairwise reductions. The emulator reads graph ranges
 directly from `models.region` without copying each graph to a temporary file.
 
@@ -189,6 +194,8 @@ beside their readers so independent branches do not interrupt fusion.
 Each stage needs one result. The loader requires disjoint inputs within a
 stage. Repeated application inputs get separate bindings. For a repeated
 internal operand the compiler emits a device copy and shares it across users.
+Identical programs and coefficients occupy one entry in the pack. Each
+use keeps its own registration, tensor bindings and place in the schedule.
 
 Use `before>after` to convert a named tensor once on the device for every
 consumer, including graph outputs. Quote the argument to protect `>` from

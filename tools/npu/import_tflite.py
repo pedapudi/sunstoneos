@@ -685,6 +685,7 @@ FLOAT_OPS = {
     OP.GREATER: ('Greater', tf.GreaterOptions, 2), OP.LESS: ('Less', tf.LessOptions, 2),
     OP.GREATER_EQUAL: ('GreaterOrEqual', tf.GreaterEqualOptions, 2),
     OP.LESS_EQUAL: ('LessOrEqual', tf.LessEqualOptions, 2), OP.EQUAL: ('Equal', tf.EqualOptions, 2),
+    OP.NOT_EQUAL: ('Not', tf.NotEqualOptions, 2),
     OP.LOGICAL_OR: ('Or', tf.LogicalOrOptions, 2), OP.LOGICAL_AND: ('And', tf.LogicalAndOptions, 2),
     OP.LOGICAL_NOT: ('Not', tf.LogicalNotOptions, 1),
     OP.SELECT: ('Where', tf.SelectOptions, 3), OP.SELECT_V2: ('Where', tf.SelectV2Options, 3),
@@ -694,6 +695,7 @@ FLOAT_OPS = {
     OP.NON_MAX_SUPPRESSION_V5: ('NMS5', tf.NonMaxSuppressionV5Options, 6),
     **{k: (name, tf.ReducerOptions, 2) for k, name in REDUCE.items()},
     OP.REDUCE_ANY: ('ReduceMax', tf.ReducerOptions, 2),
+    OP.REDUCE_ALL: ('ReduceMin', tf.ReducerOptions, 2),
     OP.ADD_N: ('Add', tf.AddNOptions, None),
     OP.TILE: ('Tile', tf.TileOptions, 2),
     OP.ZEROS_LIKE: ('ConstantOfShape', tf.ZerosLikeOptions, 1),
@@ -707,20 +709,21 @@ FLOAT_OPS = {
     OP.REVERSE_SEQUENCE: ('ReverseSequence', tf.ReverseSequenceOptions, 2),
     OP.RESHAPE: ('Reshape', tf.ReshapeOptions, None), OP.SQUEEZE: ('Squeeze', tf.SqueezeOptions, 1),
     OP.EXPAND_DIMS: ('Unsqueeze', tf.ExpandDimsOptions, 2), OP.TRANSPOSE: ('Transpose', tf.TransposeOptions, 2),
-    OP.GATHER: ('Gather', tf.GatherOptions, 2), OP.CONCATENATION: ('Concat', tf.ConcatenationOptions, None),
+    OP.GATHER: ('Gather', tf.GatherOptions, 2), OP.EMBEDDING_LOOKUP: ('Gather', None, 2),
+    OP.CONCATENATION: ('Concat', tf.ConcatenationOptions, None),
     OP.SPLIT: ('Split', tf.SplitOptions, 2), OP.SPLIT_V: ('Split', tf.SplitVOptions, 3),
     OP.REVERSE_V2: ('Slice', tf.ReverseV2Options, 2),
     OP.SLICE: ('Slice', tf.SliceOptions, 3), OP.STRIDED_SLICE: ('Slice', tf.StridedSliceOptions, 4),
     OP.CAST: ('Cast', tf.CastOptions, 1), OP.DEQUANTIZE: ('Cast', tf.DequantizeOptions, 1),
 }
 REQUIRED_OPTIONS = (*BINARY, OP.DIV, OP.CONCATENATION, OP.SPLIT, OP.SPLIT_V, OP.SOFTMAX, OP.LEAKY_RELU,
-                    OP.STRIDED_SLICE, OP.GATHER, OP.FULLY_CONNECTED, *REDUCE, OP.REDUCE_ANY,
+                    OP.STRIDED_SLICE, OP.GATHER, OP.FULLY_CONNECTED, *REDUCE, OP.REDUCE_ANY, OP.REDUCE_ALL,
                     OP.REVERSE_SEQUENCE, *IMAGE, OP.CONV_3D, OP.TRANSPOSE_CONV,
                     OP.PACK, OP.UNPACK, OP.MIRROR_PAD, OP.SPACE_TO_DEPTH, OP.DEPTH_TO_SPACE,
                     OP.L2_POOL_2D, OP.LOCAL_RESPONSE_NORMALIZATION)
 
 # Higher builtin versions include grouped Conv and dilated depthwise Conv.
-COMPARISONS = {OP.GREATER, OP.LESS, OP.GREATER_EQUAL, OP.LESS_EQUAL, OP.EQUAL}
+COMPARISONS = {OP.GREATER, OP.LESS, OP.GREATER_EQUAL, OP.LESS_EQUAL, OP.EQUAL, OP.NOT_EQUAL}
 AFFINE_V2 = {OP.GATHER, OP.PACK, OP.UNPACK, OP.SPLIT, OP.SPLIT_V, OP.SLICE, OP.SPACE_TO_DEPTH,
              OP.DEPTH_TO_SPACE, OP.MIRROR_PAD, OP.PADV2, OP.MEAN, OP.SUM, OP.REDUCE_MAX, OP.REDUCE_MIN,
              OP.MAXIMUM, OP.MINIMUM, OP.ARG_MAX, OP.ARG_MIN, OP.BATCH_MATMUL, OP.SELECT,
@@ -729,7 +732,8 @@ EXTRA_VERSIONS = {
     OP.RESIZE_BILINEAR: (3,), OP.RESIZE_NEAREST_NEIGHBOR: (3,), OP.BROADCAST_TO: (2, 3), OP.FILL: (2, 3),
     OP.TRANSPOSE_CONV: (2, 3, 4), OP.CONV_2D: (6,), OP.DEPTHWISE_CONV_2D: (2,),
     OP.TRANSPOSE: (3, 4, 6), OP.SLICE: (5,), OP.STRIDED_SLICE: (2, 3, 4, 5, 6), OP.SELECT: (3,),
-    OP.GATHER: (2, 3, 4), OP.SCATTER_ND: (2, 3), OP.SUB: (2, 3), OP.MUL: (2,), OP.ADD: (2,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,),
+    OP.GATHER: (2, 3, 4), OP.EMBEDDING_LOOKUP: (3,), OP.NOT_EQUAL: (2, 3),
+    OP.SCATTER_ND: (2, 3), OP.SUB: (2, 3), OP.MUL: (2,), OP.ADD: (2,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,),
     OP.DIV: (2,), OP.FLOOR_DIV: (2, 3), OP.FLOOR_MOD: (2,), OP.PACK: (2,), OP.CONCATENATION: (2,),
     OP.DEQUANTIZE: (3,), OP.CAST: (2, 3, 4, 5), OP.FULLY_CONNECTED: (5, 6, 7, 8, 9),
     OP.TILE: (2, 3), OP.TOPK_V2: (2, 3),
@@ -1415,6 +1419,22 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
                 raise ValueError('expected a permutation of all input axes')
         elif kind == OP.CONCATENATION:
             attrs['axis'] = opts.Axis()
+        elif kind == OP.EMBEDDING_LOOKUP:
+            idx_t, table_t = g.Tensors(args[0]).Type(), g.Tensors(args[1]).Type()
+            table_shape = shape(g.Tensors(args[1]))
+            after = shape(g.Tensors(results[0]))
+            if (args[0] in aliases or (args[1] in aliases) != (results[0] in aliases)
+                    or idx_t != tf.TensorType.INT32 or len(before) != 1
+                    or table_t in (tf.TensorType.BOOL, getattr(tf.TensorType, 'INT4', -1))
+                    or g.Tensors(results[0]).Type() != table_t
+                    or len(table_shape) < 2
+                    or after != (before[0], *table_shape[1:])):
+                raise ValueError('expected INT32 1-D lookup indices and matching dense numeric table')
+            if xs[0] in constants:
+                idx_arr = constants[xs[0]]
+                if (idx_arr < 0).any() or (idx_arr >= table_shape[0]).any():
+                    raise ValueError('EmbeddingLookup index out of bounds')
+            xs, attrs['axis'] = [xs[1], xs[0]], 0
         elif kind == OP.GATHER:
             rank_p = len(before)
             axis = int(opts.Axis())
@@ -1543,6 +1563,14 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
             if kind == OP.CAST and opts and (opts.InDataType(), opts.OutDataType()) != (a, b):
                 raise ValueError('Cast options disagree with tensor types')
             attrs['to'] = values[results[0]].type.tensor_type.elem_type
+        elif kind == OP.NOT_EQUAL:
+            a_t, b_t = g.Tensors(args[0]).Type(), g.Tensors(args[1]).Type()
+            if (results[0] in aliases or g.Tensors(results[0]).Type() != tf.TensorType.BOOL
+                    or a_t != b_t or a_t == getattr(tf.TensorType, 'INT4', -1)
+                    or np.broadcast_shapes(before, shape(g.Tensors(args[1]))) != shape(g.Tensors(results[0]))):
+                raise ValueError('expected matching NotEqual operands and broadcast BOOL output')
+            nodes.append(helper.make_node('Equal', xs, [y + '_eq']))
+            typ, xs = 'Not', [y + '_eq']
         elif kind in (OP.LOGICAL_OR, OP.LOGICAL_AND, OP.LOGICAL_NOT):
             if aliases or any(g.Tensors(j).Type() != tf.TensorType.BOOL for j in (*args, *results)):
                 raise ValueError('expected unquantized BOOL logical operands and result')
@@ -1640,24 +1668,24 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
                         count = max(0, -((int(start_v) - int(limit_v)) // int(step)))
                     if count != after[0]:
                         raise ValueError('Range output length disagrees with constant bounds')
-        elif kind == OP.REDUCE_ANY:
+        elif kind in (OP.REDUCE_ANY, OP.REDUCE_ALL):
             if aliases or g.Tensors(args[0]).Type() != tf.TensorType.BOOL or g.Tensors(results[0]).Type() != tf.TensorType.BOOL:
-                raise ValueError('expected unquantized BOOL ReduceAny input and output')
+                raise ValueError('expected unquantized BOOL logical reduction input and output')
             axes = integers(args[1])
             if any(not -len(before) <= int(a) < len(before) for a in axes):
-                raise ValueError('ReduceAny axis outside input rank')
+                raise ValueError('logical reduction axis outside input rank')
             unique = sorted({int(a) % len(before) for a in axes})
             keepdims = int(opts.KeepDims())
             expected = tuple(1 if ax in unique else d for ax, d in enumerate(before) if keepdims or ax not in unique)
             if shape(g.Tensors(results[0])) != expected:
-                raise ValueError('ReduceAny output shape disagrees with axes and keepdims')
+                raise ValueError('logical reduction output shape disagrees with axes and keepdims')
             if not unique:
                 typ, xs = 'Identity', [x]
             else:
                 nodes.append(helper.make_node('Cast', [x], [y + '_f'], to=onnx.TensorProto.FLOAT))
-                nodes.append(helper.make_node('ReduceMax', [y + '_f', store(y + '_axes', np.asarray(unique, 'i8'))],
-                                              [y + '_max'], keepdims=keepdims))
-                typ, xs, attrs = 'Cast', [y + '_max'], dict(to=onnx.TensorProto.BOOL)
+                nodes.append(helper.make_node(typ, [y + '_f', store(y + '_axes', np.asarray(unique, 'i8'))],
+                                              [y + '_value'], keepdims=keepdims))
+                typ, xs, attrs = 'Cast', [y + '_value'], dict(to=onnx.TensorProto.BOOL)
         elif kind == OP.ADD_N:
             t_code = g.Tensors(args[0]).Type()
             if (aliases or t_code == tf.TensorType.BOOL
@@ -1974,7 +2002,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     # Keep controls (indices, axes, masks) in their declared types. A
     # reordering needs no arithmetic on quantized data. Widening exactly to FP32
     # gives it the same Gather, Split and broadcast paths as floating data.
-    moves = (OP.RESHAPE, OP.GATHER, OP.GATHER_ND, OP.SLICE, OP.SPLIT, OP.SPLIT_V, OP.PACK,
+    moves = (OP.RESHAPE, OP.GATHER, OP.GATHER_ND, OP.EMBEDDING_LOOKUP, OP.SLICE, OP.SPLIT, OP.SPLIT_V, OP.PACK,
              OP.UNPACK, OP.SQUEEZE, OP.EXPAND_DIMS, OP.FILL, OP.BROADCAST_TO, OP.SPACE_TO_DEPTH,
              OP.DEPTH_TO_SPACE, OP.SPACE_TO_BATCH_ND, OP.BATCH_TO_SPACE_ND, OP.MIRROR_PAD, OP.PADV2,
              OP.SELECT, OP.SELECT_V2,

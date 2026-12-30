@@ -655,7 +655,6 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
                 continue;
             }
             int32_t s = l;
-            if ((op == SHL || op == SHR) && r >= 32) return 0;
             switch (op) {
             case MOV:
                 if (cond && !test) continue;
@@ -666,8 +665,12 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             case I2F: value = bits((float)number(type, l)); break;
             case F2I: case F2IRND: {
                 float f = op == F2I ? truncf(operand(l)) : round_even(operand(l));
-                if (type == S32 ? !(f >= -0x1p31f && f < 0x1p31f) : !(f >= 0 && f < 0x1p32f)) return 0;
-                value = type == S32 ? (u32)(int32_t)f : (u32)f;
+                if (isnan(f)) value = 0;
+                else if (type == S32)
+                    value = f >= 0x1p31f ? (u32)INT32_MAX :
+                            f <= -0x1p31f ? (u32)INT32_MIN : (u32)(int32_t)f;
+                else
+                    value = f <= 0.f ? 0u : f >= 0x1p32f ? UINT32_MAX : (u32)f;
                 break;
             }
             case ADD: value = l + r; break;
@@ -675,14 +678,14 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             case MULHI: value = type == S32 ? (u32)(((int64_t)s * (int32_t)m) >> 32)
                                             : (u32)(((uint64_t)l * m) >> 32); break;
             case IMAD: value = l * m + r; break;
-            case SHL: value = l << r; break;
-            case SHR: value = type == S32 ? (u32)(s >> r) : l >> r; break;
+            case SHL: value = l << (r & 31); break;
+            case SHR: value = type == S32 ? (u32)(s >> (r & 31)) : l >> (r & 31); break;
             case AND: value = l & r; break;
             case OR: value = l | r; break;
             case NOT: value = ~r; break;
             case XOR: value = l ^ r; break;
             case SIGN: value = type == S32 && (int32_t)r < 0 ? UINT32_MAX : r != 0; break;
-            case ABS: value = (int32_t)r < 0 ? -r : r; break;
+            case ABS: value = type == S32 && (int32_t)r < 0 ? -r : r; break;
             case CLAMP:
                 if (type != S32 || m > INT32_MAX) return 0;
                 value = s < 0 ? 0 : l > m ? m : l;
