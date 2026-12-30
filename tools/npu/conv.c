@@ -75,7 +75,7 @@ static int valid_shape(const struct npu_conv *c)
 static int valid_tensors(const struct npu_conv *c)
 {
     if (!valid_shape(c) || c->outputs > NPU_CONV_OUTPUTS) return 0;
-    unsigned capacity = !c->channel_scale && kernel(c) == 1 && c->groups <= 1 ?
+    unsigned capacity = !c->channel_scale && c->groups <= 1 && (kernel(c) == 1 || spacing(c) == 1) ?
                         NPU_CONV_SINGLE : NPU_CONV_WEIGHTS;
     return taps(c) <= capacity / c->outputs;
 }
@@ -290,15 +290,21 @@ static struct tile tiling(const struct npu_conv *c)
     }
     /* Per-channel multipliers apply after accumulation. They change
      * parameter storage, not the number of live accumulator lines. */
-    if (c->groups <= 1 && (kernel(c) != 1 || c->max_pool))
+    int spatial = c->groups <= 1 && !c->channel_scale && !c->max_pool &&
+                  kernel(c) == 3 && step == 1 && x <= 16;
+    if (!spatial && c->groups <= 1 && (kernel(c) != 1 || c->max_pool))
         return (struct tile){x, y, n < 4 ? n : 4};
 
     /* Interleaved rows cannot straddle an accumulator line. A stride
      * of two discards pixels before this allocation. */
-    int point = step == 1 && c->groups <= 1;
+    int point = !spatial && step == 1 && c->groups <= 1;
     if (point) x = width < 64 ? width : 64;
     unsigned rows = x / step <= 16 ? 4 : x / step <= 32 ? 2 : 1;
     unsigned lines = (y / step + rows - 1) / rows;
+    /* A narrow spatial tile can pack four or eight rows in 64 lanes.
+     * Budget the full 16-row height even on clipped strips so one
+     * interleaved coefficient stream serves every vertical cut. */
+    if (spatial) lines = 16 / (x <= 8 ? 8 : 4);
     if (point) {
         /* Avoid rereading a complete coefficient bank for a second
          * spatial tile. Allow one doubling of the input passes (16 to
@@ -511,10 +517,10 @@ int npu_conv_layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, ui
      * Reserve three trailing cache lines for a four-line burst. */
     unsigned cache = (bytes + 3*BLOCK + 255) & ~255u;
     /* Each coefficient is used just once for a single spatial tile.
-     * Stream pointwise filters larger than the staging window. Leave
+     * Stream regular filters larger than the staging window. Leave
      * the usual minimum staging space and the image cache intact. */
-    if (k == 1 && !c->channel_scale && !c->max_pool && step == 1 &&
-        tile.x == x && tile.y == y && cache > 2560 && in <= CACHE - BASE - 2560) {
+    if (c->groups <= 1 && !c->channel_scale && !c->max_pool && step == 1 &&
+        tile.x == u && tile.y == v && cache > 2560 && in <= CACHE - BASE - 2560) {
         d[8] &= ~4u;
         cache = 0;
     }

@@ -187,7 +187,8 @@ class Vision:
 
 
 # The target reserves the first 96 KiB of on-chip SRAM for image streaming.
-SPACE = (512 - 96) * 1024
+SRAM_END = 512 * 1024
+SPACE = SRAM_END - 96 * 1024
 RING = 0xffffffff
 
 
@@ -283,6 +284,74 @@ def image_regions(stages, ports, chains, uses, banks):
     return regions
 
 
+def place(roots, sizes, start, stop, count):
+    """Assign storage in priority order, sharing it across disjoint lifetimes."""
+    address = {}
+    live = [Counter() for _ in range(count)]
+    for x in roots:
+        steps = live[start[x]:stop[x]+1]
+        busy = Counter()
+        for step in steps:
+            busy |= step
+        address[x] = allocate(busy, sizes[x])
+        for step in steps:
+            step[address[x]] = sizes[x]
+    return address, live
+
+
+def resident_tail(plan, sizes, slices, live, start, stop):
+    """Find a closed suffix that can keep every fanout in SRAM."""
+    cut, joined = len(plan), False
+    for i in reversed(range(1, len(plan))):
+        args, y, layers = plan[i]
+        if not layers:
+            joined = True
+            continue
+        x, = args
+        source, begin = slices[x]
+        root, offset = slices[y]
+        if (source not in sizes or (begin | offset) % 64 or source == root or
+                any(len(a.fields[7]) != 192 for a in layers)):
+            break
+        # The first operation can refill from the external pool.
+        if joined and y == root and len(live[i]) == 2 and stop[source] == i:
+            cut = i
+        if sum(map(align, live[i].values())) > SPACE:
+            break
+    if cut == len(plan):
+        return cut, {}
+
+    # Allocate downward from SRAM's end. The entry must leave room for
+    # the external refill area. Other large images get priority next.
+    roots = [x for x in sizes if start[x] >= cut]
+    roots.sort(key=lambda x: (start[x] == cut, sizes[x]), reverse=True)
+    at, held = place(roots, sizes, start, stop, len(plan))
+    tail = {}
+    for i in range(cut, len(plan)):
+        args, y, layers = plan[i]
+        if not layers:
+            continue
+        source, begin = slices[args[0]]
+        root, offset = slices[y]
+        busy = held[i]
+        src = 0 if i == cut else at[source] + align(sizes[source]) - begin
+        for j, a in enumerate(layers):
+            if j + 1 < len(layers):
+                dst = allocate(busy, align(a.size)) + align(a.size)
+            else:
+                dst = at[root] + align(sizes[root]) - offset if root in sizes else 0
+            cache = a.cache
+            if i == cut and not j:
+                cache += a.refill_cache
+            if max(base + align(n) for base, n in busy.items()) + cache > SPACE:
+                return len(plan), {}
+            tail[i, j] = src, dst
+            if j:
+                del busy[src - align(a.image)]
+            src = dst
+    return cut, tail
+
+
 def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
     """Place private writers in their joint output. Keep other DAGs as linked jobs."""
     first, last = ports[0][0], ports[-1][-1]
@@ -344,27 +413,27 @@ def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
             stop[slices[x][0]] = i
     sizes = {x: int(tensors[x]['bytes']) for x in start}
 
-    # Place large images first to limit fragmentation. Two images with
-    # disjoint lifetimes may overlap in memory. For each occupied base
-    # keep the largest span needed during the new image's lifetime.
-    address = {first: 0, last: 0}
-    live = [Counter() for _ in plan]
-    for x in sorted(sizes, key=sizes.get, reverse=True):
-        steps = live[start[x]:stop[x]+1]
-        busy = Counter()
-        for step in steps:
-            busy |= step
-        address[x] = allocate(busy, sizes[x])
-        for step in steps:
-            step[address[x]] = sizes[x]
+    # Place large images first to limit fragmentation.
+    address, live = place(sorted(sizes, key=sizes.get, reverse=True), sizes, start, stop, len(plan))
+    address[first] = address[last] = 0
 
     def source(x):
         root, offset = slices[x]
         return address[root] + offset
 
+    cut, tail = (len(plan), {}) if copies else resident_tail(plan, sizes, slices, live, start, stop)
     program = Vision()
     for i, (args, y, layers) in enumerate(plan):
-        if layers:
+        if i >= cut and layers:
+            # UINT32_MAX in the height field marks whole, explicitly placed images.
+            for j, a in enumerate(layers):
+                src, dst = tail[i, j]
+                entry = i == cut and not j
+                program._emit(source(args[0]) if entry else SRAM_END - src,
+                              SRAM_END - dst if dst else 0,
+                              a.fields[7], a.fields.get(24, b''), height=RING)
+                program.links += not entry
+        elif layers:
             x, = args
             program.chain(layers, src=source(x), result=source(y), live=live[i],
                           external_input=x == first, external_output=y == last)
@@ -408,6 +477,7 @@ class Layer:
         self.image = self.input_row * self.height
         self.size = self.output_row * self.rows
         self.cache = d[12] - d[11]
+        self.refill_cache = d[14] - d[13]
         # A one-row coefficient seed can grow to several spatial tiles.
         if self.short:
             self.cache = max(self.cache, align(len(fields[24]) + 3 * 64))

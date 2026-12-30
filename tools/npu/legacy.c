@@ -22,7 +22,7 @@ struct image {
 struct memory {
     uint8_t *region[9];
     unsigned size[9];
-    int sdk, i8;
+    int sdk, i8, resident;
 };
 
 /* Channel groups are adjacent in each pixel. Plane pitch is the
@@ -187,7 +187,14 @@ static int bind_residual(struct residual *r, const uint32_t *d, const struct mem
 }
 #endif
 
-static int operation(struct npu_workspace *work, const struct nbg_model *model, const struct memory *mem,
+/* Ordinary pool producers write their initial temporary at the low
+ * SRAM base. Higher addresses start a whole-image suffix. */
+static int resident_start(struct nbg_patch x, struct nbg_patch y)
+{
+    return x.source == 3 && y.source == 8 && y.source_offset > 96*1024;
+}
+
+static int operation(struct npu_workspace *work, const struct nbg_model *model, struct memory *mem,
                      const struct nbg_operation *op, const uint32_t d[48], int check,
                      const struct npu_cancel *cancel)
 {
@@ -322,6 +329,18 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
         uint64_t xe = x.base + (uint64_t)x.plane*(outputs-1) + x.width*x.height;
         uint64_t ye = y.base + (uint64_t)y.plane*(outputs-1) + y.width*y.height;
         if (xe > x.end || ye > y.end || (x.data == y.data && x.base < ye && y.base < xe)) return 0;
+    }
+    if (check && !mem->sdk) {
+        /* A resident input must come from this suffix and must survive
+         * every intervening kernel cache refill. */
+        if (resident_start(src, dst)) {
+            mem->resident = 1;
+            memset(mem->region[8], 0, mem->size[8]);
+        }
+        if (mem->resident && d[12]) {
+            if (d[12] > mem->size[8]) return 0;
+            memset(mem->region[8], 0, d[12]);
+        }
     }
     if (check) return ready(&x, cell, 0) && ready(&y, cell, 1);
     if (max) {
@@ -541,7 +560,7 @@ size_t npu_legacy_parameters(struct npu_workspace *work, const struct nbg_model 
 struct vision_reader {
     const struct nbg_model *model;
     struct nbg_span desc;
-    unsigned step, bank;
+    unsigned step, bank, resident;
 };
 
 static int vision_add(const struct vision_reader *r, unsigned step)
@@ -588,6 +607,12 @@ static int read_vision(void *context, struct npu_vision_step *s)
         !nbg_model_patch(m, op.first_patch + 2, &y)) return 0;
     s->src = x.source == 8 ? UINT32_MAX : x.source_offset;
     s->dst = y.source == 8 ? UINT32_MAX : y.source_offset;
+    if (resident_start(x, y)) r->resident = 1;
+    if (r->resident) {
+        s->height = UINT32_MAX;
+        s->src = x.source_offset;
+        s->dst = y.source_offset;
+    }
     if (op.kind == 8) {
         d[0] = d[4];
         d[1] = d[5];
@@ -598,7 +623,7 @@ static int read_vision(void *context, struct npu_vision_step *s)
     struct npu_pool2d p;
     if (op.kind == 2 && npu_decode_maxpool_bytes(d, &p)) {
         s->encoded = 1;
-        if (x.source != 8) s->ring_bytes = retained(r);
+        if (!r->resident && x.source != 8) s->ring_bytes = retained(r);
         s->src_pitch = (d[16] >> 16) | (d[26] << 16);
         s->dst_pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
         return 1;
@@ -626,8 +651,8 @@ static int read_vision(void *context, struct npu_vision_step *s)
     /* A partial channel bank writes fewer planes than the ring owns.
      * Reconstruct the start from the preceding banks, never the patch. */
     uint64_t ring = (uint64_t)(d[18] & NO_RING)*64;
-    if (x.source != 8) s->ring_bytes = retained(r);
-    else if (ring > (((uint64_t)s->dst_pitch * (d[4] & 16383) + 255u) & ~UINT64_C(255)))
+    if (!r->resident && x.source != 8) s->ring_bytes = retained(r);
+    else if (!r->resident && ring > (((uint64_t)s->dst_pitch * (d[4] & 16383) + 255u) & ~UINT64_C(255)))
         s->ring_bytes = ring;
     s->coeff = coeff.data;
     s->bytes = coeff.bytes;

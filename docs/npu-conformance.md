@@ -24,6 +24,14 @@ direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
 
+In [run 1798596883900347378-e6d84ac7](evidence/npu.jsonl), diagonal
+contraction, signed extrema, product and average pooling matched all 796
+emulator bytes. Full windows use one constant reciprocal. Clipped windows
+use the reciprocal of their actual count. Rounding Log2 toward zero before
+converting to the natural logarithm made the simulators agree on 8,193
+inputs. Silicon differed from them at 297 bytes. All three results stayed
+within two binary32 steps of a double-precision log rounded to FP32.
+
 [Run 1798595367836836367-ee4257fe](evidence/npu.jsonl) matched all 572
 bytes for mixed constant and live joins, blocked INT16 quantization and
 per-axis INT8 conversion with runtime scales and zero points. Across

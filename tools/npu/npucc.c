@@ -1072,7 +1072,9 @@ size_t npu_reencode_dual(struct npu_buffer out, const struct npu_conv c[2],
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
     for (u32 i = 0; i < 2; i++) {
         const struct npu_conv *v = c + i;
-        if (v->groups <= 1 && v->kernel == 1 && (uint64_t)v->inputs * v->outputs > NPU_CONV_WEIGHTS) return 0;
+        /* A dual launch cannot borrow its peer's decode workspace. */
+        u32 k = v->kernel ? v->kernel : 3;
+        if (v->groups <= 1 && (uint64_t)v->inputs * v->outputs * k * k > NPU_CONV_WEIGHTS) return 0;
         u32 sram, size = npu_conv_lower(v, g.descriptor + 48*i, (uint8_t *)g.coeff + bytes,
                                         g.capacity - bytes, &sram);
         if (!size) return 0;
@@ -3145,6 +3147,16 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         int projection = s.halo & VISION_PROJECTION;
         int load = s.src == UINT32_MAX, store = s.dst == UINT32_MAX;
         int input = !i || (s.halo & VISION_INPUT), output = last || add || (s.halo & VISION_OUTPUT);
+        /* A whole-image suffix supplies explicit SRAM offsets. Its first
+         * step refills from the pool and its last drains to the output. */
+        int placed = s.height == UINT32_MAX;
+        if (placed) {
+            if ((s.halo & ~VISION_OUTPUT) || s.ring_bytes || input || residual || held || bank_offset ||
+                (pending && pending != UINT32_MAX) || (!s.bytes && !pool)) return 0;
+            load = pending != 0;
+            store = !last;
+            s.height = 0;
+        } else if (pending == UINT32_MAX) return 0;
         int secondary = add && input;
         if (add != !!projected_rows || (projection && (!residual || add)) ||
             (residual && output && !add)) return 0;
@@ -3371,7 +3383,31 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         /* Internal edges marked by the planner bypass the external pool.
          * The producer and consumer must agree on the exact byte extent. */
         u32 read_end = 0, write_end = 0;
-        if (load) {
+        if (placed) {
+            /* No wrapping or row clipping. Low cache windows must end
+             * before either image starts. Slices own whole cache lines. */
+            u32 cache = d[12] - d[11], base = SRAM_BASE;
+            if (load) {
+                if (s.src % 64 || s.src >= limit || read > limit - s.src) return 0;
+                read_end = s.src + ((read + 63) & ~63u);
+                nbg_link_primary(d, read_end - s.src);
+            } else if (d[14]) base = d[14];
+            if (cache) {
+                d[11] = base;
+                d[12] = base + cache;
+            }
+            if (load && s.src < base + cache) return 0;
+            if (store) {
+                if (s.dst % 64 || s.dst < base + cache || s.dst >= limit || written > limit - s.dst) return 0;
+                write_end = s.dst + ((written + 63) & ~63u);
+                if (load && s.src < write_end && s.dst < read_end) return 0;
+                d[18] |= (write_end - s.dst) / 64;
+                d[19] &= 1u << 26;
+                --links;
+            }
+            *g.sram = limit;
+            pending = store ? UINT32_MAX : 0;
+        } else if (load) {
             u32 used, cache = d[12] - d[11];
             if (pending != read) return 0;
             s.src = address;
@@ -3437,7 +3473,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                 if (!layout.pieces) return 0;
                 --layout.pieces;
             }
-        } else if (store) {
+        } else if (store && !placed) {
             if (written > limit - SRAM_BASE) return 0;
             u32 size = s.ring_bytes ? s.ring_bytes : (written + 255) & ~255u;
             u32 base = load && s.src == SRAM_BASE ? limit - size : SRAM_BASE;
