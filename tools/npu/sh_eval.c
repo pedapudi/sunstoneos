@@ -10,12 +10,12 @@ typedef uint32_t u32;
 typedef u32 vec[4];
 enum { F32 = 0, S32 = 1, S8 = 2, S16 = 5, U32 = 6, U8 = 7 };
 enum { ADD = 1, MAD = 2, MUL = 3, MOV = 9, RCP = 12, RSQ = 13, SELECT = 15,
-       SET = 16, EXP2 = 17, BRANCH = 0x16, SQRT = 0x21, FLOOR = 0x25, CEIL = 0x26,
+       SET = 16, EXP2 = 17, LOG2 = 0x12, BRANCH = 0x16, SQRT = 0x21, FLOOR = 0x25, CEIL = 0x26,
        SWIZZLE = 0x2b, I2F = 0x2d, F2I = 0x2e, F2IRND = 0x2f, CMP = 0x31,
        LOAD = 0x34, STORE = 0x35, CLAMP = 0x36, ADDSAT = 0x3b,
        MULLO = 0x3c, MULHI = 0x40, DOT = 0x45, IMAD = 0x4c, ABS = 0x57,
        SHL = 0x59, SHR = 0x5a, OR = 0x5c, AND = 0x5d, XOR = 0x5e, NOT = 0x5f,
-       TABLE = 0x79, WRITE = 0x7a };
+       DIV = 0x64, TABLE = 0x79, WRITE = 0x7a };
 
 /* Interpreter storage bounds only. */
 enum { REGISTERS = 16, UNIFORMS = 64 };
@@ -157,12 +157,47 @@ static unsigned sources(u32 op, u32 cond)
     case I2F: case F2I: case F2IRND: return X;
     case BRANCH: case SET: case MUL: case MULLO: case MULHI: case CLAMP: return X | Y;
     case MOV: return cond ? X | Y | Z : Z;
-    case ABS: case NOT: case RCP: case RSQ: case SQRT: case EXP2: case FLOOR: case CEIL: return Z;
+    case ABS: case NOT: case RCP: case RSQ: case SQRT: case EXP2: case LOG2:
+    case FLOOR: case CEIL: return Z;
+    case DIV: return Y | Z;
     case ADD: case ADDSAT: case SHL: case SHR: case AND: case OR: case XOR: return X | Z;
     case MAD: case IMAD: case SELECT: case CMP: case DOT: case SWIZZLE:
     case LOAD: case STORE: case TABLE: case WRITE: return X | Y | Z;
     default: return 0;
     }
+}
+
+static int pair_op(const u32 *p)
+{
+    u32 op = (p[0] & 63) | ((p[2] >> 16 & 1) << 6);
+    return op == DIV || op == LOG2;
+}
+
+/* math_alu emits DIV or LOG2 as two architecture-specific .xy factors
+ * with round-toward-zero, immediately multiplied into .x. Fold the pair
+ * as one host scalar operation without fabricating individual factors. */
+static int fold_pair(const u32 *code, u32 count, u32 *pc, uint64_t *budget,
+                     u32 op, u32 type, u32 dst, u32 mask, u32 mode,
+                     u32 g1, u32 sw1, u32 g2, u32 sw2, u32 lhs, u32 rhs, vec *t)
+{
+    if (type != F32 || mask != 3 || (mode & ~1024u) != 5 || *pc >= count) return 0;
+    if ((op == DIV && g1 != 7 && (sw1 & 3) != (sw1 >> 2 & 3)) ||
+        (g2 != 7 && (sw2 & 3) != (sw2 >> 2 & 3))) return 0;
+    if (!*budget) return 0;
+    --*budget;
+    const u32 *q = code + 4*(*pc)++;
+    u32 a = q[0], b = q[1], c = q[2], d = q[3];
+    u32 op2 = (a & 63) | ((c >> 16 & 1) << 6), type2 = (b >> 19 & 4) | (c >> 30);
+    u32 dst2 = a >> 16 & 63, mask2 = a >> 23 & 15, cond2 = a >> 6 & 31;
+    u32 sw0 = (b >> 22) | ((c & 7) << 10), swy = c >> 17 & 8191;
+    if (op2 != MUL || type2 != F32 || !(a >> 12 & 1) || dst2 != dst || mask2 != 1 || cond2 ||
+        (a & 0xf840e800u) || (b & 2047) != mode - 1 || ((b >> 11 & X) | (c >> 5 & Y) | (d >> 1 & Z)) != (X | Y) ||
+        (c >> 3 & 7) || (b >> 12 & 511) != dst || (d & 7) || (c >> 7 & 511) != dst || (d >> 3) ||
+        !((sw0 == 0 && swy == 0x55) || (sw0 == 0x55 && swy == 0))) return 0;
+    float value = op == DIV ? operand(lhs) / operand(rhs) : log2f(operand(rhs));
+    t[dst][0] = flush(bits(value));
+    t[dst][1] = 0x7fc00000u; /* Clobbered factor lane is unspecified. */
+    return 1;
 }
 
 static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t, uint64_t *budget)
@@ -185,7 +220,7 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
         /* Snapshot all operands before any masked writeback. The branch
          * target and the DP16 control map occupy the third source. */
         vec x = {0}, y = {0}, z = {0};
-        u32 sw0 = (b >> 22) | ((c & 7) << 10), sw1 = c >> 17 & 8191;
+        u32 sw0 = (b >> 22) | ((c & 7) << 10), sw1 = c >> 17 & 8191, sw2 = 0;
         u32 enabled = (b >> 11 & X) | (c >> 5 & Y) | (d >> 1 & Z);
         if (enabled != use) return 0;
         if (use & X) {
@@ -217,7 +252,7 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             continue;
         }
         if (use & Z) {
-            u32 sw2 = (d >> 14 & 1023) | (d >> 15 & 7168);
+            sw2 = (d >> 14 & 1023) | (d >> 15 & 7168);
             if (!read_vec(k, t, z, d >> 28, d >> 4 & 511, sw2, type)) return 0;
         } else if (d >> 3) return 0;
         if (op == LOAD || op == TABLE || op == STORE || op == WRITE) {
@@ -233,6 +268,11 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             continue;
         }
         if ((a & 2048) || !mask || a >> 27) return 0;
+        if (op == DIV || op == LOG2) {
+            if (!fold_pair(code, count, &pc, budget, op, type, dst, mask, mode,
+                           d & 7, sw1, d >> 28, sw2, y[0], z[0], t)) return 0;
+            continue;
+        }
         if (type == F32 && mode == 1028) mode = 4; /* Denormal request. */
         if (mode != (op == CLAMP ? 1028u : 4u)) return 0;
         if (op == SWIZZLE) {
@@ -332,6 +372,13 @@ int sh_run(const u32 *code, size_t instructions, const u32 *state, size_t words,
         if (extent[i] > 65536) return 0;
     }
     if (d[45] != (d[63]+1)*(d[64]+1)) return 0;
+    for (size_t i = 0; i < instructions; ++i) {
+        const u32 *p = code + 4*i;
+        if (((p[0] & 63) | ((p[2] >> 16 & 1) << 6)) == BRANCH) {
+            u32 target = p[3] >> 7;
+            if (target && target < instructions && pair_op(code + 4*(target - 1))) return 0;
+        }
+    }
     for (u32 z = 0; z < extent[2]; ++z)
         for (u32 y = 0; y < extent[1]; ++y)
             for (u32 x = 0; x < extent[0]; ++x) {

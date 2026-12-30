@@ -699,17 +699,31 @@ static int scale_code(const struct run *r, unsigned runtime, const struct nbg_sp
 
 /* Double precision covers the full binary32 exponent range, including
  * subnormals. Each subtraction has operands within a factor of two and
- * is exact. Floor rounding may need one final rounded addition. */
-static float expression_remainder(float x, float y, int floor_mod)
+ * is exact. Floor rounding may need one final rounded addition.
+ * mode: 0 = EX_FMOD (truncated), 1 = EX_MOD (LiteRT floor mod, dividend
+ * sign on exact zeros), 2 = EX_FLOOR_MOD (ONNX floor mod, divisor sign). */
+static float expression_remainder(float x, float y, int mode)
 {
+    if (__builtin_isnan(x) || __builtin_isnan(y) || __builtin_isinf(x) || y == 0.f) {
+        uint32_t bits = 0x7fc00000;
+        float q;
+        memcpy(&q, &bits, 4);
+        return q;
+    }
+    if (__builtin_isinf(y)) {
+        if (!mode) return x;
+        if (x == 0.f) return mode == 2 ? __builtin_copysignf(0.f, y) : x;
+        return !__builtin_signbit(x) == !__builtin_signbit(y) ? x : y;
+    }
     double r = __builtin_fabsf(x), unit = __builtin_fabsf(y), d = unit;
     while (d <= r) d *= 2;
     while (d > unit) {
         d *= 0.5;
         if (r >= d) r -= d;
     }
+    if (!r) return __builtin_copysignf(0.f, mode == 2 ? y : x);
     float result = __builtin_copysignf((float)r, x);
-    if (floor_mod && result && ((result < 0) != (y < 0))) result += y;
+    if (mode && (!__builtin_signbit(result) != !__builtin_signbit(y))) result += y;
     return result;
 }
 
@@ -769,9 +783,9 @@ static int expression(const struct run *r)
         for (unsigned i = 0; i < count; ++i) {
             struct shader_node n = nodes[i];
             float x = arithmetic_operand(value[n.a]), y = arithmetic_operand(value[n.b]);
-            /* A NaN may be classified or carried through a selection.
-             * Exclude it before any arithmetic or integer conversion. */
-            if (!expression_classifies(n.op) && (__builtin_isnan(x) ||
+            /* A NaN may be classified, carried through a selection, or
+             * handled by binary32 remainder modes. Exclude it elsewhere. */
+            if (!expression_classifies(n.op) && !expression_remainder_op(n.op) && (__builtin_isnan(x) ||
                 (n.op != EX_WHERE && __builtin_isnan(y)))) return 0;
             float z;
             switch (n.op) {
@@ -782,9 +796,9 @@ static int expression(const struct run *r)
             case EX_ADD: z = arithmetic_operand(x + y); break;
             case EX_SUB: z = arithmetic_operand(x - y); break;
             case EX_MUL: z = arithmetic_operand(x * y); break;
-            case EX_MOD: case EX_FMOD:
-                if (!__builtin_isfinite(x) || !__builtin_isfinite(y) || !value[n.b]) return 0;
-                z = expression_remainder(value[n.a], value[n.b], n.op == EX_MOD);
+            case EX_MOD: case EX_FMOD: case EX_FLOOR_MOD:
+                z = expression_remainder(value[n.a], value[n.b],
+                                         n.op == EX_FLOOR_MOD ? 2 : n.op == EX_MOD);
                 break;
             case EX_DIV_RN:
                 if (!value[n.b]) return 0;
@@ -821,7 +835,8 @@ static int expression(const struct run *r)
             case EX_WHERE: z = value[x != 0 ? n.b : n.c]; break;
             default: return 0;
             }
-            if (format == EX_F16 ? !__builtin_isfinite(z) : n.op != EX_WHERE && __builtin_isnan(z)) return 0;
+            if (format == EX_F16 ? !__builtin_isfinite(z) :
+                n.op != EX_WHERE && !expression_remainder_op(n.op) && __builtin_isnan(z)) return 0;
             value[inputs+i] = format == EX_F16 ? sp_half(shader_narrow(z)) : z;
         }
         float result = value[inputs + count - 1];

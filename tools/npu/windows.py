@@ -235,6 +235,100 @@ def _indices(op, a, size, count, k, stride, dilation, lo, hi):
     return [p if ok else 0 for p, ok in zip(indices, valid)], valid, counts
 
 
+def tile_projections(graph, constants, values):
+    """Split costly normalized FP32 projections before scheduling the graph.
+
+    A733 ran 111M multiply-adds in 368 ms at High. Aim for about 400 ms
+    per job to leave room under the 1 s watchdog. This estimates work,
+    not a deadline guarantee. Preserve adjacent filter pairs when possible.
+    """
+    from collections import Counter
+    from copy import deepcopy
+    from onnx import helper
+    from tensor_ops import shape
+
+    uses = Counter(x for n in graph.node for x in n.input)
+    public = {v.name for v in graph.output}
+    nodes = []
+
+    def fresh(name):
+        while name in constants or name in values:
+            name += '_'
+        return name
+
+    def fixed(n):
+        return (n.op_type == 'Conv' and not n.metadata_props
+                and all(x in constants and constants[x].data_type == T.FLOAT for x in n.input[1:]))
+
+    i = 0
+    while i < len(graph.node):
+        n = graph.node[i]
+        i += 1
+        if not fixed(n) or n.input[0] in constants:
+            nodes.append(n)
+            continue
+        a = {p.name: helper.get_attribute_value(p) for p in n.attribute}
+        dims = shape(values[n.input[0]])
+        out = shape(values[n.output[0]])
+        if (len(dims) != 4 or a.get('group') != 1 or a.get('kernel_shape') != [1, 1]
+                or a.get('strides') != [1, 1] or any(a['pads']) or dims[2:] != out[2:]
+                or values[n.output[0]].type.tensor_type.elem_type != T.FLOAT):
+            nodes.append(n)
+            continue
+        width = max(1, 120_000_000 // prod(dims))
+        channels = out[1]
+        if channels <= width:
+            nodes.append(n)
+            continue
+        if width > 1:
+            pairs = (channels + 1) // 2
+            count = (pairs - 1) // (width // 2) + 1
+            width = 2 * ((pairs - 1) // count + 1)
+        # Independent activations and depthwise filters can use each tile
+        # directly. Join before a shared value or a cross-channel operation.
+        chain = [n]
+        y = n.output[0]
+        while y not in public and uses[y] == 1 and i < len(graph.node):
+            step = graph.node[i]
+            if not step.input or step.input[0] != y or step.metadata_props:
+                break
+            if step.op_type != 'Relu' and not (
+                    fixed(step) and any(p.name == 'group' and p.i == channels for p in step.attribute)
+                    and shape(values[step.output[0]])[1] == channels):
+                break
+            chain.append(step)
+            y = step.output[0]
+            i += 1
+
+        pieces = []
+        for start in range(0, channels, width):
+            size = min(width, channels - start)
+            src = n.input[0]
+            for step in chain:
+                part = deepcopy(step)
+                part.input[0] = src
+                for j, name in enumerate(step.input[1:], 1):
+                    data = numpy_helper.to_array(constants[name])[start:start + size]
+                    key = fresh(f'{name}_c{start}')
+                    constants[key] = numpy_helper.from_array(data, key)
+                    part.input[j] = key
+                if step is not n:
+                    for attr in part.attribute:
+                        if attr.name == 'group':
+                            attr.i = size
+                src = fresh(f'{step.output[0]}_c{start}')
+                part.output[0] = src
+                output = list(shape(values[step.output[0]]))
+                output[1] = size
+                values[src] = helper.make_tensor_value_info(src, T.FLOAT, output)
+                nodes.append(part)
+            pieces.append(src)
+        nodes.append(helper.make_node('Concat', pieces, [y], axis=1))
+    if len(nodes) != len(graph.node):
+        del graph.node[:]
+        graph.node.extend(nodes)
+
+
 def spatial_command(graph, src, dst):
     """Lower a checked two-dimensional window with explicit padding."""
     n, = graph.node

@@ -667,11 +667,12 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
             attr = n.attribute[0] if n.attribute else None
             if attr and (len(n.attribute) != 1 or attr.name != 'fmod' or attr.i not in (0, 1)):
                 raise ValueError('Mod expects fmod=0 or 1')
-            if fmt == 'f32' and not (attr and attr.i):
-                raise ValueError('floating ONNX Mod requires fmod=1')
-            if attr and attr.i and not any(t.key == 'sunstone.remainder' and t.value == 'floor'
-                                           for t in n.metadata_props):
+            if attr and attr.i:
                 code = 'fmod'
+            elif fmt == 'f32':
+                if version < 28:
+                    raise ValueError('floating Mod before opset 28 requires fmod=1')
+                code = 'floor-mod'
         elif n.attribute:
             break
         # Opset 7 introduced multidirectional broadcasting for binary ops.
@@ -787,7 +788,7 @@ _TAPERS = {'HannWindow', 'HammingWindow', 'BlackmanWindow'}
 _COMPOSITES = _INDEXING | _TAPERS | _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
                           'Resize', 'Upsample', 'GridSample', 'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
                           'Acosh', 'Atanh', 'Expm1', 'Log1p', 'Pow', 'Sigmoid', 'Softplus', 'Tanh', 'Swish',
-                          'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT'}
+                          'Celu', 'Elu', 'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT'}
 
 
 def matrices(dims, attrs):
@@ -835,28 +836,34 @@ def equation(text, dims):
 
 _QPRODUCT = {'MatMulInteger', 'QLinearMatMul', 'ConvInteger', 'QLinearConv'}
 _QUANT = {'QuantizeLinear', 'DequantizeLinear'} | _QPRODUCT
-_PROMOTE = _FULL | _COMPOSITES | {'Softmax', 'ReduceMin', 'ReduceMax'}
+_BF16_ONLY = {'ReduceSum', 'ReduceMean', 'ReduceProd', 'ArgMax', 'ArgMin', 'TopK',
+              'Gather', 'GatherElements', 'GatherND'}
+_PROMOTE = _FULL | _COMPOSITES | _BF16_ONLY | {'Softmax', 'ReduceMin', 'ReduceMax',
+                                               'ScatterElements', 'ScatterND'}
 
 
 def quant_layout(src, params, attrs, version):
     """Validate scale extents before expanding blocks or broadcasting channels."""
     axis, block = attrs.get('axis', 1), attrs.get('block_size', 0)
-    if block or params:
-        if not -len(src) <= axis < len(src) or block < 0:
-            raise ValueError('invalid quantization axis or block size')
-        axis %= len(src)
-        size = src[axis]
-        if block:
-            expected = list(src)
-            expected[axis] = (size + block - 1) // block
-            if list(params) != expected:
-                raise ValueError('invalid blocked shape')
-        elif version < 13 or list(params) != [size]:
-            raise ValueError('per-axis quantization requires one scale per channel')
-        else:
-            params = [1] * len(src)
-            params[axis] = size
-    return axis, block, params
+    if block < 0 or (block and version < 21):
+        raise ValueError('invalid quantization block size or opset')
+    if not block and list(params) in ([], [1]):
+        return axis, 0, []
+    if not -len(src) <= axis < len(src):
+        raise ValueError('invalid quantization axis')
+    axis %= len(src)
+    size = src[axis]
+    if block:
+        expected = list(src)
+        expected[axis] = (size + block - 1) // block
+        if list(params) != expected:
+            raise ValueError('invalid blocked shape')
+        return axis, block, expected
+    if version < 13 or list(params) != [size]:
+        raise ValueError('per-axis quantization requires one scale per channel')
+    broadcast = [1] * len(src)
+    broadcast[axis] = size
+    return axis, 0, broadcast
 
 
 def lower_math(model, scale_casts, byte):
@@ -931,6 +938,8 @@ def lower_math(model, scale_casts, byte):
         elif layer or op == 'RMSNormalization':
             gamma = n.input[1]
             bias = n.input[2] if len(n.input) > 2 else None
+            if values[gamma].elem_type != T.FLOAT or (bias and values[bias].elem_type != T.FLOAT):
+                raise ValueError(f'{op} requires FP32-representable scale and bias')
         else:
             if batch and (a.get('training_mode') or any(n.output[1:])):
                 raise ValueError('only inference BatchNormalization has fixed statistics')
@@ -949,7 +958,7 @@ def lower_math(model, scale_casts, byte):
 
             def param(name):
                 t = values[name]
-                if not t.HasField('shape') or [d.dim_value for d in t.shape.dim] != [size]:
+                if t.elem_type != T.FLOAT or not t.HasField('shape') or [d.dim_value for d in t.shape.dim] != [size]:
                     raise ValueError(f'invalid {op} channel parameter')
                 return emit('Reshape', name, vector([size] + [1] * extra)) if extra > 0 else name
 
@@ -1132,12 +1141,19 @@ def lower_math(model, scale_casts, byte):
         y = n.output[0]
         if scaled:
             a, sa, za, b, sb, zb, sy, zy = n.input[:8]
+            scale_type = values[sa].elem_type
+            if (scale_type not in (T.FLOAT, T.FLOAT16, T.BFLOAT16)
+                    or any(values[s].elem_type != scale_type for s in (sb, sy))):
+                raise ValueError(f'{n.op_type} requires matching FP32, FP16 or BF16 scales')
             if conv:
                 from conv_onnx import packed_conv
                 shape = values[a].shape.dim
                 if (len(shape) == 4 and shape[0].dim_value == 1 and a not in constants
+                        and scale_type == T.FLOAT
                         and values[a].elem_type == values[b].elem_type == values[y].elem_type
                         and all(not x or x in constants for x in n.input[1:])
+                        and all(list(constants[s].dims) == list(constants[z].dims)
+                                for s, z in ((sa, za), (sb, zb), (sy, zy)))
                         and packed_conv(n, constants, values[a])):
                     result.append(n)
                     return
@@ -1157,8 +1173,8 @@ def lower_math(model, scale_casts, byte):
         def convert(x, dtype, shape):
             if x in constants:
                 data = coefficient(x).astype(helper.tensor_dtype_to_np_dtype(dtype)).reshape(shape)
-                if scaled and x in (sa, sb, sy) and (not np.isfinite(data).all() or (data <= 0).any()):
-                    raise ValueError('expected finite positive scales')
+                if scaled and x in (sa, sb, sy) and (not np.isfinite(data).all() or (data < np.finfo(np.float32).tiny).any()):
+                    raise ValueError('expected positive normal scales')
                 name = fresh()
                 g.initializer.append(numpy_helper.from_array(data, name))
                 constants[name] = g.initializer[-1]
@@ -1212,7 +1228,11 @@ def lower_math(model, scale_casts, byte):
             return
 
         # The integer accumulation ends here. Broadcast the gain in output order.
-        if any(dims(s) != dims(z) for s, z in ((sa, za), (sb, zb), (sy, zy))):
+        def scalar_or_same(s, z):
+            ds, dz = dims(s), dims(z)
+            return ds == dz or (len(ds) <= 1 and len(dz) <= 1 and math.prod(ds) == math.prod(dz) == 1)
+
+        if any(not scalar_or_same(s, z) for s, z in ((sa, za), (sb, zb), (sy, zy))):
             raise ValueError('expected matching scale and zero point shapes')
         if conv:
             if math.prod(dims(sy)) != 1:
@@ -1451,12 +1471,30 @@ def lower_math(model, scale_casts, byte):
         if any(v and v not in values for v in (*n.input, y)):
             raise ValueError(f'{n.op_type} requires inferred tensor types')
         encoding = n.op_type == 'QuantizeLinear'
+        floats = (T.FLOAT, T.FLOAT16, T.BFLOAT16)
         code = values[y if encoding else x].elem_type
-        if (code not in (T.UINT8, T.INT8, T.UINT16, T.INT16)
-                or values[x if encoding else y].elem_type != T.FLOAT
-                or values[scale].elem_type != T.FLOAT or a.get('precision', T.FLOAT) != T.FLOAT
-                or (zero and values[zero].elem_type != code)):
-            raise ValueError(f'{n.op_type} requires FP32 and signed or unsigned 8/16-bit codes')
+        scale_type = values[scale].elem_type
+        if encoding:
+            x_type = values[x].elem_type
+            prec = a.get('precision', 0)
+            if (code not in (T.UINT8, T.INT8, T.UINT16, T.INT16)
+                    or x_type not in floats or scale_type not in floats
+                    or prec not in (0, *floats)
+                    or a.get('output_dtype', 0) not in (0, code)
+                    or a.get('saturate', 1) not in (0, 1)
+                    or (zero and values[zero].elem_type != code)):
+                raise ValueError('QuantizeLinear requires FP32/FP16/BF16 values and 8/16-bit integer codes')
+            if version < 23 and x_type != scale_type:
+                raise ValueError('QuantizeLinear requires matching types before opset 23')
+            calc = prec or scale_type
+        else:
+            y_type = values[y].elem_type
+            if (code not in (T.UINT8, T.INT8, T.UINT16, T.INT16, T.INT32)
+                    or scale_type not in floats or y_type != scale_type
+                    or a.get('precision', 0) != 0
+                    or (zero and values[zero].elem_type != code)):
+                raise ValueError('DequantizeLinear requires 8/16-bit or INT32 codes and matching FP32/FP16/BF16 scale and output')
+            calc = scale_type
 
         def dims(v):
             t = values[v]
@@ -1464,42 +1502,84 @@ def lower_math(model, scale_casts, byte):
                 raise ValueError(f'{n.op_type} requires static nonempty tensors')
             return [d.dim_value for d in t.shape.dim]
 
-        src, params = dims(x), dims(scale)
-        if zero and dims(zero) != params:
+        src, orig_params = dims(x), dims(scale)
+        if zero and dims(zero) != orig_params:
             raise ValueError('quantization scale and zero point shapes must agree')
-        axis, block, params = quant_layout(src, params, a, version)
-        indices = None
-        if block:
-            # Bound the Gather vector and expanded FP32 bytes before allocation.
-            if src[axis] > 65535 or math.prod(src) >= 2**30:
-                raise ValueError('invalid Gather count or FP32 tensor size')
-            indices = [i // block for i in range(src[axis])]
+        if code == T.INT32 and zero:
+            if zero not in constants or coefficient(zero).any():
+                raise ValueError('INT32 DequantizeLinear requires zero offset')
+            zero = ''
+        axis, block, params = quant_layout(src, orig_params, a, version)
+        expand_blocks = bool(block and 1 < params[axis] < src[axis])
+        if expand_blocks and math.prod(src) >= 2**30:
+            raise ValueError('expanded FP32 quantization tensor exceeds address limit')
 
         def parameter(v):
             if v in constants:
                 data = coefficient(v)
-                if v == scale and (not np.isfinite(data).all() or (data < np.finfo(np.float32).tiny).any()):
-                    raise ValueError('expected positive normal FP32 quantization scales')
-                if indices:
-                    data = data.take(indices, axis=axis)
-                elif params:
+                if v == scale:
+                    f32 = data.astype(np.float32, copy=False)
+                    if not np.isfinite(f32).all() or (f32 <= 0).any():
+                        raise ValueError('expected positive finite quantization scales')
+                    if encoding and values[v].elem_type != calc:
+                        f32 = f32.astype(helper.tensor_dtype_to_np_dtype(calc)).astype(np.float32, copy=False)
+                    if not np.isfinite(f32).all() or (f32 < np.finfo(np.float32).tiny).any():
+                        raise ValueError('expected positive normal FP32-representable quantization scales')
+                    data = f32
+                else:
+                    data = data.astype(np.float32, copy=False)
+                if expand_blocks:
+                    data = data.take(np.arange(src[axis]) // block, axis=axis)
+                elif not block:
                     data = data.reshape(params)
-                if v == scale and data.shape == tuple(constants[v].dims) and not indices:
+                if (v == scale and values[v].elem_type == T.FLOAT and calc == T.FLOAT
+                        and data.shape == tuple(constants[v].dims) and not expand_blocks):
                     return v
                 name = fresh()
-                g.initializer.append(numpy_helper.from_array(data.astype(np.float32, copy=False), name))
+                g.initializer.append(numpy_helper.from_array(data, name))
                 return name
             if v == zero:
                 v = emit('Cast', v, to=T.FLOAT)
-            if indices:
-                return emit('Gather', v, vector(indices), axis=axis)
-            return emit('Reshape', v, vector(params)) if params else v
+            else:
+                if encoding and values[v].elem_type != calc:
+                    v = emit('Cast', v, to=calc)
+                if calc != T.FLOAT:
+                    v = emit('Cast', v, to=T.FLOAT)
+            if expand_blocks:
+                batch, cols = math.prod(src[:axis]), math.prod(src[axis+1:])
+                if batch * src[axis] <= 65535 and cols <= 65535:
+                    return emit('Gather', v, vector([i // block for i in range(src[axis])]), axis=axis)
+                blocks = params[axis]
+                expanded = blocks * block
+                if batch * expanded * cols >= 2**30:
+                    raise ValueError('expanded FP32 quantization tensor exceeds address limit')
+                v = emit('Reshape', v, vector([batch, blocks, 1, cols]))
+                v = emit('Expand', v, vector([batch, blocks, block, cols]))
+                if expanded == src[axis]:
+                    return emit('Reshape', v, vector(src))
+                v = emit('Reshape', v, vector([batch, expanded, cols]))
+                v = emit('Slice', v, vector([0]), vector([src[axis]]), vector([1]))
+                return emit('Reshape', v, vector(src))
+            if not block:
+                if not params:
+                    return emit('Reshape', v, vector([])) if orig_params and not src else v
+                if orig_params != params:
+                    return emit('Reshape', v, vector(params))
+            return v
 
         scale = parameter(scale)
         if zero:
             zero = parameter(zero)
         if encoding:
+            if x_type != calc:
+                x = emit('Cast', x, to=calc)
+            if calc != T.FLOAT:
+                x = emit('Cast', x, to=T.FLOAT)
             q = quotient(x, scale)
+            # FP32 div-rn followed by narrow cast avoids double rounding
+            # for both binary16 (2*11+1 <= 24) and bfloat16 (2*8+1 <= 24).
+            if calc != T.FLOAT:
+                q = emit('Cast', emit('Cast', q, to=calc), to=T.FLOAT)
             if zero and any(t.key == 'sunstone.rounding' and t.value == 'shifted' for t in n.metadata_props):
                 q, zero = round_even(emit('Add', q, zero)), None
             elif any(t.key == 'sunstone.rounding' and t.value == 'away' for t in n.metadata_props):
@@ -1515,7 +1595,28 @@ def lower_math(model, scale_casts, byte):
             encode(q, zero, code, y)
         else:
             q = emit('Cast', x, to=T.FLOAT)
-            emit('Mul', emit('Sub', q, zero) if zero else q, scale, dst=y)
+            out = emit('Mul', emit('Sub', q, zero) if zero else q, scale,
+                       dst=y if y_type == T.FLOAT else None)
+            if y_type != T.FLOAT:
+                emit('Cast', out, to=y_type, dst=y)
+
+    def expm1(x, dst=None):
+        # Subtracting one loses precision near zero. At |x| < 1/8
+        # the relative Taylor remainder is below exp(1/4)/(8^6 * 7!).
+        # Restrict the polynomial input since both branches execute.
+        original = x
+        x = emit('Where', emit('IsNaN', x), lit(1), x)
+        near = emit('Less', emit('Abs', x), lit(1/8))
+        t = emit('Where', near, x, lit(1))
+        p = lit(1/720)
+        for k in (120, 24, 6, 2, 1):
+            p = emit('Add', lit(1/k), emit('Mul', t, p))
+        # A multiply by one would flush a subnormal t.
+        small = emit('Where', emit('Equal', p, lit(1)), t, emit('Mul', t, p))
+        value = emit('Where', near, small, emit('Sub', emit('Exp', x), lit(1)))
+        # Recompute the mask to fit all seven coefficients and the
+        # polynomial in ten live registers.
+        return emit('Where', emit('IsNaN', original), original, value, dst=dst)
 
     def log1p(x, dst=None):
         # u is the rounded 1+x. Recover the lost low part of x before
@@ -1580,10 +1681,15 @@ def lower_math(model, scale_casts, byte):
                 result.append(n)
                 emit('Cast', n.output[0], to=values[y].elem_type, dst=y)
                 continue
-        if (n.output[0] in byte or op not in _PROMOTE or op in ('Resize', 'Upsample', 'Tile', 'Softmax')
-                or (op == 'ReverseSequence' and narrow.get(n.input[0]) == T.FLOAT16)
+        if (n.output[0] in byte or op not in _PROMOTE or op in ('Tile', 'Softmax', 'EyeLike')
+                or any(values[x].elem_type == T.DOUBLE for x in (*n.input, *n.output) if x and x in values)
+                or (op in _NORMALIZE and any(a.name == 'stash_type' and a.i != T.FLOAT for a in n.attribute))
+                or (op in ('Resize', 'Upsample') and narrow.get(n.input[0]) != T.BFLOAT16
+                    and all(x not in narrow for x in n.input[1:]))
+                or (op in (_BF16_ONLY | {'ReverseSequence'}) and narrow.get(n.input[0]) != T.BFLOAT16)
                 or narrow.keys().isdisjoint(n.input)
-                or (op in _HALF and narrow.get(n.input[0]) == T.FLOAT16
+                or (op in _HALF and all(narrow.get(x) == T.FLOAT16 for x in n.input)
+                    and all(narrow.get(y) == T.FLOAT16 for y in n.output)
                     and len(n.input) == (2 if op in _BINARY else 1))):
             result.append(n)
             continue
@@ -1638,7 +1744,7 @@ def lower_math(model, scale_casts, byte):
             indexing(n, a)
             continue
         if ((op in ('MatMul', 'Gemm', 'Einsum') and t.elem_type == T.FLOAT)
-                or (op == 'MatMul' and t.elem_type in (T.INT32, T.UINT32))):
+                or (op in ('MatMul', 'Einsum') and t.elem_type in (T.INT32, T.UINT32))):
             product(n, a)
             continue
         if op in ('Resize', 'Upsample') and t.elem_type in (T.FLOAT, T.FLOAT16, T.INT32):
@@ -1651,7 +1757,7 @@ def lower_math(model, scale_casts, byte):
         if op == 'Pow' and t.elem_type in (T.INT32, T.INT64):
             exponent = n.input[1]
             et = values[exponent].elem_type
-            if TYPES.get(et) not in _INTEGER or et == T.UINT64:
+            if TYPES.get(et) not in _INTEGER or et in (T.UINT64, T.BOOL):
                 raise ValueError('integer Pow needs an exponent representable as a signed integer')
             if exponent in constants and (coefficient(exponent) < 0).any():
                 raise ValueError('integer Pow requires nonnegative exponents')
@@ -1666,6 +1772,8 @@ def lower_math(model, scale_casts, byte):
             else:
                 emit('Pow', x, exponent, dst=y)
             continue
+        if op in _NORMALIZE and a.get('stash_type', T.FLOAT) != T.FLOAT:
+            raise ValueError(f'{op} requires FLOAT stash_type')
         integer_extrema = op in ('Min', 'Max') and TYPES.get(t.elem_type) in _INTEGER
         if ((t.elem_type != T.FLOAT and not integer_extrema) or not t.HasField('shape')
                 or a.get('stash_type', T.FLOAT) != T.FLOAT or (op == 'LogSoftmax' and version < 13)):
@@ -1731,25 +1839,27 @@ def lower_math(model, scale_casts, byte):
         elif op == 'Round':
             round_even(x, dst=y)
         elif op == 'Expm1':
-            # Subtracting one loses precision near zero. At |x| < 1/8
-            # the relative Taylor remainder is below exp(1/4)/(8^6 * 7!).
-            # Restrict the polynomial input since both branches execute.
-            original = x
-            x = emit('Where', emit('IsNaN', x), lit(1), x)
-            near = emit('Less', emit('Abs', x), lit(1/8))
-            t = emit('Where', near, x, lit(1))
-            p = lit(1/720)
-            for k in (120, 24, 6, 2, 1):
-                p = emit('Add', lit(1/k), emit('Mul', t, p))
-            # A multiply by one would flush a subnormal t.
-            small = emit('Where', emit('Equal', p, lit(1)), t, emit('Mul', t, p))
-            value = emit('Where', near, small, emit('Sub', emit('Exp', x), lit(1)))
-            # Recompute the mask to fit all seven coefficients and the
-            # polynomial in ten live registers.
-            emit('Where', emit('IsNaN', original), original, value, dst=y)
+            expm1(x, dst=y)
+        elif op in ('Celu', 'Elu'):
+            alpha = a.get('alpha', 1.0)
+            if not math.isfinite(alpha) or (op == 'Celu' and alpha == 0):
+                raise ValueError(f'{op} requires a finite{" nonzero" if op == "Celu" else ""} alpha')
+            clean = emit('Where', emit('IsNaN', x), lit(0), x)
+            neg = emit('Less', clean, lit(0))
+            if alpha == 0:
+                emit('Where', neg, lit(0), x, dst=y)
+            else:
+                # Keep the unused exponential branch bounded for positive inputs.
+                z = emit('Where', neg, x, lit(0))
+                if op == 'Celu' and alpha != 1:
+                    z = emit('Div', z, lit(alpha))
+                scaled = expm1(z)
+                if alpha != 1:
+                    scaled = emit('Mul', lit(alpha), scaled)
+                emit('Where', neg, scaled, x, dst=y)
         elif op == 'Pow':
             et = values[n.input[1]].elem_type
-            if et != T.FLOAT and TYPES.get(et) not in _INTEGER:
+            if et != T.FLOAT and (TYPES.get(et) not in _INTEGER or et == T.BOOL):
                 result.append(n)
                 continue
             # Expand each live input once so all predicates and arithmetic
@@ -1862,12 +1972,20 @@ def lower_math(model, scale_casts, byte):
                     angle = emit('Where', emit('Greater', m, one), emit('Sub', lit(math.pi/2), angle), angle)
                 emit('Mul', emit('Sign', x), angle, dst=y)
         elif op == 'Tanh':
-            # Avoid exp overflow. Near zero 1-exp(-2|x|) loses the leading
-            # digits. The omitted cubic term is below half an ulp for |x| < 2^-12.
-            mag = emit('Abs', x)
-            tail = emit('Exp', emit('Mul', mag, lit(-2)))
-            ratio = emit('Div', emit('Sub', lit(1), tail), emit('Add', lit(1), tail))
-            emit('Where', emit('Less', mag, lit(2**-12)), x, emit('Mul', emit('Sign', x), ratio), dst=y)
+            # Avoid exp overflow and near-zero cancellation in 1-exp(-2|x|).
+            # On |x| <= 1/8 the omitted term relative to x is <= (62/2835)/8^8 < 1.31e-9.
+            mag, bound, one = emit('Abs', x), lit(1/8), lit(1)
+            m = emit('Min', mag, bound)
+            z = emit('Mul', m, m)
+            p = lit(-17/315)
+            for c in (2/15, -1/3, 1):
+                p = emit('Add', lit(c), emit('Mul', z, p))
+            # A multiply by one would flush a subnormal x. On |x| <= 1/8, p <= 1.
+            small = emit('Where', emit('Less', p, one), emit('Mul', x, p), x)
+            tail = emit('Exp', emit('Neg', emit('Add', mag, mag)))
+            ratio = emit('Div', emit('Sub', one, tail), emit('Add', one, tail))
+            large = emit('Mul', emit('Sign', x), ratio)
+            emit('Where', emit('Greater', mag, bound), large, small, dst=y)
         elif op in ('Sigmoid', 'Softplus', 'Swish'):
             z = emit('Mul', x, lit(a['alpha'])) if 'alpha' in a else x
             tail = emit('Exp', emit('Neg', emit('Abs', z)))

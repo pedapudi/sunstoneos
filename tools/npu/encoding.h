@@ -37,6 +37,9 @@ int npu_emulate_buffer(struct npu_workspace *, struct npu_buffer canonical, cons
  * Div and reciprocal require nonzero denominators, sqrt nonnegative
  * inputs and rsqrt and log positive inputs after flushing subnormals.
  * Exp and log use native base-2 math and binary32 conversion constants.
+ * Binary32 EX_FMOD (truncated), EX_MOD (LiteRT floor mod, keeping dividend
+ * sign on exact zeros) and EX_FLOOR_MOD (ONNX floor mod, taking divisor
+ * sign on exact zeros) handle NaN, infinite operands and zero divisors.
  * Where takes a comparison followed by the true and false alternatives.
  * EX_F32_MASK takes binary32 inputs and stores a final comparison as BOOL8.
  * Integer operands wrap to their declared width after each operation.

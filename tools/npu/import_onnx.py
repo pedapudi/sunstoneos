@@ -283,7 +283,7 @@ def _fold_shapes(model, graph):
     arithmetic = {'Add': np.add, 'Sub': np.subtract, 'Mul': np.multiply}
     expressions = views | arithmetic.keys() | {'Gather', 'Slice', 'Concat', 'Cast', 'Div', 'Mod', 'Range', 'Transpose',
                                                'Equal', 'Less', 'Greater', 'And', 'Or', 'Not', 'Where',
-                                               'ConstantOfShape', 'Expand'}
+                                               'ConstantOfShape', 'Expand', 'ReduceProd'}
     signed = (TensorProto.INT32, TensorProto.INT64)
     indices = signed + (TensorProto.BOOL,)
     floats = (TensorProto.FLOAT, TensorProto.FLOAT16, TensorProto.BFLOAT16, TensorProto.DOUBLE)
@@ -295,7 +295,7 @@ def _fold_shapes(model, graph):
     quantization = {'QuantizeLinear', 'DequantizeLinear'}
     coefficients = views | arithmetic.keys() | {'Cast', 'Neg', 'Abs', 'Sqrt', 'Div', 'Reciprocal', 'Transpose',
                                               'Gather', 'Slice', 'Min', 'Max', 'ConstantOfShape', 'ReduceMax',
-                                              'ReduceMin', 'Where', 'Equal', 'Less', 'Floor'}
+                                              'ReduceMin', 'Where', 'Equal', 'Less', 'Floor', 'Ceil'}
     # The byte lookup compiler already identifies deterministic elementwise
     # functions. Evaluate their float32 coefficients at the source opset.
     pointwise = _POINTWISE - coefficients
@@ -346,6 +346,10 @@ def _fold_shapes(model, graph):
         x = args[0] if args else None
         known = all(k in constants and constants[k].data_type in indices for k in args)
         expression = op in expressions and known
+        if op == 'ReduceProd' and expression:
+            expression = (constants[x].data_type in signed
+                          and (len(args) == 1 or (version >= 18 and constants[args[1]].data_type == TensorProto.INT64
+                                                  and len(constants[args[1]].dims) == 1)))
         if op in pointwise:
             coefficient = (not node.domain and not node.metadata_props
                            and all(k in constants and constants[k].data_type == TensorProto.FLOAT for k in args))
@@ -356,6 +360,9 @@ def _fold_shapes(model, graph):
         if op in quantization | {'Cast'} and y in types and all(k in constants for k in args):
             src, dst = constants[x].data_type, types[y].tensor_type.elem_type
             coefficient |= (src in packed and dst in floats) or (src in floats and dst in packed)
+        float_cast = (op == 'Cast' and y not in public and x in constants
+                      and constants[x].data_type in floats and y in types
+                      and types[y].tensor_type.elem_type in signed)
         metadata = op in ('Shape', 'Size')
         if op in views or (op == 'Slice' and (expression or coefficient)):
             if shape(x) is None or any(k not in constants or len(constants[k].dims) != 1 for k in args[1:]):
@@ -367,7 +374,7 @@ def _fold_shapes(model, graph):
                 if any(not -rank <= i < rank for i in axes) or len({i % rank for i in axes}) != len(axes):
                     raise ValueError('expected distinct Squeeze axes within the input rank')
         # Folded arguments can resolve this shape before the next Shape node.
-        if (expression or coefficient or op in views or shape(y) is None) and all(k in types for k in args):
+        if (expression or coefficient or float_cast or op in views or shape(y) is None) and all(k in types for k in args):
             types.update(shape_inference.infer_node_outputs(
                 defs.get_schema(op, version), node, {k: types[k] for k in args}, constants))
         dims = shape(y)
@@ -379,6 +386,8 @@ def _fold_shapes(model, graph):
             # A compact fill can represent a tensor much larger than its shape.
             expression = (dims is not None and types[y].tensor_type.elem_type in indices
                           and math.prod(dims) <= min(capacity, remaining // slot))
+        if float_cast and (dims is None or math.prod(dims) > min(capacity, remaining // slot)):
+            float_cast = False
         if coefficient and not expression and dims is not None:
             size = helper.tensor_dtype_to_np_dtype(types[y].tensor_type.elem_type).itemsize
             if math.prod(dims) > min(capacity, remaining // size):
@@ -412,7 +421,7 @@ def _fold_shapes(model, graph):
             if op == 'Size' and data > np.iinfo(np.int64).max:
                 raise ValueError('Size exceeds signed int64')
             result = np.asarray(data, dtype=np.int64)
-        elif dims is not None and (coefficient or (expression and types[y].tensor_type.elem_type in indices)):
+        elif dims is not None and (coefficient or float_cast or (expression and types[y].tensor_type.elem_type in indices)):
             if math.prod(dims) > capacity:
                 raise ValueError('index expression exceeds the supplied shape data')
             feeds = {k: numpy_helper.to_array(constants[k]) for k in args}
@@ -440,7 +449,44 @@ def _fold_shapes(model, graph):
             dtype = helper.tensor_dtype_to_np_dtype(types[y].tensor_type.elem_type)
             try:
                 # NumPy integer arithmetic and narrowing casts silently wrap.
-                if not coefficient and (op in arithmetic or op == 'Cast') and dtype.kind in 'iu':
+                if float_cast:
+                    # The positive endpoint of int64 rounds up in binary64.
+                    # Test against the exact, exclusive power of two instead.
+                    a = np.trunc(feeds[x].astype(np.float64))
+                    limit = -int(np.iinfo(dtype).min)
+                    if not np.all((a >= -limit) & (a < limit)):
+                        nodes.append(node)
+                        continue
+                    result = a.astype(dtype)
+                elif expression and op == 'ReduceProd':
+                    attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+                    data = feeds[x]
+                    axes = feeds[args[1]].tolist() if len(args) == 2 else attrs.get('axes', ())
+                    if not axes and not attrs.get('noop_with_empty_axes', 0):
+                        axes = range(data.ndim)
+                    if any(not -data.ndim <= i < data.ndim for i in axes):
+                        raise ValueError('invalid ReduceProd axes')
+                    reduced = tuple(i % data.ndim for i in axes)
+                    if len(set(reduced)) != len(axes):
+                        raise ValueError('repeated ReduceProd axis')
+                    kept = tuple(i for i in range(data.ndim) if i not in reduced)
+                    rows = data.transpose(kept + reduced).reshape(math.prod(dims),
+                            math.prod(data.shape[i] for i in reduced))
+                    bounds = np.iinfo(dtype)
+                    result = np.ones(dims, dtype=dtype)
+                    # Stop on overflow rather than accumulating arbitrarily
+                    # large Python integers. A zero makes the product exact.
+                    for j, row in enumerate(rows):
+                        product = int(row.all())
+                        if product:
+                            for v in row:
+                                product *= int(v)
+                                if abs(product) > -int(bounds.min):
+                                    raise OverflowError()
+                            if product > bounds.max:
+                                raise OverflowError()
+                        result.flat[j] = product
+                elif not coefficient and (op in arithmetic or op == 'Cast') and dtype.kind in 'iu':
                     a = feeds[x].astype(object)
                     wide = a if op == 'Cast' else arithmetic[op](a, feeds[args[1]].astype(object))
                     bounds = np.iinfo(dtype)

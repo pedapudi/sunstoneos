@@ -636,7 +636,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
                                              "ceil","sign","gt","lt","ge","le","eq","ne","where",
                                              "div","sqrt","rsqrt","reciprocal","exp","log","erf","sin","cos","tan",
                                              "and","or","xor","shl","shr","not","mod","fmod","div-rn",
-                                             "isnan","isinf","isposinf","isneginf","pow"};
+                                             "isnan","isinf","isposinf","isneginf","pow","floor-mod"};
+        _Static_assert(sizeof names / sizeof *names == EX_COUNT, "expression names");
         unsigned inputs = number(a[1]), rank = number(a[2]), count = 0;
         if (!inputs || inputs > 8 || !rank || rank > 6 || rank + 3 >= (unsigned)n) return 0;
         uint32_t sizes[6];

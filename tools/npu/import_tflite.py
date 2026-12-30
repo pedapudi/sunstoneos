@@ -447,7 +447,9 @@ def _slice_axis(dim, begin, end, step, begin_mask, end_mask, shrink):
     if step == 0:
         raise ValueError('expected nonzero slice strides')
     if shrink:
-        idx = (0 if step > 0 else dim - 1) if begin_mask else (begin + dim if begin < 0 else begin)
+        if step < 0:
+            raise ValueError('negative stride on a shrink slice axis is unsupported')
+        idx = 0 if begin_mask else (begin + dim if begin < 0 else begin)
         if not 0 <= idx < dim:
             raise ValueError('shrink slice index out of bounds')
         return idx, idx + 1, 1, 1
@@ -722,10 +724,21 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                     nodes.append(div)
                     typ, xs = 'Floor', [y + '_q']
                 else:
-                    mod = helper.make_node('Mod', xs, ys, fmod=1)
-                    mod.metadata_props.add(key='sunstone.remainder', value='floor')
-                    nodes.append(mod)
-                    return
+                    # fmod preserves the dividend sign (including -0.0 on exact multiples).
+                    # Add the divisor iff the nonzero remainder and divisor have opposite signs.
+                    zero = store(y + '_zero', np.array(0, np.float32))
+                    rem, shifted, d_neg = y + '_rem', y + '_shifted', y + '_dneg'
+                    neg_case, pos_case = y + '_neg_case', y + '_pos_case'
+                    r_pos, mid, r_neg = y + '_rpos', y + '_mid', y + '_rneg'
+                    nodes.extend([helper.make_node('Mod', xs, [rem], fmod=1),
+                                  helper.make_node('Add', [rem, xs[1]], [shifted]),
+                                  helper.make_node('Less', [xs[1], zero], [d_neg]),
+                                  helper.make_node('Where', [d_neg, rem, shifted], [neg_case]),
+                                  helper.make_node('Where', [d_neg, shifted, rem], [pos_case]),
+                                  helper.make_node('Greater', [rem, zero], [r_pos]),
+                                  helper.make_node('Where', [r_pos, pos_case, rem], [mid]),
+                                  helper.make_node('Less', [rem, zero], [r_neg])])
+                    typ, xs = 'Where', [r_neg, neg_case, mid]
             else:
                 dtype = np.dtype(PLAIN[g.Tensors(args[0]).Type()])
                 if dtype.kind != 'i' or (kind == OP.FLOOR_DIV and dtype.itemsize == 8):

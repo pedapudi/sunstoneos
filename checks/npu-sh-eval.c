@@ -82,11 +82,39 @@ static int reduction(void)
            !memcmp(y, (float[]){1,2,3,4,5,6}, sizeof y);
 }
 
+/* Powers of two give exact binary logarithms. The final multiply
+ * converts them to natural logarithms. Both pairs reuse a register. */
+static int paired_math(void)
+{
+    const struct shader_node nodes[] = {{EX_DIV,0,1,0}, {EX_LOG,2,2,2}};
+    uint32_t repeat[] = {READ_MATRIX, READ_MATRIX}, code[16*4], state[160];
+    unsigned count = shader_expression_bytes(EX_F32, 2, 2, nodes)/16;
+    unsigned words = shader_expression_state_bytes(EX_F32, 2, 2, nodes)/4;
+    if (!count || count > sizeof code/16 || words > sizeof state/4 ||
+        !shader_expression(EX_F32, 2, 2, nodes, repeat, 4, 1, code, state)) return 0;
+    float x[] = {-2,4,-3,16}, y[] = {-4,4,-1.5f,4}, out[4] = {0};
+    const float ln2 = 0x1.62e43p-1f;
+    struct sh_view views[] = {
+        {0, 0x80000000, (uint8_t *)x, sizeof x, 0},
+        {2, 0x90000000, (uint8_t *)y, sizeof y, 0},
+        {4, 0xa0000000, (uint8_t *)out, sizeof out, 1}
+    };
+    unsigned budget = 4*count;
+    if (!sh_run(code, count, state, words, views, 3, budget) ||
+        memcmp(out, (float[]){-ln2,0,ln2,2*ln2}, sizeof out) ||
+        sh_run(code, count, state, words, views, 3, budget-1)) return 0;
+
+    /* After two loads and DIV, corrupt the multiply to read x twice. */
+    code[3*4+2] &= ~(255u << 17);
+    return !sh_run(code, count, state, words, views, 3, budget);
+}
+
 int main(void)
 {
     if (!projection()) return 2;
     if (!expression()) return 3;
     if (!reduction()) return 4;
+    if (!paired_math()) return 5;
     /* A reverse slice reads rows 5, 3 and 1 in each batch. An odd
      * width leaves padded threads that must exit before loading. */
     uint32_t slice_code[32*4] = {0}, slice_state[SCAN_STATE_WORDS];

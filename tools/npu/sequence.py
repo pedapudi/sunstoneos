@@ -1107,7 +1107,7 @@ def _distinct_inputs(compiler, payloads, ports, tensors, inputs):
             seen[x] += 1
             if x in inputs or seen[x] == 1:
                 continue
-            alias = args[i] = (x, seen[x])
+            alias = args[i] = ('copy', x, seen[x])
             if alias in copies:
                 continue
             t = tensors[x]
@@ -1126,6 +1126,29 @@ def _distinct_inputs(compiler, payloads, ports, tensors, inputs):
         models.append(model)
         names.append([*args, y])
     return models, names
+
+
+def _scatter_axis(indices, shape):
+    """A full ScatterND tuple that preserves all but one coordinate
+    needs to search only the updates on that axis. Their order is unchanged.
+    """
+    import numpy as np
+    from onnx import numpy_helper
+    rank = len(shape)
+    if (not rank or min(shape) <= 0 or len(indices.dims) != rank + 1 or indices.dims[-1] != rank
+            or min(indices.dims) <= 0):
+        return
+    grid = numpy_helper.to_array(indices)
+    axis = None
+    for i, size in enumerate(grid.shape[:-1]):
+        expected = np.arange(size).reshape((1,)*i + (size,) + (1,)*(rank-i-1))
+        if size > shape[i] or np.any(grid[..., i] != expected):
+            if axis is not None:
+                return
+            axis = i
+    if axis is None:
+        axis = min(range(rank), key=grid.shape.__getitem__)
+    return axis, grid[..., axis]
 
 
 def _literal_ports(graph, constants, values):
@@ -1161,6 +1184,21 @@ def _literal_ports(graph, constants, values):
             continue
         if n.op_type == 'MatMul' and n.input[1] in shared and n.input[0] not in constants:
             n.input[1] = alias(n.input[1])
+        if n.op_type == 'ScatterND' and n.input[1] in constants:
+            from onnx import numpy_helper
+            data = n.input[0]
+            dims = (constants[data].dims if data in constants else
+                    [d.dim_value for d in values[data].type.tensor_type.shape.dim])
+            reduced = _scatter_axis(constants[n.input[1]], dims)
+            if reduced is not None:
+                axis, column = reduced
+                key = n.input[1] + '_axis'
+                while key in constants or key in values:
+                    key += '_'
+                constants[key] = numpy_helper.from_array(column, key)
+                n.input[1] = key
+                n.op_type = 'ScatterElements'
+                n.attribute.append(helper.make_attribute('axis', axis))
         # Gather accepts embedded indices. Byte lookups also embed their table.
         if n.op_type in ('GatherND', 'GatherElements', 'ScatterND', 'ScatterElements'):
             for i, x in enumerate(n.input):
@@ -1251,6 +1289,9 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     if formats is None and calibration is None:
         from conv_onnx import lower_windows
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
+    if formats is None and calibration is None and not graph.quantization_annotation:
+        from windows import tile_projections
+        tile_projections(graph, constants, values)
     if formats is None and calibration is None and any(n.op_type == 'TopK' for n in graph.node):
         # Queue slots have one output. Select indices once and gather only
         # when the values are observable. The index result may also be public.
@@ -1515,6 +1556,23 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 if tensors.setdefault(x, spec) != spec:
                     raise ValueError(f'incompatible device tensor for {x!r}')
             payloads, ports = copies + payloads, names + ports
+    if fuse:
+        # Device graphs are pure. Compare the actual program, constants and
+        # bound inputs after fusion so neither rounding nor layouts can change.
+        # Public outputs still need distinct bindings.
+        public = {reader(x) for x in outputs}
+        aliases, seen = {}, {}
+        kept, bindings = [], []
+        for payload, (*args, y) in zip(payloads, ports, strict=True):
+            args = tuple(aliases.get(x, x) for x in args)
+            key = payload, args
+            if y not in public and key in seen:
+                aliases[y] = seen[key]
+                continue
+            seen[key] = y
+            kept.append(payload)
+            bindings.append([*args, y])
+        payloads, ports = kept, bindings
     payloads, ports = _distinct_inputs(compiler, payloads, ports, tensors, inputs)
     # Build links after fusion, preserving order for branches and shared inputs.
     sources, edges = {}, []
