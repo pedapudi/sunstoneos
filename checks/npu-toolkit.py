@@ -1014,7 +1014,7 @@ run('inspect', graph, reject=True)
 # Appending real-zero channels to a private projection can store them
 # in the same pass. Preserve nonzero UINT8 weight origins and separate
 # signed scales. A live unpadded result or a different fill blocks it.
-from sequence import _combine
+from sequence import _combine, _lower
 for signed in (False, True):
     suffix = '-i8' if signed else '-u8'
     zero = -7 if signed else 97
@@ -1040,6 +1040,27 @@ for signed in (False, True):
     assert run('emulate', graph, data=bytes(range(64))) == expected.astype('u1').tobytes()
     pad[-1] = str(zero + 1)
     assert not folded(1)
+    pad[-1] = str(zero)
+
+    # Feed the projection through the padded skip. Perturb both borders
+    # at that link so only the skip itself should carry the perturbation.
+    reader = [*cmd[:7], str(zero), *cmd[8:]]
+    project = [*reader[:5], '5', *reader[6:]]
+    identity = weights[:4]
+    unit = struct.pack('<f', 1) if signed else b''
+    border = bytes([0 if signed else 123])
+    add = ['compile', 'add' + suffix, '8', '4', '5', *(['1', str(zero)] * 3)]
+    path = [(reader, identity + bytes(8) + unit*2),
+            (project, border*2 + identity + border*4 + bytes(20) + unit*5)]
+    branch = [stages[0], *path, stages[1], (add, None)]
+    names = [['x', 'z'], ['z', 'a'], ['a', 'b'], ['z', 'y'], ['y', 'b', 'out']]
+    models, bindings, _ = _lower(work / 'npucc', branch, names, dict(z=2, a=1, b=1, y=1, out=1), True, {})
+    assert bindings == [['x', 'y'], ['y', 'out']]
+    graph.write_bytes(models[1])
+    changed = expected.copy()
+    changed[[0, 3, 4]] += 1
+    out = run('emulate', graph, data=changed.astype('u1').tobytes())
+    assert out == (changed + expected - zero).astype('u1').tobytes()
 
 # Each bank reads both channels but writes just one of them.
 def point(outputs, matrix):

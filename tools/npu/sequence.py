@@ -9,7 +9,8 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from graph_pack import PAGE, inspect, pack, sections_of
-from vision import Layer, SPACE, Vision, branches, image_regions, padded_filter, partition, try_encode
+from vision import (Layer, SPACE, Vision, branches, image_regions, pad_skips, padded_filter,
+                    partition, try_encode)
 
 
 def _matrix_pair(nodes, i, values, conversions):
@@ -936,7 +937,10 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
     """Join only private image edges. Preserve fan-out and typed queue ports."""
     encoded = {}
     if fuse:
+        stages, ports, uses = stages.copy(), ports.copy(), uses.copy()
+        prepared = pad_skips(compiler, stages, ports, uses)
         stages, ports, encoded = _combine(compiler, stages, ports, uses)
+        encoded.update((i, prepared[p[-1]]) for i, p in enumerate(ports) if p[-1] in prepared)
     payloads, banks, chains = [], {}, []
     start = 0
     while start < len(stages):

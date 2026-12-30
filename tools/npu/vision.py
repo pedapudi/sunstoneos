@@ -196,6 +196,63 @@ def align(n):
     return (n + 255) & ~255
 
 
+def pad_skips(compiler, stages, ports, uses):
+    """Share a channel-padded skip with a private residual projection."""
+    prepared = {}
+    for i, (add, _) in enumerate(stages):
+        if i < 3 or add[1] not in ('add-i8', 'add-u8'):
+            continue
+        signed = add[1] == 'add-i8'
+        kind = 'conv-i8' if signed else 'conv'
+        border = 'channels' + add[1][-3:]
+        # The pad may precede or follow the projection. Expose the same
+        # input to both Add and the first filter, preserving Add port order.
+        end = i - (stages[i-1][0][1] == border)
+        start = end
+        while (start and stages[start-1][0][1] == kind and uses[ports[start-1][-1]] == 1
+               and (start == end or ports[start-1][-1] == ports[start][0])):
+            start -= 1
+        skip = end if end < i else start-1
+        if (end - start < 2 or skip < 0 or stages[skip][0][1] != border
+                or stages[end-1][0][-1] in ('maxpool', 'maxpool3')):
+            continue
+        x, y = ports[skip]
+        pad, _ = stages[skip]
+        cmd, data = stages[start]
+        if (uses[x] != 2 or uses[y] != 1 or ports[start][0] != x
+                or set(ports[i][:-1]) != {y, ports[end-1][-1]}
+                or cmd[10 if signed else 12:] != ['1', '0', '1']
+                or cmd[2:5] != pad[2:5] or cmd[6:8] != pad[7:9] or pad[8] != pad[9]):
+            continue
+        w, h, inputs, outputs = map(int, cmd[2:6])
+        left, right = map(int, pad[5:7])
+        extra = left + right
+        # Widening adds weights, input reads and MACs. A fused Add avoids
+        # writing and reading the projected image at the end of the chain.
+        cost = w*h*outputs + (outputs + w*h)*MAC_PER_BYTE
+        if not extra or inputs + extra >= 1 << 14 or extra*cost >= 2*w*h*(inputs + extra)*MAC_PER_BYTE:
+            continue
+        # A weight at its zero point contributes nothing to either the
+        # accumulator or the input-zero correction folded into the bias.
+        zero = bytes([0 if signed else int(cmd[9])])
+        weights = b''.join(zero*left + data[j:j+inputs] + zero*right
+                           for j in range(0, inputs*outputs, inputs))
+        payload = weights + data[inputs*outputs:]
+        candidate = [*cmd[:4], str(inputs + extra), *cmd[5:]]
+        model = try_encode(compiler, candidate, payload)
+        if not model or len(sections_of(model)[7]) != 192:
+            continue
+        result = ports[start][-1]
+        prepared[result] = model
+        stages[start] = candidate, payload
+        ports[start] = [y, result]
+        if skip == end:
+            stages.insert(start, stages.pop(skip))
+            ports.insert(start, ports.pop(skip))
+        uses[x], uses[y] = 1, 2
+    return prepared
+
+
 def padded_filter(compiler, previous, pad):
     """Absorb a border of zero-valued channels into a private producer."""
     cmd, data = previous
