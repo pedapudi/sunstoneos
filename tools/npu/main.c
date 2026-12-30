@@ -341,6 +341,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         free(indices);
         return len;
     }
+    if (n == 2 && !strcmp(a[0], "compact")) return npu_compact(b, number(a[1]));
     int cumprod = !strcmp(a[0], "cumprod");
     if (n >= 6 && n <= 11 && (cumprod || !strcmp(a[0], "cumsum") || !strcmp(a[0], "topk"))) {
         uint32_t sizes[6];
@@ -1355,6 +1356,7 @@ int main(int argc, char **argv)
               "npucc compile reduce-f32 sum|mean|max|min|prod|argmax[-last]|argmin[-last] DIMS... to DIMS... [inner=N]\n"
               "npucc compile reduce-{i32,u32,i64,u64} sum DIMS... to DIMS... [inner=N]\n"
               "npucc compile topk TYPE AXIS K LARGEST DIMS...\n"
+              "npucc compile compact LENGTH\n"
               "npucc compile cumsum|cumprod TYPE AXIS REVERSE EXCLUSIVE DIMS...\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
               "npucc compile softmax-f32 DIMS... [cols=N] [round=f16|bf16]\n"

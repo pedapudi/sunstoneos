@@ -401,7 +401,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
         return [['compile', n.op_type.lower(), *map(str, a), 'x', *map(str, b), 'f16']], None
     if not graph.input or (n.op_type not in _VIEWS and n.op_type not in REDUCTIONS
                            and n.op_type not in ('Gather', 'GatherND', 'GatherElements', 'Slice', 'Expand',
-                                                 'Cast', 'BitCast', 'Concat', 'CumSum', 'CumProd', 'TopKIndices',
+                                                 'Cast', 'BitCast', 'Concat', 'CumSum', 'CumProd', 'TopKIndices', 'Compact',
                                                  'Scatter', 'ScatterND', 'ScatterElements')):
         return
     x, y = graph.input[0], graph.output[0]
@@ -433,6 +433,10 @@ def typed(graph, ranges, formats, conversions, operands, version):
                     break
             return [cmd], None
         return
+    if n.op_type == 'Compact':
+        if len(graph.input) != 1 or fmt != 'i32' or out != fmt or len(shape(x)) != 1 or shape(y) != shape(x):
+            raise ValueError('expected a 1D INT32 mask for compaction')
+        return [['compile', 'compact', str(shape(x)[0])]], None
     if n.op_type == 'TopKIndices':
         attrs = {a.name: a.i for a in n.attribute}
         axis, largest = attrs.get('axis', -1), attrs.get('largest', 1)
@@ -962,7 +966,7 @@ def quant_layout(src, params, attrs, version):
     return axis, 0, broadcast
 
 
-def lower_math(model, scale_casts, byte, clz, counts):
+def lower_math(model, scale_casts, byte, private_ops, counts):
     """Use ordinary ONNX nodes so these formulas share broadcasting, fusion and reductions."""
     import numeric
     version = model.opset_import[0].version
@@ -993,7 +997,7 @@ def lower_math(model, scale_casts, byte, clz, counts):
         if op == 'Clz':
             # Borrow a shape-preserving UINT64 schema that survives alias
             # removal and shape folding. Only private results are replaced.
-            clz.add(dst)
+            private_ops[dst] = ('BitwiseNot', 'Clz')
             op = 'BitwiseNot'
         result.append(helper.make_node(op, args, [dst], **attrs))
         return dst

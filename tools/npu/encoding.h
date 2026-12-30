@@ -102,6 +102,7 @@ size_t npu_topk(struct npu_buffer, unsigned format, unsigned rank, const uint32_
 size_t npu_scatter(struct npu_buffer out, struct npu_scatter);
 /* Axis zero is innermost. Accumulate sums (product=0) or products
  * (product=1) in order, wrapping integer arithmetic. */
+size_t npu_compact(struct npu_buffer, uint32_t length);
 size_t npu_scan(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes,
                 unsigned axis, unsigned reverse, unsigned exclusive, unsigned product);
 /* One wrapping integer sum per [outer, inner] slice (contiguous when inner=1). */

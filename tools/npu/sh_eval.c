@@ -74,7 +74,9 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
     if (!width || y >= height || pitch < width*cell || pitch % cell || base % cell ||
         base < v->base || base - v->base >= v->bytes || (explicit_base && coord[2] != coord[3])) return 0;
     if (pitch != width*cell && !(explicit_base && cell == 4 && desc[2] == 0x10001)) return 0;
-    if (!store) memset(data, 0, sizeof(vec));
+    /* A signed index load writes X only. Wide Gather keeps the column
+     * in Z of the same register across the high-word load. */
+    if (!store) memset(data, 0, type == S32 ? sizeof(u32) : sizeof(vec));
     /* The byte kernels and implicit images rely on horizontal clipping.
      * Explicit word kernels branch around padded threads before access. */
     if (x >= width) {

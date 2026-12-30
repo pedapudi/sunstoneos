@@ -34,7 +34,7 @@ def _is_dynamic_output(value_info, expected_rank, dyn_axis, fixed_dims, expected
     return True
 
 
-def lower(model):
+def lower(model, private_ops):
     """Rewrite terminal dynamic-axis NonZero and Compress outputs to upper-bounded
     static outputs paired with hidden UINT32 scalar counts.
 
@@ -146,35 +146,17 @@ def lower(model):
             return emit('Slice', src, starts=[start], ends=[end], axes=[axis], dst=dst)
         return emit('Slice', src, vector([start]), vector([end]), vector([axis]), dst=dst)
 
-    def compact_indices(mask_1d, length, count_name):
+    def compact_indices(mask_1d, count_name):
         """Return (selected_indices, idx_dtype) in stable ascending order with exact UINT32 scalar count."""
         flag = emit('Cast', mask_1d, to=T.INT32)
-        if version >= 11:
-            # Stable bijection 0..L-1 -> 0..L-1: Trues map to 0..count-1 in order,
-            # Falses map to count..L-1 in order. Zero duplicate or out-of-bounds indices.
-            inclusive = emit('CumSum', flag, lit(0, T.INT32), exclusive=0)
-            count_vec = slice_axis(inclusive, length - 1, length, 0)
-            count_i32 = emit('Reshape', count_vec, vector([]))
-            emit('Cast', count_i32, to=T.UINT32, dst=count_name)
-            if length <= 65535:  # Inline a single ramp within the shader row width.
-                ramp = vector(range(length), T.INT32)
-            else:
-                ones = emit('Expand', vector([1], T.INT32), vector([length]))
-                ramp = emit('CumSum', ones, lit(0, T.INT32), exclusive=1)
-            pos_true = emit('Sub', inclusive, lit(1, T.INT32))
-            pos_false = emit('Add', count_i32, emit('Sub', ramp, inclusive))
-            dst_idx = emit('Where', mask_1d, pos_true, pos_false)
-            selected = emit('ScatterElements', ramp, dst_idx, ramp, axis=0)
-            return selected, T.INT32
-        count_i32 = emit('ReduceSum', flag, axes=[0], keepdims=0)
-        emit('Cast', count_i32, to=T.UINT32, dst=count_name)
-        scores = emit('Cast', mask_1d, to=T.FLOAT)
-        top_val, selected = fresh(), fresh()
-        if version < 10:
-            nodes.append(helper.make_node('TopK', [scores], [top_val, selected], k=length))
+        if version >= 13:
+            count = emit('ReduceSum', flag, vector([0]), keepdims=0)
         else:
-            nodes.append(helper.make_node('TopK', [scores, vector([length])], [top_val, selected]))
-        return selected, T.INT64
+            count = emit('ReduceSum', flag, axes=[0], keepdims=0)
+        emit('Cast', count, to=T.UINT32, dst=count_name)
+        selected = emit('Sign', flag)
+        private_ops[selected] = ('Sign', 'Compact')
+        return selected
 
     rewritten_outputs = set()
     for idx, n in enumerate(rg.node):
@@ -204,13 +186,12 @@ def lower(model):
                 rg.initializer.append(helper.make_tensor(zeros, T.INT64, out_shape, [0] * len(dims)))
                 emit('Identity', zeros, dst=y)
                 continue
-            selected, idx_dtype = compact_indices(mask_1d, capacity, count_name)
+            selected = compact_indices(mask_1d, count_name)
             if len(dims) == 1:
-                if idx_dtype != T.INT64:
-                    selected = emit('Cast', selected, to=T.INT64)
+                selected = emit('Cast', selected, to=T.INT64)
                 emit('Reshape', selected, vector([1, capacity]), dst=y)
                 continue
-            cur = selected if idx_dtype == T.INT32 else emit('Cast', selected, to=T.INT32)
+            cur = selected
             rows = []
             for size in reversed(dims[1:]):
                 if size == 1:
@@ -245,7 +226,7 @@ def lower(model):
                 else:
                     slice_axis(src, 0, 1, gather_axis, dst=y)
                 continue
-            selected, _ = compact_indices(mask_1d, capacity, count_name)
+            selected = compact_indices(mask_1d, count_name)
             if x in constants and x_type in (T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL):
                 gathered = emit('Gather', emit('Cast', src, to=T.INT32), selected, axis=gather_axis)
                 emit('Cast', gathered, to=x_type, dst=y)

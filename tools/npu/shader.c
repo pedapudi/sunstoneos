@@ -2473,6 +2473,56 @@ u32 shader_scan(unsigned format, u32 count, const u32 *sizes, unsigned axis,
     return instructions*16;
 }
 
+/* One serial thread scans length int32 flags in ascending order, writes
+ * each selected index into the output prefix and fills the remaining
+ * capacity with zeros. Every slot is written once and stays in bounds. */
+u32 shader_compact(u32 length, u32 *code, u32 *state)
+{
+    enum { ONE = SP_BASE+16, SPAN = SP_BASE+19 };
+    enum { IDX = 1, SAMPLE = 2, OUT_END = 3 };
+    if (!length || length > UINT32_MAX / 4 || !code || !state) return 0;
+    u32 bytes = 4 * length;
+    u32 *start = spatial_branch(code, GE, 0, ONE, 0);
+    u32 *p = coordinate(start, MOV, 0, -1, -1, SP_BASE+4*INPUT);
+    p = coordinate(p, MOV, 1, -1, -1, SP_BASE+4*OUTPUT);
+    p = word_imm(p, MOV, 2, -1, 0);
+    p = coordinate(p, ADD, 3, 0, -1, SPAN);
+    p = coordinate(p, ADD, 4*OUT_END, 1, -1, SPAN);
+    p = coordinate(p, MOV, 4*IDX, -1, -1, 2);
+
+    u32 loop = (p-code)/4;
+    p = scan_io(p, INPUT, SAMPLE, 0);
+    u32 *skip = p;
+    p = spatial_branch(p, EQ, 4*SAMPLE, 2, 0);
+    p = scan_io(p, OUTPUT, IDX, 0);
+    p = word_imm(p, ADD, 1, 1, 4);
+    skip[3] |= (p-code)/4 << 7;
+    p = word_imm(p, ADD, 0, 0, 4);
+    p = word_imm(p, ADD, 4*IDX, 4*IDX, 1);
+    p = spatial_branch(p, NE, 0, 3, loop);
+
+    u32 *done = p;
+    p = spatial_branch(p, EQ, 1, 4*OUT_END, 0);
+    p = coordinate(p, MOV, 4*IDX, -1, -1, 2);
+    u32 tail = (p-code)/4;
+    p = scan_io(p, OUTPUT, IDX, 0);
+    p = word_imm(p, ADD, 1, 1, 4);
+    p = spatial_branch(p, NE, 1, 4*OUT_END, tail);
+
+    u32 instructions = (p-code)/4;
+    if (instructions > 32) return 0;
+    code[3] |= instructions << 7;
+    done[3] |= instructions << 7;
+
+    p = shader_prologue(state);
+    for (u32 port = INPUT; port <= OUTPUT; port += 2)
+        p = plane_state(p, port, 4, length);
+    p = shader_uniform(p, 16, (u32[]){1, 0, 4, bytes});
+    p = shader_uniform(p, 20, (u32[]){length, 0, 0, bytes});
+    shader_dispatch_group(shader_setup(p), instructions, OUT_END+1, 1, 1, 1, 1, 1, 1);
+    return instructions*16;
+}
+
 /* Sort (key, index) pairs so that either direction retains the first tie.
  * The index occupies x, the low and high key words occupy y and z.
  * Compare unsigned words from least to most significant. */

@@ -1718,6 +1718,20 @@ static int topk(const struct run *r)
     return 1;
 }
 
+static int compact(const struct run *r)
+{
+    uint32_t length = r->x->sizes[0];
+    if (!matches(r, npu_compact(r->canonical, length))) return 0;
+    uint32_t used = 0;
+    for (uint32_t i = 0; i < length; ++i) {
+        uint32_t flag;
+        memcpy(&flag, r->input + 4*i, sizeof flag);
+        if (flag) memcpy(r->output + 4*used++, &i, sizeof i);
+    }
+    memset(r->output + 4*used, 0, 4*(length - used));
+    return 1;
+}
+
 static int scan(const struct run *r, int reduce, int product)
 {
     const struct nbg_tensor *x = r->x;
@@ -2055,6 +2069,7 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
             if (!memcmp(layer.data, "SoftmaxQ31", sizeof "SoftmaxQ31")) return softmax_q31(&r);
             if (!memcmp(layer.data, "TopK", sizeof "TopK")) return topk(&r);
             if (!memcmp(layer.data, "Slice", sizeof "Slice")) return reverse_slice(&r);
+            if (!memcmp(layer.data, "Compact", sizeof "Compact")) return compact(&r);
             if (!memcmp(layer.data, "CumSum", sizeof "CumSum")) return scan(&r, 0, 0);
             if (!memcmp(layer.data, "CumProd", sizeof "CumProd")) return scan(&r, 0, 1);
             if (!memcmp(layer.data, "ReduceSum", sizeof "ReduceSum")) return scan(&r, 1, 0);

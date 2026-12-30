@@ -429,6 +429,12 @@ assert run('emulate', graph, data=table.tobytes() + indices.tobytes()) == expect
 run('compile', 'gather-i64', 'i32', 0, 1, 1, 2**29, reject=True)  # index byte overflow
 run('compile', 'gather-i32', 'i64', 0, 1, 1, 2**29, reject=True)  # output byte overflow
 
+# The high word of a signed index shares its register with the column.
+rows = np.arange(30, dtype='<f4').reshape(6, 5)
+graph.write_bytes(run('compile', 'gather-i64', 'f32', 0, 2, *rows.shape, 2))
+data = rows.tobytes() + np.array([3, -1], '<i8').tobytes()
+assert run('emulate-binary', 5000, graph, data=data) == rows[[3, -1]].tobytes()
+
 # Gathering binary64 moves both halves, including signed zero and NaN payloads.
 words = np.array([0x8000000000000000, 0x7ff8000000000003, 0x3ff0000000000001], '<u8')
 idx = np.array([1, -1, 0], '<i4')
@@ -1947,8 +1953,9 @@ else:
         variable = d / 'unknown-count'
         compile_sequence(model, None, work / 'npucc', variable, fuse=True)
         assert 'npu_model_rows' in model_header(variable)
-        for live in (mask, ~mask, np.zeros_like(mask)):
+        for live in (mask, ~mask, np.zeros_like(mask), np.ones_like(mask)):
             got = emulate(variable, work / 'npucc', feeds | dict(mask=live), steps=5000000)
+            assert got == emulate(variable, work / 'npucc', feeds | dict(mask=live))
             assert got == dict(coords=np.array(np.nonzero(live), '<i8').tobytes(),
                                kept=items[live.ravel()].tobytes())
 

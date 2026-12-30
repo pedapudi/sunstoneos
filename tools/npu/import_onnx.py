@@ -856,7 +856,7 @@ def _new_nodes(graph):
         return name
 
     def literal(x, dtype=T.INT64):
-        key = (x, dtype)
+        key = (x, math.copysign(1.0, x), dtype) if isinstance(x, float) else (x, dtype)
         if key not in params:
             params[key] = fresh()
             dims, data = ([len(x)], x) if isinstance(x, tuple) else ([], [x])
@@ -1538,7 +1538,109 @@ def _guard_logcumsumexp(graph):
     graph.node.extend(nodes)
 
 
-def expand_standard(model, scale_casts, clz, counts):
+def _lower_shrink(graph, version, byte):
+    """Lower Shrink to typed comparisons and shifts before lower_math."""
+    from onnx import TensorProto as T, helper
+
+    if version < 9:
+        raise ValueError('Shrink requires opset 9 or later')
+    import numpy as np
+    narrow_int = (T.INT8, T.UINT8, T.INT16, T.UINT16)
+    types = {v.name: v.type.tensor_type.elem_type for v in (*graph.input, *graph.value_info, *graph.output)
+             if v.type.HasField('tensor_type') and v.type.tensor_type.elem_type}
+    types.update((t.name, t.data_type) for t in graph.initializer)
+    nodes, _, literal, emit = _new_nodes(graph)
+    for n in graph.node:
+        if n.op_type != 'Shrink' or n.output[0] in byte:
+            nodes.append(n)
+            continue
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if len(n.input) != 1 or len(n.output) != 1 or not n.input[0] or not n.output[0] or set(attrs) - {'bias', 'lambd'}:
+            raise ValueError('invalid Shrink ports or attributes')
+        bias = float(attrs.get('bias', 0.0))
+        lambd = float(attrs.get('lambd', 0.5))
+        if not math.isfinite(bias) or not math.isfinite(lambd):
+            raise ValueError('Shrink requires finite bias and lambd')
+        x, y = n.input[0], n.output[0]
+        dtype = types.get(x)
+        if dtype in (T.FLOAT, T.FLOAT16, T.BFLOAT16, T.DOUBLE):
+            calc = T.DOUBLE if dtype == T.DOUBLE else T.FLOAT
+            src = x if dtype == calc else emit('Cast', x, to=calc)
+            zero = literal(0.0, calc)
+            neg_lambd = 0.0 if lambd == 0.0 else -lambd
+            no_bias = bias == 0.0 and lambd >= 0.0
+            pos_val = src if no_bias else emit('Sub', src, literal(bias, calc))
+            pos = emit('Where', emit('Greater', src, literal(lambd, calc)), pos_val, zero)
+            neg_val = src if no_bias else emit('Add', src, literal(bias, calc))
+            out = emit('Where', emit('Less', src, literal(neg_lambd, calc)), neg_val, pos)
+            if dtype != calc:
+                out = emit('Cast', out, to=dtype)
+        elif dtype in (*narrow_int, T.INT32, T.UINT32, T.INT64, T.UINT64):
+            bounds = np.iinfo(helper.tensor_dtype_to_np_dtype(dtype))
+            lo, hi = bounds.min, bounds.max
+            wide = None
+
+            def add_int(d):
+                nonlocal wide
+                if not d:
+                    return x
+                if lo <= d <= hi:
+                    op, mag = 'Add', d
+                elif lo <= -d <= hi:
+                    op, mag = 'Sub', -d
+                else:
+                    raise ValueError('Shrink bias exceeds integer type range')
+                if version < 14 and dtype in narrow_int:
+                    if wide is None:
+                        wide = emit('Cast', x, to=T.INT32)
+                    return emit('Cast', emit(op, wide, literal(mag, T.INT32)), to=dtype)
+                return emit(op, x, literal(mag, dtype))
+
+            def add_real(delta, x_lo, x_hi):
+                if delta == 0.0:
+                    return x
+                if delta.is_integer():
+                    return add_int(int(delta))
+                # Truncate x + delta toward zero without floating promotion.
+                f = math.floor(delta)
+                if x_hi < -f:
+                    return add_int(f + 1)
+                if x_lo >= -f:
+                    return add_int(f)
+                return emit('Where', emit('Less', x, literal(-f, dtype)), add_int(f + 1), add_int(f))
+
+            # For integer x, x > lambd iff x > floor(lambd) and x < -lambd iff x < -floor(lambd).
+            hi_thr = math.floor(lambd)
+            lo_thr = -hi_thr
+            if lo_thr > hi:
+                out = add_real(bias, lo, hi)
+            else:
+                if hi_thr >= hi:
+                    pos = None
+                else:
+                    pos_val = add_real(-bias, max(lo, hi_thr + 1, lo_thr), hi)
+                    if max(lo, lo_thr) > hi_thr:
+                        pos = pos_val
+                    else:
+                        pos = emit('Where', emit('Greater', x, literal(hi_thr, dtype)), pos_val, literal(0, dtype))
+                if lo_thr <= lo:
+                    out = pos if pos is not None else emit('Where', emit('Less', x, x), x, literal(0, dtype))
+                else:
+                    neg_val = add_real(bias, lo, lo_thr - 1)
+                    if pos is None:
+                        pos = literal(0, dtype)
+                    out = emit('Where', emit('Less', x, literal(lo_thr, dtype)), neg_val, pos)
+        else:
+            raise ValueError('unsupported Shrink tensor type')
+        if nodes and nodes[-1].output == [out]:
+            nodes[-1].output[0] = y
+        else:
+            nodes.append(helper.make_node('Identity', [out], [y]))
+    del graph.node[:]
+    graph.node.extend(nodes)
+
+
+def expand_standard(model, scale_casts, private_ops, counts):
     """Expand standard function bodies at the imported opset, preserving native lowerings."""
     import onnx
     from onnx import defs, inliner
@@ -1571,7 +1673,7 @@ def expand_standard(model, scale_casts, clz, counts):
             _lower_controls(model.graph, controls)
     if version >= 8:
         model = _empty_inputs(model)
-    lower = _PROMOTE | _QUANT | {'Slice', 'Dropout'}
+    lower = _PROMOTE | _QUANT | {'Slice', 'Dropout', 'Shrink'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain
                  and s.name not in lower and (s.has_function or s.has_context_dependent_function)}
     recurrent = {'RNN', 'GRU', 'LSTM'}
@@ -1652,6 +1754,11 @@ def expand_standard(model, scale_casts, clz, counts):
             model = onnx.version_converter.convert_version(model, 26)
         except RuntimeError as exc:
             raise ValueError('cannot promote this graph to the BitCast opset') from exc
+    if any(n.op_type == 'Shrink' and (not byte or n.output[0] not in byte) for n in model.graph.node):
+        onnx.checker.check_model(model)
+        model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+        model.ir_version = max(model.ir_version, 4)
+        _lower_shrink(model.graph, model.opset_import[0].version, byte or ())
     if conversions or any(n.op_type in lower and (version >= 9 or n.op_type in ('Upsample', 'Dropout'))
                           for n in model.graph.node):
         onnx.checker.check_model(model)
@@ -1659,11 +1766,11 @@ def expand_standard(model, scale_casts, clz, counts):
         g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))
         if g is not model.graph:
             model.graph.CopyFrom(g)
-        return lower_math(model, scale_casts, byte or (), clz, counts)
+        return lower_math(model, scale_casts, byte or (), private_ops, counts)
     return model
 
 
-def checked_graph(model, infer=False, clz=None):
+def checked_graph(model, infer=False, private_ops=None):
     import onnx
 
     graph = model.graph
@@ -1679,13 +1786,14 @@ def checked_graph(model, infer=False, clz=None):
     if infer:
         graph = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True).graph
     graph = _fold_shapes(model, _canonical_graph(graph))
-    if clz:
-        # Keep the private instruction out of both ONNX inference passes.
+    if private_ops:
+        # Borrow shape-preserving schemas until ONNX has inferred all types.
         for node in graph.node:
-            if node.output[0] in clz:
-                if node.op_type != 'BitwiseNot':
-                    raise ValueError('lost leading-zero instruction during shape inference')
-                node.op_type = 'Clz'
+            if node.output[0] in private_ops:
+                schema, op = private_ops[node.output[0]]
+                if node.op_type != schema:
+                    raise ValueError(f'lost {op} during shape inference')
+                node.op_type = op
     return graph
 
 

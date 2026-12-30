@@ -1820,6 +1820,25 @@ size_t npu_scatter(struct npu_buffer out, struct npu_scatter s)
     return seal(&g);
 }
 
+size_t npu_compact(struct npu_buffer out, u32 length)
+{
+    if (!length || length > UINT32_MAX / 4) return 0;
+    u32 code[32*4] = {0}, setup[SCAN_STATE_WORDS];
+    u32 bytes = shader_compact(length, code, setup);
+    if (!bytes || bytes > sizeof code) return 0;
+    struct graph g = {0};
+    u32 *state = shader_graph(&g, out, "Compact", 1, sizeof setup, bytes,
+                              sizeof setup - (74-5)*4, NULL, 0, 0, 0, 0, 1);
+    if (!state) return 0;
+    memcpy(g.coeff, code, (bytes+255) & ~255u);
+    memcpy(state, setup, sizeof setup);
+    tensor(g.input, 1, 1, 0, EX_I32, 0, 0x3f800000, 0, "input/output[0]");
+    tensor(g.output, 1, 1, 0, EX_I32, 0, 0x3f800000, 0, "uid_1_out_0");
+    extents(g.input, 1, &length);
+    extents(g.output, 1, &length);
+    return seal(&g);
+}
+
 static size_t scan(struct npu_buffer out, unsigned format, unsigned rank, const u32 *sizes,
                    unsigned axis, unsigned reverse, unsigned exclusive, unsigned product,
                    unsigned out_rank, const u32 *result, u32 inner)
