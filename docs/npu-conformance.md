@@ -107,6 +107,14 @@ The binary consumed 12 bytes of FP16. A UINT64 product used INT32 ports.
 Both graphs decoded, but only the Cast passed the loader. Decoding
 alone does not establish that a graph can run.
 
+The native compiler built all twelve small source graphs that produced
+SDK binaries in this comparison. With one input set per graph, native
+emulation matched 184 elements across 16 outputs. Compare integer values
+exactly and floats with absolute tolerance 10⁻⁶ and relative tolerance
+10⁻⁵ against LiteRT or independent NumPy calculations. The largest absolute
+error was 4.77 × 10⁻⁷ in local response normalization. Three SDK binaries
+(multiple activations, TopK and the narrowed product) failed OS admission.
+
 For LiteRT `FLOOR_MOD` the SDK simulator returned +1.5 for +5.5 and −2.
 Floor division gives a quotient of −3 and a remainder of −0.5, as in
 the LiteRT interpreter and native implementation. The simulator's
@@ -139,6 +147,12 @@ gathered order. The 45% improvement applies to this batch. The largest
 direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
+
+[Run 1798621048277101799-85909ad7](evidence/npu.jsonl) on 3-1 sign-extended
+65,537 elements each from INT8, INT16 and INT32 to INT64. A split launch
+guards the last row against transfers beyond the port. All 1,572,888
+bytes matched in 4,014 µs across six linked graphs. The host instruction
+interpreter also checked the three unsigned input widths and booleans.
 
 On 3-1, [run 1798619346029786365-6a1c8afd](evidence/npu.jsonl) matched
 all 800 bytes of eight outputs from a single submission of 75 graphs

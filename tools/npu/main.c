@@ -989,18 +989,21 @@ static int inspect_pack(FILE *f, long end, const uint8_t *head)
     if (!count || count > ((size_t)end - 16) / 16) goto invalid;
     size_t index_bytes = 16 + 16 * count;
     index = malloc(index_bytes);
-    if (!index) goto failed;
+    if (!index) goto allocation;
     memcpy(index, head, 16);
     /* The OS check reads only index entries and bounds each payload by end. */
-    if (fread(index + 16, 1, index_bytes - 16, f) != index_bytes - 16 ||
-        os_npu_index_check(index, end, count, 0) != OS_NPU_INDEX_OK) goto invalid;
+    if (fread(index + 16, 1, index_bytes - 16, f) != index_bytes - 16) {
+        fputs("Cannot read graph pack index.\n", stderr);
+        goto failed;
+    }
+    if (os_npu_index_check(index, end, count, 0) != OS_NPU_INDEX_OK) goto invalid;
     for (unsigned i = 0; i < count; ++i) {
         uint64_t offset, bytes;
         os_npu_index_entry(index, i, &offset, &bytes);
         if (bytes > graph_bytes) graph_bytes = bytes;
     }
     buf = malloc(graph_bytes);
-    if (!buf) goto failed;
+    if (!buf) goto allocation;
     for (unsigned i = 0; i < count; ++i) {
         uint64_t offset, bytes;
         os_npu_index_entry(index, i, &offset, &bytes);
@@ -1014,14 +1017,19 @@ static int inspect_pack(FILE *f, long end, const uint8_t *head)
         ++payloads;
         for (unsigned k = 0; k < m.header.operation_count; ++k) {
             struct nbg_operation op;
-            if (!nbg_model_operation(&m, k, &op)) goto failed;
+            if (!nbg_model_operation(&m, k, &op) || (op.kind >= 9 && op.kind != 0xffff)) {
+                fprintf(stderr, "Invalid operation %u in graph %u.\n", k, i);
+                goto failed;
+            }
             if (op.kind == 0xffff) continue; /* INIT */
-            if (op.kind >= 9) goto failed;
             ++engines[op.kind];
             ++operations;
         }
     }
-    if (fseek(f, 0, SEEK_END) || ftell(f) != end) goto invalid;
+    if (fseek(f, 0, SEEK_END) || ftell(f) != end) {
+        fputs("Cannot confirm graph pack size after inspection.\n", stderr);
+        goto failed;
+    }
     free(buf);
     free(index);
     return printf("registrations=%" PRIu64 " payloads=%" PRIu64 " operations=%" PRIu64
@@ -1031,6 +1039,9 @@ static int inspect_pack(FILE *f, long end, const uint8_t *head)
                   count,payloads,operations,engines[2],engines[8],engines[6],engines[7],engines[1],
                   graph_bytes,tensor_bytes) > 0 &&
            !fflush(stdout);
+allocation:
+    perror("Cannot allocate graph pack buffer");
+    goto failed;
 invalid:
     fputs("Invalid graph pack index.\n", stderr);
 failed:
