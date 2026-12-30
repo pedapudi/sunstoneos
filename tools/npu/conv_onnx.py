@@ -305,9 +305,12 @@ def lower_windows(graph):
             and kh == kw == 3 and dx == dy == 1 and sx == sy <= 2
             and max(pads) <= 1 and w >= 4 and max(w, h, c) <= 65535):
         return []
-    # Direct 5x5 depthwise reads unpadded images. Pre-pad once when needed.
+    # Direct 5x5 depthwise supports native boundary padding up to two pixels per edge.
+    # Pre-pad only when explicit padding exceeds the native 2-pixel halo.
     if (exact and x.elem_type == TensorProto.INT8 and groups == c == out
             and kh == kw == 5 and dx == dy == 1 and sx == sy <= 2):
+        if max(pads) <= 2 and max(w, h, c) <= 65535 and w * h * c < 2**32:
+            return []
         need_h, need_w = (oh - 1) * sy + 5, (ow - 1) * sx + 5
         reuse = not (pads[0] or pads[1]) and h >= need_h and w >= need_w and max(w, h) <= 65535
         ph, pw = (h, w) if reuse else (need_h, need_w)
@@ -835,10 +838,10 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, pac
             pointwise = groups in (1, outputs) and not channels % groups and (k, pads, stride) == (1, [0]*4, 1)
             direct = (dtype == TensorProto.INT8 and groups == channels == outputs
                       and ((k == 3 and width >= 4)
-                           or (k == 5 and pads == [0]*4 and min(width, height) >= 5
+                           or (k == 5 and max(pads) <= 2
                                and max(width, height, channels) <= 65535)))
             if not pointwise and not direct:
-                raise ValueError('expected packed Q31 groups or a direct depthwise 3x3 or unpadded 5x5')
+                raise ValueError('expected packed Q31 groups or a direct depthwise 3x3 or 5x5')
         elif groups != 1 and (groups != channels or outputs != channels or count != 1):
             raise ValueError('expected a single depthwise Conv with one filter per channel')
         if (attrs.pop('kernel_shape', [k]*2) != [k]*2

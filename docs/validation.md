@@ -247,9 +247,9 @@ rather than whole compilation databases.
 ## Apply the shared check policy
 
 Run standalone Python checks with `~/.cache/sunstoneos/venv/bin/python`
-([`checks/host-requirements.txt`](../checks/host-requirements.txt)), except NPU
-compiler/simulator checks which run in the pinned container
-([npu-compiler.md](npu-compiler.md)). [`checks/harness.py`](../checks/harness.py)
+([`checks/host-requirements.txt`](../checks/host-requirements.txt)), including the native
+NPU toolkit. Only comparisons that invoke the pinned SDK need its
+[container](npu-compiler.md#pinned-host-compiler-image). [`checks/harness.py`](../checks/harness.py)
 and its companion modules share the following conventions.
 
 - **Assertions enabled.** Importing `harness` under `python3 -O` or

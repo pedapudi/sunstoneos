@@ -61,15 +61,13 @@ enum { NPU_CONV_OUTPUTS = (1 << 14) - 1, NPU_CONV_WEIGHTS = (512 - 96) * 1024 * 
        NPU_CONV_SINGLE = 2 * NPU_CONV_WEIGHTS + 3 * 4 * NPU_CONV_OUTPUTS };
 
 /* Return the coefficient byte count or zero. The descriptor and coefficients
- * go directly into the caller's graph. Discard partial results on failure. */
+ * go directly into the caller's graph. When resident is non-null,
+ * reserve the accumulator in SRAM and return its offset through resident.
+ * Discard partial results on failure. */
 uint32_t npu_conv_lower(const struct npu_conv *, uint32_t descriptor[48],
-                        uint8_t *coeff, uint32_t capacity, uint32_t *sram);
+                        uint8_t *coeff, uint32_t capacity, uint32_t *sram, uint32_t *resident);
 /* Retain the filter stream when only the image geometry changes. */
 int npu_conv_layout(const struct npu_conv *, uint32_t descriptor[48], uint32_t bytes, uint32_t *sram);
-/* After npu_conv_lower, place one accumulator bank above the caches.
- * Pass the returned coefficient size. Return the SRAM offset or zero. */
-uint32_t npu_conv_resident(const struct npu_conv *, uint32_t descriptor[48],
-                           uint32_t bytes, uint32_t *sram);
 /* Guaranteed output channels per independent bank, or zero. */
 unsigned npu_conv_resident_block(const struct npu_conv *);
 unsigned npu_conv_block(const struct npu_conv *);

@@ -714,12 +714,10 @@ static int scale_code(const struct run *r, unsigned runtime, const struct nbg_sp
         memcpy(&bits, runtime == 2 ? r->input+r->x->logical_bytes+j : gain->data+j%gain->bytes, 4);
         unsigned e = bits >> 23;
         if (e >= 255) return 0;
-        uint64_t product = (x < 0 ? -(int64_t)x : x) * ((bits & 0x7fffff) | 0x800000);
-        unsigned shift = e < 94 ? 56 : e > 135 ? 15 : 150-e;
-        uint64_t q = product >> shift, half = UINT64_C(1) << (shift-1);
-        uint64_t remainder = product - (q << shift);
-        q += remainder > half || (remainder == half && (q & 1));
-        float value = (x < 0 ? -1 : 1) * (int)(q > 255 ? 255 : q);
+        /* At gain >= 256 every nonzero sum saturates. Bound the gain
+         * so npu_rescale always shifts the significand to the right. */
+        int64_t q = npu_rescale(x, e >= 135 ? 135u << 23 : bits);
+        float value = q < -255 ? -255 : q > 255 ? 255 : q;
         memcpy(r->output+j, &value, 4);
     }
     return 1;

@@ -19,7 +19,7 @@ uint32_t npu_subsample2_lower(const struct npu_conv c[2], uint32_t descriptors[9
         stage.pads = (struct npu_conv_pads){1,1,1,1};
         stage.stride = 2;
         uint32_t *d = descriptors + i * 48, end;
-        uint32_t size = npu_conv_lower(&stage, d, coeff + used, capacity - used, &end);
+        uint32_t size = npu_conv_lower(&stage, d, coeff + used, capacity - used, &end, NULL);
         if (!size) return 0;
         ranges[2*i] = used;
         ranges[2*i+1] = size;

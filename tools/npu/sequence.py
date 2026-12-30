@@ -1003,10 +1003,15 @@ def _combine(compiler, stages, ports, uses):
                 result[-1] = ([*previous[:-2], *cmd[6:8], 'out-u8'], weights)
                 names[-1] = [names[-1][0], args[-1]]
                 continue
-            if previous[1] == 'requant-i8' and previous[5:7] == cmd[3:5]:
-                result[-1] = (['compile', 'requant-u8', *previous[2:5], *cmd[6:8], *previous[7:]], weights)
-                names[-1] = [names[-1][0], args[-1]]
-                continue
+            if previous[1] in ('requant-i8', 'conv-requant-i8'):
+                scale = 5 if previous[1] == 'requant-i8' else 15
+                if previous[scale:scale+2] == cmd[3:5]:
+                    store = previous.copy()
+                    store[1] = store[1].replace('-i8', '-u8')
+                    store[scale:scale+2] = cmd[6:8]
+                    result[-1] = (store, weights)
+                    names[-1] = [names[-1][0], args[-1]]
+                    continue
         # Compose consecutive private 256-entry byte lookups into one table.
         if (cmd[1] == 'lookup' and result and result[-1] and names[-1][-1] == args[0]
                 and uses[args[0]] == 1 and result[-1][0][1] == 'lookup'
@@ -1089,27 +1094,6 @@ def _combine(compiler, stages, ports, uses):
                     continue
         result.append((cmd, data))
         names.append(args)
-    # Fold the sign flip first so the combined store uses the final affine.
-    # A shared accumulator still needs its own addressable output.
-    combined = {}
-    for i, stage in enumerate(result):
-        if not stage or stage[0][1] not in ('requant-i8', 'requant-u8') or not i:
-            continue
-        if (not result[i-1] or result[i-1][0][1] != 'conv-acc'
-                or names[i-1][-1] != names[i][0] or uses[names[i][0]] != 1):
-            continue
-        conv, weights = result[i-1]
-        requant, table = stage
-        cmd = ['compile', 'conv-' + requant[1], *conv[2:], *requant[4:]]
-        data = weights + table
-        key = tuple(cmd), data
-        if key not in combined:
-            combined[key] = try_encode(compiler, cmd, data)
-        if combined[key]:
-            result[i-1] = None
-            result[i] = (cmd, data)
-            names[i] = [names[i-1][0], names[i][-1]]
-            encoded[i] = combined[key]
     kept = [i for i, stage in enumerate(result) if stage is not None]
     return ([result[i] for i in kept], [names[i] for i in kept],
             {k: encoded[i] for k, i in enumerate(kept) if i in encoded})
@@ -1985,6 +1969,24 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     prepared = {}
     compiled = {}
 
+    def plan_conv(pair):
+        # The accumulator is still private here. Try the final program
+        # first. Only encode a standalone producer when the tiles spill.
+        (conv, weights), (requant, table), rebase = pair
+        fused = ['compile', 'conv-' + requant[1], *conv[2:], *requant[4:]]
+        for cmd, data in ((fused, weights + table), (conv, weights)):
+            key = tuple(cmd), data
+            if key not in compiled:
+                compiled[key] = try_encode(compiler, cmd, data)
+            if compiled[key]:
+                if rebase:
+                    prepare(*rebase)
+                if cmd is fused:
+                    return cmd, data
+                prepare(conv, weights)
+                return requant, table
+        return None
+
     def prepare(cmd, payload=None):
         source = ports[-1][0]
         if source in rgb:
@@ -2126,12 +2128,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             # The NN encoder decides whether the compressed filters fit.
             # Keep the exact dot product when a lossless window cannot be placed.
             pair = wide_conv(part) if fuse else None
-            if pair and (model_bytes := try_encode(compiler, *pair[0])):
-                (conv, weights), (cmd, data), rebase = pair
-                compiled[tuple(conv), weights] = model_bytes
-                if rebase:
-                    prepare(*rebase)
-                prepare(conv, weights)
+            if pair and (plan := plan_conv(pair)):
+                cmd, data = plan
             else:
                 prepares = lower_windows(fragment.graph)
                 cmd, data = _encoded(fragment, values, ranges)

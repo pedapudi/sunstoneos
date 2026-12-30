@@ -2914,7 +2914,7 @@ else:
         g = helper.make_graph([conv], 'wide', [info('x', 2, [1, 4, 1, 9])], [info('y', 2, [1, 2, 1, 9])], tensors)
         path = d / 'wide'
         compile_sequence(helper.make_model(g), None, work / 'npucc', path, fuse=True)
-        assert json.loads((path / 'npu.json').read_text())['graphs'] == 2
+        assert json.loads((path / 'npu.json').read_text())['graphs'] == 1
         image = dict(x=bytes([0, 64, 96, 127, 128, 129, 160, 192, 255])*4)
         for steps in (None, 100000):
             codes = emulate(path, work / 'npucc', image, steps=steps)
@@ -2986,7 +2986,7 @@ else:
         g = helper.make_graph([signed], 'rebase', [info('x', 3, [1, 32, 1, 9])], [info('y', 3, [1, 16, 1, 9])], tensors)
         path = d / 'rebase'
         compile_sequence(helper.make_model(g), None, work / 'npucc', path, fuse=True)
-        assert b'RequantI8' in (path / 'models.region').read_bytes()
+        assert json.loads((path / 'npu.json').read_text())['graphs'] == 2  # Rebase and fused filter.
         data = np.array([-128, -11, -4, -3, -2, 0, 4, 5, 127], 'i1')
         expected = (16 * (data.astype(int) + 3) + np.array([[-6], [-7]])).clip(-128, 127)
         assert emulate(path, work / 'npucc', dict(x=data.tobytes()*32), steps=100000)['y'] == expected.astype('i1').tobytes()*8

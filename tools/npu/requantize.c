@@ -5,7 +5,7 @@
 typedef uint32_t u32;
 enum { ADD = 1, MOV = 9, BRANCH = 0x16, DOT = 0x45, SWIZZLE = 0x2b, LOAD = 0x34, STORE = 0x35, CLAMP = 0x36,
        ADDSAT = 0x3b, MULLO = 0x3c, MULHI = 0x40, IMAD = 0x4c, ABS = 0x57,
-       LSHIFT = 0x59, RSHIFT = 0x5a, XOR = 0x5e, TABLE_LOAD = 0x79 };
+       LSHIFT = 0x59, RSHIFT = 0x5a, OR = 0x5c, AND = 0x5d, XOR = 0x5e, TABLE_LOAD = 0x79 };
 enum { TEMP = 0, UNIFORM = 2, CONTROL = 4, IMMEDIATE = 7, S32 = 1, S8 = 2, S16 = 5, U32 = 6, U8 = 7 };
 enum { X = 0, Y = 0x55, Z = 0xaa, W = 0xff, XYZW = 0xe4, XYWW = 0xf4 };
 enum { INPUT = 0, TABLE = 2, OUTPUT = 4, LIMIT = 6, STEP = 7 };
@@ -601,13 +601,20 @@ static u32 *add_plane(u32 *p, int wide, u32 unpack)
 {
     u32 raw = wide ? 4 : 3;
     p = load_i16(p, raw, wide ? 8 : 4);
-    p = unpack_i16(p, 3, raw, 0x50, unpack);
-    p = vector(p, ADD, S32, 2, 2, TEMP, 3, XYZW);
-    if (wide) {
-        p = unpack_i16(p, 4, raw, 0xfa, unpack);
-        p = vector(p, ADD, S32, 5, 5, TEMP, 4, XYZW);
+    if (!wide) {
+        p = unpack_i16(p, 3, raw, 0x50, unpack);
+        return vector(p, ADD, S32, 2, 2, TEMP, 3, XYZW);
     }
-    return p;
+    shader_instruction(p, LSHIFT, U32, 3, 15);
+    shader_source(p, 0, TEMP, raw, 0x50);
+    shader_source(p, 2, UNIFORM, unpack, XYZW);
+    shader_instruction(p + 4, LSHIFT, U32, 4, 15);
+    shader_source(p + 4, 0, TEMP, raw, 0xfa);
+    shader_source(p + 4, 2, UNIFORM, unpack, XYZW);
+    p = vector(p + 8, RSHIFT, S32, 3, 3, IMMEDIATE, 16, 0);
+    p = vector(p, RSHIFT, S32, 4, 4, IMMEDIATE, 16, 0);
+    p = vector(p, ADD, S32, 2, 2, TEMP, 3, XYZW);
+    return vector(p, ADD, S32, 5, 5, TEMP, 4, XYZW);
 }
 
 static u32 *requant_row(u32 *p)
@@ -624,15 +631,64 @@ static u32 *requant_row(u32 *p)
     return p + 12;
 }
 
+/* Exact two-step Q31 scaling using unsigned |s| * (2*q):
+ * t1.x = 2*q (even U32), t1.y = left shift, t1.z = right shift r, t1.w = (1<<r)>>1.
+ * Step 1 rounds halfway products toward +inf: carry = (L > (s < 0 ? 2^31 : 2^31 - 1)).
+ * Step 2 rounds |h| away from zero in U32 (max 3*2^30 - 1 < 2^32) and restores sign. */
+static u32 *requant_scale_q31(u32 *p, u32 reg, u32 sign_reg, int right_only)
+{
+    enum { REQUANT_CMP = 0x31 };
+    if (!right_only) p = vector(p, LSHIFT, S32, reg, reg, TEMP, 1, Y);
+    p = vector(p, RSHIFT, S32, sign_reg, reg, IMMEDIATE, 31, 0);
+    shader_instruction(p, ABS, S32, reg, 15);
+    shader_source(p, 2, TEMP, reg, XYZW);
+    p += 4;
+    for (u32 lane = 0; lane < 4; ++lane)
+        for (u32 i = 0; i < 2; ++i, p += 4) {
+            shader_instruction(p, i ? MULHI : MULLO, U32, 3 + i, 1u << lane);
+            shader_source(p, 0, TEMP, reg, lane * Y);
+            shader_source(p, 1, TEMP, 1, X);
+        }
+    shader_instruction(p, ADD, S32, reg, 15);
+    shader_source(p, 0, UNIFORM, LIMIT, Y);
+    shader_source(p, 2, TEMP, sign_reg, XYZW);
+    p[3] |= 1u << 22;
+    shader_instruction(p + 4, REQUANT_CMP, U32, reg, 15);
+    p[4] |= 1u << 6; /* GT */
+    shader_source(p + 4, 0, TEMP, 3, XYZW);
+    shader_source(p + 4, 1, TEMP, reg, XYZW);
+    immediate(p + 4, 1);
+    p = vector(p + 8, ADD, U32, 4, 4, TEMP, reg, XYZW);
+    p = vector(p, ADD, U32, 4, 4, TEMP, 1, W);
+    p = vector(p, RSHIFT, U32, 4, 4, TEMP, 1, Z);
+    p = vector(p, XOR, S32, reg, 4, TEMP, sign_reg, XYZW);
+    p = vector(p, ADD, S32, reg, reg, TEMP, sign_reg, XYZW);
+    p[-1] |= 1u << 22;
+    return p;
+}
+
+static u32 *pack_u8_lanes(u32 *p, u32 dst, u32 lo, u32 hi, u32 control)
+{
+    shader_instruction(p, DOT, U8, dst, 0);
+    p[0] |= 23u << 27 | 3u << 13 | 1u << 11;
+    p[1] = 1u << 21 | 9u << 6 | 8u;
+    shader_source(p, 0, TEMP, lo, X);
+    shader_source(p, 1, TEMP, hi, XYZW);
+    shader_source(p, 2, CONTROL, control, XYZW);
+    return p + 4;
+}
+
 /* Process eight horizontal pixels per thread when width > 4 (one 16-byte
  * LOAD S16 per window, one shared channel TABLE_LOAD and Q31 shift setup),
- * and unroll straight-line plane sums for up to four windows. */
+ * peel plane 0 for all paths, and pack all output bytes with one EVIS
+ * saturating U8 lane pack and one masked image store. */
 u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 depth, u32 windows,
                       int sign, int zero, u32 *code, u32 *state, int right_only)
 {
-    enum { UNPACK = 8, UNROLL = 4 };
+    enum { UNPACK = 8, PACK = 9, UNROLL = 4 };
     int wide = points > 4;
     u32 cells = wide ? 8 : 4;
+    u32 sign_reg = wide ? 6 : 5;
     memset(code, 0, REQUANT_PROGRAM_BYTES);
     u32 *p = skip_edge(code, 0, X, OUTPUT);
     if (!windows) {
@@ -646,16 +702,14 @@ u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 depth, u32 wind
         shader_source(p + 4, 0, TEMP, 0, W);
         shader_source(p + 4, 1, UNIFORM, INPUT + 1, X);
         shader_source(p + 4, 2, UNIFORM, INPUT, X);
-        shader_instruction(p + 8, LSHIFT, U32, 1, 8);
+        shader_instruction(p + 8, AND, U32, 1, 8);
         shader_source(p + 8, 0, TEMP, 1, W);
-        immediate(p + 8, 16);
-        shader_instruction(p + 12, RSHIFT, U32, 1, 8);
-        shader_source(p + 12, 0, TEMP, 1, W);
-        immediate(p + 12, 16);
-        p += 16;
+        shader_source(p + 8, 2, IMMEDIATE, 0x1ff, 0x7f);
+        p[11] |= 4u << 25;
+        p += 12;
     } else if (windows == 1) {
         plane(p, INPUT, 0);
-        p += 4;
+        p = requant_row(p + 4);
     } else {
         shader_instruction(p, MULLO, U32, 1, 1);
         shader_source(p, 0, TEMP, 0, Z);
@@ -664,83 +718,117 @@ u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 depth, u32 wind
         shader_source(p + 4, 0, TEMP, 1, X);
         shader_source(p + 4, 1, UNIFORM, INPUT + 1, X);
         shader_source(p + 4, 2, UNIFORM, INPUT, X);
-        p += 8;
+        p = requant_row(p + 8);
+    }
+    /* Every valid channel has at least one plane. Peel plane 0 directly
+     * into t2 (and t5 when wide) without zero-initializing accumulators. */
+    u32 raw0 = wide ? 5 : 2;
+    p = load_i16(p, raw0, cells);
+    if (!wide) {
+        p = unpack_i16(p, 2, raw0, 0x50, UNPACK);
+    } else {
+        shader_instruction(p, LSHIFT, U32, 2, 15);
+        shader_source(p, 0, TEMP, raw0, 0x50);
+        shader_source(p, 2, UNIFORM, UNPACK, XYZW);
+        shader_instruction(p + 4, LSHIFT, U32, 5, 15);
+        shader_source(p + 4, 0, TEMP, raw0, 0xfa);
+        shader_source(p + 4, 2, UNIFORM, UNPACK, XYZW);
+        p = vector(p + 8, RSHIFT, S32, 2, 2, IMMEDIATE, 16, 0);
+        p = vector(p, RSHIFT, S32, 5, 5, IMMEDIATE, 16, 0);
     }
     if (windows && windows <= UNROLL) {
-        /* Window 0 initializes t2 (and t5 when wide) directly without zeroing. */
-        u32 raw0 = wide ? 5 : 2;
-        p = load_i16(p, raw0, cells);
-        p = unpack_i16(p, 2, raw0, 0x50, UNPACK);
-        if (wide) p = unpack_i16(p, 5, raw0, 0xfa, UNPACK);
         for (u32 w = 1; w < windows; ++w) {
             p = advance_plane(p);
             p = add_plane(p, wide, UNPACK);
         }
-    } else {
-        /* Variable count or B > 4: sum B consecutive channel-major int16 planes. */
-        shader_instruction(p, MOV, S32, 2, 15);
-        immediate(p, 0);
+    } else if (!windows) {
+        /* Skip loop and plane advance completely on single-plane channels. */
+        u32 *done = p;
+        shader_instruction(p, BRANCH, U32, UINT32_MAX, 0);
+        p[0] |= 5u << 6; /* EQ */
+        shader_source(p, 0, TEMP, 1, W);
+        shader_source(p, 1, UNIFORM, STEP, Y);
         p += 4;
-        if (wide) {
-            shader_instruction(p, MOV, S32, 5, 15);
-            immediate(p, 0);
-            p += 4;
-        }
-        if (windows) {
-            shader_instruction(p, MOV, U32, 1, 1);
-            immediate(p, 0);
-            p += 4;
-        }
         u32 loop = (p - code) / 4;
-        p = add_plane(p, wide, UNPACK);
         p = advance_plane(p);
-        shader_instruction(p, ADD, U32, 1, windows ? 1 : 8);
-        shader_source(p, 0, TEMP, 1, windows ? X : W);
-        if (windows) immediate(p, 1);
-        else {
-            shader_source(p, 2, UNIFORM, STEP, Y);
-            p[3] |= 1u << 22;
-        }
+        p = add_plane(p, wide, UNPACK);
+        shader_instruction(p, ADD, U32, 1, 8);
+        shader_source(p, 0, TEMP, 1, W);
+        shader_source(p, 2, UNIFORM, STEP, Y);
+        p[3] |= 1u << 22;
+        shader_instruction(p + 4, BRANCH, U32, UINT32_MAX, 0);
+        p[4] |= 1u << 6; /* GT */
+        shader_source(p + 4, 0, TEMP, 1, W);
+        shader_source(p + 4, 1, UNIFORM, STEP, Y);
+        p[7] |= loop << 7;
+        p += 8;
+        done[3] |= ((p - code) / 4) << 7;
+    } else {
+        /* Uniform B > 4: sum remaining B - 1 planes using sign_reg.x as counter. */
+        shader_instruction(p, MOV, U32, sign_reg, 1);
+        immediate(p, 1);
+        p += 4;
+        u32 loop = (p - code) / 4;
+        p = advance_plane(p);
+        p = add_plane(p, wide, UNPACK);
+        shader_instruction(p, ADD, U32, sign_reg, 1);
+        shader_source(p, 0, TEMP, sign_reg, X);
+        immediate(p, 1);
         shader_instruction(p + 4, BRANCH, U32, UINT32_MAX, 0);
         p[4] |= 2u << 6; /* LT */
-        if (windows) {
-            shader_source(p + 4, 0, TEMP, 1, X);
-            shader_source(p + 4, 1, UNIFORM, STEP, W);
-        } else {
-            shader_source(p + 4, 0, UNIFORM, STEP, Z);
-            shader_source(p + 4, 1, TEMP, 1, W);
-        }
+        shader_source(p + 4, 0, TEMP, sign_reg, X);
+        shader_source(p + 4, 1, UNIFORM, STEP, W);
         p[7] |= loop << 7;
         p += 8;
     }
-    if (windows) p = requant_row(p);
     p = vector(p, ADD, S32, 2, 2, TEMP, 1, Z);
     if (wide) p = vector(p, ADD, S32, 5, 5, TEMP, 1, Z);
-    /* Prepare t1.yzw once, then apply scale_q31 and U8 pack to each vec4. */
-    p = shader_scale_q31(p, 0, right_only);
-    p = shader_pack_i8(p, 2, sign);
-    if (wide) {
-        p = scale_q31_reg(p, 5, TEMP, 1, right_only);
-        p = shader_pack_i8(p, 5, sign);
+    /* Double q in t1.x once and prepare t1.yzw = (left, right, half) once. */
+    shader_instruction(p, LSHIFT, U32, 1, 1);
+    shader_source(p, 0, TEMP, 1, X);
+    immediate(p, 1);
+    shader_instruction(p + 4, ADD, S32, 1, 4);
+    shader_source(p + 4, 0, UNIFORM, STEP, Z);
+    shader_source(p + 4, 2, TEMP, 1, Y);
+    p[7] |= 1u << 22;
+    p += 8;
+    if (!right_only) {
+        shader_instruction(p, CLAMP, S32, 1, 6);
+        p[1] |= 1u << 10;
+        shader_source(p, 0, TEMP, 1, XYZW);
+        shader_source(p, 1, UNIFORM, STEP, X);
+        p += 4;
+    }
+    shader_instruction(p, LSHIFT, U32, 1, 8);
+    shader_source(p, 0, UNIFORM, STEP, Y);
+    shader_source(p, 2, TEMP, 1, Z);
+    shader_instruction(p + 4, RSHIFT, U32, 1, 8);
+    shader_source(p + 4, 0, TEMP, 1, W);
+    immediate(p + 4, 1);
+    p = requant_scale_q31(p + 8, 2, sign_reg, right_only);
+    if (wide) p = requant_scale_q31(p, 5, sign_reg, right_only);
+    int low = sign ? -128 : 0;
+    if (zero != low) {
+        p = vector(p, ADDSAT, S32, 2, 2, UNIFORM, LIMIT, Z);
+        if (wide) p = vector(p, ADDSAT, S32, 5, 5, UNIFORM, LIMIT, Z);
+    }
+    p = pack_u8_lanes(p, 2, 2, wide ? 5 : 2, PACK);
+    if (sign) {
+        shader_instruction(p, XOR, S32, 2, wide ? 3 : 1);
+        shader_source(p, 0, TEMP, 2, XYZW);
+        shader_source(p, 2, UNIFORM, LIMIT, X);
+        p += 4;
     }
     plane(p, OUTPUT, 0);
-    p = store_u8_reg(p + 4, 2);
-    u32 *tail = NULL;
-    if (wide) {
-        shader_instruction(p, ADD, S32, 0, 1);
-        shader_source(p, 0, TEMP, 0, X);
-        immediate(p, 4);
-        p += 4;
-        /* A partial group may have no second vector to store. */
-        if (points % 8 && points % 8 <= 4) {
-            tail = p;
-            p = skip_edge(p, 0, X, OUTPUT);
-        }
-        p = store_u8_reg(p, 5);
-    }
+    shader_instruction(p + 4, STORE, U8, UINT32_MAX, 0);
+    p[4] |= (cells - 1u) << 27 | 1u << 11;
+    shader_source(p + 4, 0, UNIFORM, OUTPUT, XYZW);
+    shader_source(p + 4, 1, TEMP, 0, XYWW);
+    shader_source(p + 4, 2, TEMP, 2, XYZW);
+    p += 8;
     u32 instructions = (p - code) / 4;
+    if (instructions > REQUANT_PROGRAM_BYTES / 16) return 0;
     code[3] |= instructions << 7;
-    if (tail) tail[3] |= instructions << 7;
 
     p = shader_prologue(state);
     u32 in_desc[] = {0, 2 * points, rows << 16 | points,
@@ -750,149 +838,25 @@ u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 depth, u32 wind
     p = shader_uniform(p, INPUT * 4 + 4, in_desc + 4);
     p = dot_image(p, TABLE, 16, channels, 1);
     p = dot_image(p, OUTPUT, points, rows, channels);
-    int low = sign ? -128 : 0;
-    p = shader_uniform(p, LIMIT * 4, (u32[]){low, 255, zero-low, 0xc840});
+    p = shader_uniform(p, LIMIT * 4, (u32[]){0x80808080u, 0x7fffffffu, (u32)(zero - low), 0});
     p = shader_uniform(p, STEP * 4, (u32[]){31, 1, 0, windows == 1 ? 0 : windows});
     p = shader_uniform(p, UNPACK * 4, (u32[]){16, 0, 16, 0});
+    u32 pack_map[16] = {0};
+    for (u32 lane = 0; lane < 8; ++lane) {
+        pack_map[0] |= 3u << (4 * lane);
+        pack_map[1] |= (lane / 4) << (4 * lane);
+        pack_map[2 + lane / 4] |= (lane % 4) << (8 * (lane % 4));
+    }
+    pack_map[7] = 0x2400;
+    for (u32 i = 0; i < 16; i += 4) p = shader_uniform(p, PACK * 4 + i, pack_map + i);
     /* Keep the loop trip count uniform within a workgroup. */
     u32 y = shader_group(rows), z = windows ? shader_group(channels) : 1, step = 4 * cells;
-    shader_dispatch_group(shader_setup(p), instructions, wide ? 6 : 5, cells, y, z,
+    shader_dispatch_group(shader_setup(p), instructions, sign_reg + 1, cells, y, z,
                           (points + step - 1) / step, rows / y, channels / z);
     return instructions * 16;
 }
 
-static u32 *clamp_lanes(u32 *p, u32 dst, u32 src, u32 limit)
-{
-    shader_instruction(p, CLAMP, S32, dst, 15);
-    p[1] |= 1u << 10;
-    shader_source(p, 0, TEMP, src, XYZW);
-    shader_source(p, 1, UNIFORM, STRIDE, limit);
-    return p + 4;
-}
-
-/* One thread computes four neighboring 3x3 dots. The low three bytes of
- * each word in t2..t5 hold one row. The fourth byte and last word have
- * zero weights, so no filter tap crosses a packed word boundary. */
-u32 shader_dw3(struct npu_dw_i8 s, int input_zero, int output_zero, u32 *code, u32 *state, int right_only)
-{
-    enum { RIGHT = 7, LEFT, COL, ADDR, RAW };
-    memset(code, 0, DW3_PROGRAM_BYTES);
-    /* Skip whole surplus threads before loading any rows. */
-    u32 *p = skip_edge(code, 0, X, OUTPUT);
-    plane(p, INPUT, ADDR);
-    shader_instruction(p+4, LSHIFT, S32, ADDR, 3);
-    shader_source(p+4, 0, TEMP, 0, XYZW);
-    immediate(p+4, s.stride-1);
-    shader_instruction(p+8, ADD, S32, ADDR, 2);
-    shader_source(p+8, 0, TEMP, ADDR, Y);
-    shader_source(p+8, 2, UNIFORM, STEP, W);
-    shader_instruction(p+12, ADD, S32, LEFT, 15);
-    shader_source(p+12, 0, TEMP, ADDR, X);
-    shader_source(p+12, 2, UNIFORM, LANES, XYZW);
-
-    /* For desired column x, fetch four bytes at c = clamp(x,0,w-4).
-     * Valid windows have -1 <= x-c <= 2. Bound both byte shifts even
-     * for surplus lanes in the final masked store. */
-    p = clamp_lanes(p+16, COL, LEFT, X);
-    p = vector(p, ADD, S32, RIGHT, LEFT, TEMP, COL, XYZW);
-    p[-1] |= 1u << 22;
-    if (s.left) {
-        p = vector(p, ADD, S32, LEFT, COL, TEMP, LEFT, XYZW);
-        p[-1] |= 1u << 22;
-    }
-    for (u32 reg = RIGHT; reg <= RIGHT+s.left; ++reg) {
-        p = clamp_lanes(p, reg, reg, W);
-        p = vector(p, LSHIFT, U32, reg, reg, IMMEDIATE, 3, 0);
-    }
-
-    /* At stride one, two adjacent windows span four bytes. Hold the
-     * starts for lanes 0 and 2 in ADDR.xz alongside y and the plane.
-     * Stride two needs five bytes per pair, so keep separate reads. */
-    u32 step = s.stride == 1 ? 2 : 1;
-    if (step == 2) {
-        shader_instruction(p, MOV, U32, ADDR, 5);
-        shader_source(p, 2, TEMP, COL, XYZW);
-        p += 4;
-    }
-    for (u32 row = 0; row < 3; ++row) {
-        /* Only the first and last tap rows can see vertical padding. */
-        u32 *skip = NULL;
-        if (row < s.top || (s.oh-1)*s.stride + row >= s.h + s.top) {
-            for (u32 i = 0; i < 4; i += step, p += 4) {
-                shader_instruction(p, MOV, U32, 2+i, 1u << row);
-                shader_source(p, 2, UNIFORM, STRIDE, Z);
-            }
-            skip = p;
-            p = skip_edge(p, ADDR, Y, STRIDE);
-        }
-        for (u32 i = 0; i < 4; i += 2*step) {
-            /* Load the first word in place. For later rows issue both
-             * independent reads before consuming their results. */
-            if (step == 1) {
-                shader_instruction(p, MOV, U32, ADDR, 5);
-                shader_source(p, 2, TEMP, COL, i ? 0xfe : 0x54); /* zw or xy into xz */
-                p += 4;
-            }
-            for (u32 j = 0; j < 2; ++j, p += 4) {
-                u32 dst = row ? (j ? RAW : 1) : 2+i+j*step;
-                shader_instruction(p, LOAD, U8, dst, 0);
-                p[0] |= 3u << 27;
-                shader_source(p, 0, UNIFORM, INPUT, XYZW);
-                shader_source(p, 1, TEMP, ADDR, j ? 0xf6 : XYWW); /* zyww or xyww */
-                immediate(p, 0);
-            }
-            if (row) {
-                for (u32 j = 0; j < 2; ++j, p += 4) {
-                    shader_instruction(p, MOV, U32, 2+i+j*step, 1u << row);
-                    shader_source(p, 2, TEMP, j ? RAW : 1, X);
-                }
-            }
-        }
-        if (skip) skip[3] |= ((p-code)/4) << 7;
-        if (row < 2) {
-            shader_instruction(p, ADD, S32, ADDR, 2);
-            shader_source(p, 0, TEMP, ADDR, Y);
-            immediate(p, 1);
-            p += 4;
-        }
-    }
-
-    shader_instruction(p, MOV, S32, 1, 2);
-    shader_source(p, 2, TEMP, 0, Z);
-    shader_instruction(p+4, MOV, S32, 1, 4);
-    immediate(p+4, 0);
-    dot_load(p+8, 6, 4, 16);
-    shader_instruction(p+12, MOV, S32, 1, 4);
-    immediate(p+12, 16);
-    dot_load(p+16, 1, 4, 16);
-    p += 20;
-
-    /* XOR maps the raw padding code to zero. Shifts then insert that
-     * code at the left or right edge when the XOR is undone. */
-    for (u32 i = 0; i < 4; i += step) {
-        if (input_zero) p = vector(p, XOR, U32, 2+i, 2+i, UNIFORM, STRIDE, Z);
-        if (!i && s.left) p = vector(p, LSHIFT, U32, 2+i, 2+i, TEMP, LEFT, X);
-        p = vector(p, RSHIFT, U32, 2+i, 2+i, TEMP, RIGHT, i*Y);
-        if (input_zero) p = vector(p, XOR, U32, 2+i, 2+i, UNIFORM, STRIDE, Z);
-        if (step == 2) p = vector(p, RSHIFT, U32, 3+i, 2+i, IMMEDIATE, 8, 0);
-    }
-    p = dot_products(p, RIGHT, 6);
-    p = dot_store(p, RIGHT, 1, right_only);
-    u32 instructions = (p-code)/4;
-    code[3] |= instructions << 7;
-    p = dot_image(shader_prologue(state), INPUT, s.w, s.h, s.c);
-    p = dot_image(p, TABLE, 32, s.c, 1);
-    p = dot_image(p, OUTPUT, s.ow, s.oh, s.c);
-    p = dot_params(p, !s.unsigned_output, output_zero, -s.top);
-    u32 pad = (uint8_t)input_zero * 0x01010101u;
-    p = shader_uniform(p, 4*STRIDE, (u32[]){s.w-4, s.h, pad, 2});
-    p = shader_uniform(p, 4*LANES, (u32[]){-s.left, s.stride-s.left, 2*s.stride-s.left, 3*s.stride-s.left});
-    u32 y = shader_group(s.oh), z = shader_group(s.c);
-    shader_dispatch_group(shader_setup(p), instructions, RAW+1, 4, y, z, (s.ow+15)/16, s.oh/y, s.c/z);
-    return instructions*16;
-}
-
-static void dw5_load(u32 *p, u32 dst, u32 addr, u32 coords, u32 bytes)
+static void dw_load(u32 *p, u32 dst, u32 addr, u32 coords, u32 bytes)
 {
     shader_instruction(p, LOAD, U8, dst, 0);
     p[0] |= (bytes - 1) << 27;
@@ -901,50 +865,485 @@ static void dw5_load(u32 *p, u32 dst, u32 addr, u32 coords, u32 bytes)
     immediate(p, 0);
 }
 
-/* Pre-padded 5x5 signed depthwise convolution in three DP16 groups:
- * rows (0,1), (2,3) and (4,zeros). Stride 1 fetches one 8-byte row span
- * per tap row shared by all four lanes via per-lane DP16 control maps.
- * Stride 2 splits the four lanes into two 7-byte pairs at x and
- * clamp(x+4, 0, w-1), duplicating the two control maps across the pairs. */
-u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state, int right_only)
+static u32 *dw3_branch_ne(u32 *p, u32 reg, u32 slot, u32 lane)
+{
+    shader_instruction(p, BRANCH, U32, UINT32_MAX, 0);
+    p[0] |= 6u << 6; /* NE */
+    shader_source(p, 0, TEMP, reg, X);
+    shader_source(p, 1, UNIFORM, slot, lane);
+    return p + 4;
+}
+
+static u32 *dw3_shift_byte(u32 *p, u32 hi, u32 lo, u32 scratch)
+{
+    p = vector(p, LSHIFT, U32, hi, hi, IMMEDIATE, 8, 0);
+    p = vector(p, RSHIFT, U32, scratch, lo, IMMEDIATE, 24, 0);
+    return vector(p, OR, U32, hi, hi, TEMP, scratch, XYZW);
+}
+
+static u32 *dw3_splice(u32 *p, u32 dst, u32 lo, u32 hi, u32 tmp)
+{
+    p = vector(p, RSHIFT, U32, dst, lo, IMMEDIATE, 16, 0);
+    p = vector(p, LSHIFT, U32, tmp, hi, IMMEDIATE, 16, 0);
+    return vector(p, OR, U32, dst, dst, TEMP, tmp, XYZW);
+}
+
+/* One thread fetches a single contiguous span per tap row (6 or 10 bytes at
+ * stride 1 for 4 or 8 outputs, 9 bytes at stride 2 for 4 outputs) with all
+ * five loads issued before transposing into row-parallel vectors A, B[, C].
+ * Left and right horizontal padding run only on the first/last row threads. */
+u32 shader_dw3(struct npu_dw_i8 s, int input_zero, int output_zero, u32 *code, u32 *state, int right_only)
+{
+    enum { ADDR = 3, A = 7, B = 8, C = 9 };
+    int wide = s.stride == 1 && s.ow > 4;
+    u32 lanes = wide ? 8 : 4;
+    u32 span = (lanes - 1) * s.stride + 3;
+    int need_c = span > 8;
+    int need_bot = (s.oh - 1) * s.stride + 2 >= s.h + s.top;
+    int need_right = (s.ow - 1) * s.stride + 3 > s.w + s.left;
+    u32 last_x = ((s.ow - 1) / lanes) * lanes;
+    u32 r_idx = need_right ? s.w + s.left - last_x * s.stride : 0;
+    u32 pad_byte = (uint8_t)input_zero;
+
+    memset(code, 0, DW3_PROGRAM_BYTES);
+    /* Skip whole surplus threads before loading any rows. */
+    u32 *p = skip_edge(code, 0, X, OUTPUT);
+    plane(p, INPUT, ADDR);
+    p += 4;
+    if (s.stride == 2) {
+        shader_instruction(p, LSHIFT, S32, ADDR, 3);
+        shader_source(p, 0, TEMP, 0, XYZW);
+        immediate(p, 1);
+        p += 4;
+    }
+    u32 src_xy = s.stride == 2 ? ADDR : 0;
+    /* Initialize both coordinates, then subtract the row and column halos.
+     * For equal offsets a single vector add suffices. */
+    if (s.left == s.top) {
+        if (s.stride == 1 || s.left) {
+            shader_instruction(p, ADD, S32, ADDR, 3);
+            shader_source(p, 0, TEMP, src_xy, XYZW);
+            shader_source(p, 2, UNIFORM, LANES, X);
+            p += 4;
+        }
+    } else {
+        for (u32 axis = 0; axis < 2; ++axis, p += 4) {
+            shader_instruction(p, ADD, S32, ADDR, 1u << axis);
+            shader_source(p, 0, TEMP, src_xy, XYZW);
+            shader_source(p, 2, UNIFORM, axis ? STEP : LANES, axis ? W : X);
+        }
+    }
+    if (s.left) {
+        /* Clamp x = -1 on thread 0 to 0 so all row loads start in bounds. */
+        shader_instruction(p, CLAMP, S32, ADDR, 1);
+        p[1] |= 1u << 10;
+        shader_source(p, 0, TEMP, ADDR, X);
+        shader_source(p, 1, UNIFORM, INPUT, Y);
+        p += 4;
+    }
+
+    /* Issue weight (t6) and Q31 trailer (t1) fetches ahead of row loads. */
+    shader_instruction(p, MOV, S32, 1, 2);
+    shader_source(p, 2, TEMP, 0, Z);
+    shader_instruction(p + 4, MOV, S32, 1, 4);
+    immediate(p + 4, 0);
+    dot_load(p + 8, 6, 4, 16);
+    shader_instruction(p + 12, MOV, S32, 1, 4);
+    immediate(p + 12, 16);
+    dot_load(p + 16, 1, 4, 16);
+    p += 20;
+
+    /* Issue all three row loads into distinct registers (t7, t2, t5) before
+     * transposing so memory latency overlaps across rows and table reads. */
+    const u32 row_reg[3] = {A, 2, 5};
+    u32 row_mask = need_c ? 7u : 3u;
+    for (u32 row = 0; row < 3; ++row) {
+        u32 *skip = NULL;
+        if ((row == 0 && s.top) || (row == 2 && need_bot)) {
+            shader_instruction(p, MOV, U32, row_reg[row], row_mask);
+            shader_source(p, 2, UNIFORM, STRIDE, Z);
+            skip = p + 4;
+            p = skip_edge(p + 4, ADDR, Y, STRIDE);
+        }
+        dw_load(p, row_reg[row], ADDR, XYWW, span);
+        p += 4;
+        if (skip) skip[3] |= ((p - code) / 4) << 7;
+        if (row < 2) {
+            shader_instruction(p, ADD, S32, ADDR, 2);
+            shader_source(p, 0, TEMP, ADDR, Y);
+            immediate(p, 1);
+            p += 4;
+        }
+    }
+
+    /* Transpose 3 rows x {2,3} words into row-parallel A, B[, C].xyz. */
+    shader_instruction(p, MOV, U32, B, 1);
+    shader_source(p, 2, TEMP, A, Y);
+    p += 4;
+    if (need_c) {
+        shader_instruction(p, MOV, U32, C, 1);
+        shader_source(p, 2, TEMP, A, Z);
+        p += 4;
+    }
+    for (u32 row = 1; row < 3; ++row) {
+        u32 mask = 1u << row, src = row_reg[row];
+        shader_instruction(p, MOV, U32, A, mask);
+        shader_source(p, 2, TEMP, src, X);
+        shader_instruction(p + 4, MOV, U32, B, mask);
+        shader_source(p + 4, 2, TEMP, src, Y);
+        p += 8;
+        if (need_c) {
+            shader_instruction(p, MOV, U32, C, mask);
+            shader_source(p, 2, TEMP, src, Z);
+            p += 4;
+        }
+    }
+
+    /* Horizontal padding touches only thread 0 (left) and last_x (right). */
+    if (s.left) {
+        u32 *skip_left = p;
+        p = dw3_branch_ne(p, 0, STEP, Z);
+        if (need_c) p = dw3_shift_byte(p, C, B, 4);
+        p = dw3_shift_byte(p, B, A, 4);
+        p = vector(p, LSHIFT, U32, A, A, IMMEDIATE, 8, 0);
+        if (pad_byte) p = vector(p, OR, U32, A, A, UNIFORM, STRIDE, X);
+        skip_left[3] |= ((p - code) / 4) << 7;
+    }
+    if (need_right) {
+        u32 r_reg = r_idx / 4 == 0 ? A : r_idx / 4 == 1 ? B : C;
+        u32 *skip_right = p;
+        p = dw3_branch_ne(p, 0, LANES, Z);
+        p = vector(p, AND, U32, r_reg, r_reg, UNIFORM, STRIDE, W);
+        if (pad_byte) p = vector(p, OR, U32, r_reg, r_reg, UNIFORM, LANES, W);
+        skip_right[3] |= ((p - code) / 4) << 7;
+    }
+
+    /* Extract 3x3 windows across all three rows and accumulate DP16 dots. */
+    if (s.stride == 1) {
+        for (u32 half = 0; half <= (u32)wide; ++half) {
+            u32 dst = half ? 5 : 2, lo = half ? B : A, hi = half ? C : B;
+            dot_lane(p, dst, 6, 0, lo, MAP);
+            p = vector(p + 4, RSHIFT, U32, 4, lo, IMMEDIATE, 8, 0);
+            dot_lane(p, dst, 6, 1, 4, MAP);
+            p = dw3_splice(p + 4, 4, lo, hi, 3);
+            dot_lane(p, dst, 6, 2, 4, MAP);
+            p = vector(p + 4, RSHIFT, U32, 4, 4, IMMEDIATE, 8, 0);
+            dot_lane(p, dst, 6, 3, 4, MAP);
+            p += 4;
+        }
+    } else {
+        dot_lane(p, 2, 6, 0, A, MAP);
+        p = dw3_splice(p + 4, 4, A, B, 3);
+        dot_lane(p, 2, 6, 1, 4, MAP);
+        dot_lane(p + 4, 2, 6, 2, B, MAP);
+        p = dw3_splice(p + 8, 4, B, C, 3);
+        dot_lane(p, 2, 6, 3, 4, MAP);
+        p += 4;
+    }
+
+    /* Add channel bias before shader_scale_q31 overwrites t1.y (left shift). */
+    p = vector(p, ADD, S32, 2, 2, TEMP, 1, Y);
+    if (wide) p = vector(p, ADD, S32, 5, 5, TEMP, 1, Y);
+    p = shader_scale_q31(p, 1, right_only);
+    p = shader_pack_i8(p, 2, !s.unsigned_output);
+    if (wide) {
+        p = scale_q31_reg(p, 5, TEMP, 1, right_only);
+        p = shader_pack_i8(p, 5, !s.unsigned_output);
+    }
+    plane(p, OUTPUT, 0);
+    p = store_u8_reg(p + 4, 2);
+    u32 *tail = NULL;
+    if (wide) {
+        shader_instruction(p, ADD, S32, 0, 1);
+        shader_source(p, 0, TEMP, 0, X);
+        immediate(p, 4);
+        p += 4;
+        /* A partial 8-pixel group may have no second vector to store. */
+        if (s.ow % 8 && s.ow % 8 <= 4) {
+            tail = p;
+            p = skip_edge(p, 0, X, OUTPUT);
+        }
+        p = store_u8_reg(p, 5);
+    }
+
+    u32 instructions = (p - code) / 4;
+    if (instructions > DW3_PROGRAM_BYTES / 16) return 0;
+    code[3] |= instructions << 7;
+    if (tail) tail[3] |= instructions << 7;
+
+    p = dot_image(shader_prologue(state), INPUT, s.w, s.h, s.c);
+    p = dot_image(p, TABLE, 32, s.c, 1);
+    p = dot_image(p, OUTPUT, s.ow, s.oh, s.c);
+    p = dot_params(p, !s.unsigned_output, output_zero, -s.top);
+    u32 pad = pad_byte * 0x01010101u;
+    u32 r_shift = (r_idx % 4) * 8;
+    p = shader_uniform(p, 4 * STRIDE, (u32[]){pad_byte, s.h, pad, ~(0xffu << r_shift)});
+    p = shader_uniform(p, 4 * LANES, (u32[]){-s.left, s.stride - s.left, last_x, pad_byte << r_shift});
+    u32 y = shader_group(s.oh), z = shader_group(s.c), step = 4 * lanes;
+    shader_dispatch_group(shader_setup(p), instructions, need_c ? 10 : 9, lanes, y, z,
+                          (s.ow + step - 1) / step, s.oh / y, s.c / z);
+    return instructions * 16;
+}
+
+/* Align two 64-bit row spans packed in reg (.xy = even row, .zw = odd row)
+ * loaded in-bounds at c = clamp(x, 0, max(w-8, 0)) to desired column x = c + d.
+ * Interior threads with w >= 8 skip all shift/mask work via a single branch. */
+static u32 *dw5_align_span(u32 *p, u32 *code, u32 reg, u32 tmp, u32 dreg, u32 d_sw,
+                           u32 shL, u32 shR, u32 r_sw, u32 r31_sw, u32 stride_slot,
+                           u32 w, int input_zero, int need_left, int need_right, int need_swap)
+{
+    if (!need_left && !need_right && w >= 8) return p;
+    u32 *skip = NULL;
+    if (w >= 8) {
+        skip = p;
+        shader_instruction(p, BRANCH, U32, UINT32_MAX, 0);
+        p[0] |= 5u << 6; /* EQ */
+        shader_source(p, 0, TEMP, dreg, d_sw);
+        shader_source(p, 1, UNIFORM, STEP, Z);
+        p += 4;
+    }
+    if (input_zero) p = vector(p, XOR, U32, reg, reg, UNIFORM, stride_slot, Z);
+    if (w < 8) {
+        if (w <= 3) {
+            shader_instruction(p, AND, U32, reg, 5);
+            shader_source(p, 0, TEMP, reg, XYZW);
+            shader_source(p, 2, UNIFORM, stride_slot, W);
+            shader_instruction(p + 4, MOV, U32, reg, 10);
+            shader_source(p + 4, 2, UNIFORM, STEP, Z);
+            p += 8;
+        } else if (w == 4) {
+            shader_instruction(p, MOV, U32, reg, 10);
+            shader_source(p, 2, UNIFORM, STEP, Z);
+            p += 4;
+        } else {
+            shader_instruction(p, AND, U32, reg, 10);
+            shader_source(p, 0, TEMP, reg, XYZW);
+            shader_source(p, 2, UNIFORM, stride_slot, W);
+            p += 4;
+        }
+    }
+    if (need_left) {
+        /* 64-bit left shift by L in {0, 8, 16}: (lo >> 1) >> (31 - L) is 0 when L == 0. */
+        shader_instruction(p, RSHIFT, U32, tmp, 10);
+        shader_source(p, 0, TEMP, reg, 0xa0); /* xxzz */
+        immediate(p, 1);
+        shader_instruction(p + 4, RSHIFT, U32, tmp, 10);
+        shader_source(p + 4, 0, TEMP, tmp, XYZW);
+        shader_source(p + 4, 2, TEMP, shL, Y);
+        shader_instruction(p + 8, LSHIFT, U32, reg, 15);
+        shader_source(p + 8, 0, TEMP, reg, XYZW);
+        shader_source(p + 8, 2, TEMP, shL, X);
+        shader_instruction(p + 12, OR, U32, reg, 10);
+        shader_source(p + 12, 0, TEMP, reg, XYZW);
+        shader_source(p + 12, 2, TEMP, tmp, XYZW);
+        p += 16;
+    }
+    if (need_right) {
+        if (need_swap) {
+            /* Signed d >= 4 shifts by 32 bits before the low (d & 3)*8 right shift. */
+            shader_instruction(p, MOV, S32, reg, 5);
+            p[0] |= 3u << 6; /* GE */
+            shader_source(p, 0, TEMP, dreg, d_sw);
+            shader_source(p, 1, TEMP, dreg, W);
+            shader_source(p, 2, TEMP, reg, 0xf5); /* yyww */
+            shader_instruction(p + 4, MOV, S32, reg, 10);
+            p[4] |= 3u << 6; /* GE */
+            shader_source(p + 4, 0, TEMP, dreg, d_sw);
+            shader_source(p + 4, 1, TEMP, dreg, W);
+            shader_source(p + 4, 2, UNIFORM, STEP, Z);
+            p += 8;
+        }
+        /* 64-bit right shift by R in {0, 8, 16, 24}: (hi << 1) << (31 - R) is 0 when R == 0. */
+        shader_instruction(p, LSHIFT, U32, tmp, 5);
+        shader_source(p, 0, TEMP, reg, 0xf5); /* yyww */
+        immediate(p, 1);
+        shader_instruction(p + 4, LSHIFT, U32, tmp, 5);
+        shader_source(p + 4, 0, TEMP, tmp, XYZW);
+        shader_source(p + 4, 2, TEMP, shR, r31_sw);
+        shader_instruction(p + 8, RSHIFT, U32, reg, 15);
+        shader_source(p + 8, 0, TEMP, reg, XYZW);
+        shader_source(p + 8, 2, TEMP, shR, r_sw);
+        shader_instruction(p + 12, OR, U32, reg, 5);
+        shader_source(p + 12, 0, TEMP, reg, XYZW);
+        shader_source(p + 12, 2, TEMP, tmp, XYZW);
+        p += 16;
+    }
+    if (input_zero) p = vector(p, XOR, U32, reg, reg, UNIFORM, stride_slot, Z);
+    if (skip) skip[3] |= ((p - code) / 4) << 7;
+    return p;
+}
+
+/* 5x5 signed depthwise convolution in three DP16 groups: rows (0,1),
+ * (2,3) and (4,zeros). Unpadded inputs keep the direct fast path.
+ * Padded inputs guard edge-capable rows vertically and clamp horizontal
+ * 8-byte (or full-row when w < 8) in-bounds loads, aligning only edge spans. */
+u32 shader_dw5(struct npu_dw_i8 s, int input_zero, int output_zero, u32 *code, u32 *state, int right_only)
 {
     enum { DW5_STRIDE = 24, DW5_LANES = 25 };
+    int pad_x = s.left != 0 || (s.ow - 1) * s.stride + 5 > s.w + s.left;
+    int pad_y = s.top != 0 || (s.oh - 1) * s.stride + 5 > s.h + s.top;
+    int padded = pad_x || pad_y;
+    u32 program_bytes = dw5_program_bytes(s);
     u32 prod = s.stride == 1 ? 3 : 4, weight = prod + 1, addr = prod + 2, acc = prod + 3;
-    u32 bytes = s.stride == 1 ? 8 : 7;
-    memset(code, 0, DW5_PROGRAM_BYTES);
+    u32 c_max = s.w > 8 ? s.w - 8 : 0;
+    u32 bytes = pad_x ? (s.w < 8 ? s.w : 8) : (s.stride == 1 ? 8 : 7);
+
+    int max_t0x = (int)((s.ow - 1) & ~3u);
+    int max_d0 = pad_x ? max_t0x * (int)s.stride - (int)s.left - (int)c_max : 0;
+    int max_d1 = (pad_x && s.stride == 2 && s.ow >= 3)
+                 ? (int)((s.ow - 3) & ~3u) * 2 + 4 - (int)s.left - (int)c_max : 0;
+    int need_left = pad_x && s.left != 0;
+    int need_right_0 = pad_x && max_d0 > 0;
+    int need_right_1 = pad_x && max_d1 > 0;
+    int need_swap_0 = pad_x && max_d0 >= 4;
+    int need_swap_1 = pad_x && max_d1 >= 4;
+
+    u32 next_reg = acc + 1;
+    u32 dreg = pad_x ? next_reg++ : 0;
+    u32 shL = need_left ? next_reg++ : 0;
+    u32 shR = (need_right_0 || need_right_1) ? next_reg++ : 0;
+
+    memset(code, 0, program_bytes);
     /* Skip whole surplus threads before issuing any input loads. */
     u32 *p = skip_edge(code, 0, X, OUTPUT);
     plane(p, INPUT, addr);
     p += 4;
-    if (s.stride == 1) {
-        shader_instruction(p, MOV, S32, addr, 3);
-        shader_source(p, 2, TEMP, 0, XYZW);
-        shader_instruction(p + 4, MOV, S32, 1, 2);
-        shader_source(p + 4, 2, TEMP, 0, Z);
-        p += 8;
-    } else {
-        shader_instruction(p, LSHIFT, S32, addr, 3);
-        shader_source(p, 0, TEMP, 0, XYZW);
-        immediate(p, 1);
-        shader_instruction(p + 4, ADD, S32, addr, 4);
-        shader_source(p + 4, 0, TEMP, addr, X);
-        immediate(p + 4, 4);
-        shader_instruction(p + 8, CLAMP, S32, addr, 4);
-        p[9] |= 1u << 10;
-        shader_source(p + 8, 0, TEMP, addr, Z);
-        shader_source(p + 8, 1, UNIFORM, DW5_STRIDE, X);
-        p += 12;
-    }
-
-    for (u32 g = 0; g < 3; ++g) {
-        /* Even row of the group (rows 0, 2, 4) into .xy. */
-        dw5_load(p, 2, addr, XYWW, bytes);
-        p += 4;
-        if (s.stride == 2) {
-            dw5_load(p, 3, addr, 0xf6, bytes);
+    if (!pad_x) {
+        if (s.stride == 1) {
+            shader_instruction(p, MOV, S32, addr, 3);
+            shader_source(p, 2, TEMP, 0, XYZW);
             shader_instruction(p + 4, MOV, S32, 1, 2);
             shader_source(p + 4, 2, TEMP, 0, Z);
             p += 8;
+        } else {
+            shader_instruction(p, LSHIFT, S32, addr, 3);
+            shader_source(p, 0, TEMP, 0, XYZW);
+            immediate(p, 1);
+            shader_instruction(p + 4, ADD, S32, addr, 4);
+            shader_source(p + 4, 0, TEMP, addr, X);
+            immediate(p + 4, 4);
+            shader_instruction(p + 8, CLAMP, S32, addr, 4);
+            p[9] |= 1u << 10;
+            shader_source(p + 8, 0, TEMP, addr, Z);
+            shader_source(p + 8, 1, UNIFORM, DW5_STRIDE, X);
+            p += 12;
+        }
+        if (s.top) {
+            shader_instruction(p, ADD, S32, addr, 2);
+            shader_source(p, 0, TEMP, addr, Y);
+            shader_source(p, 2, UNIFORM, STEP, W);
+            p += 4;
+        }
+    } else {
+        /* Form desired row y in addr.y and desired columns (x0, x1) in prod.xz. */
+        if (s.stride == 1) {
+            shader_instruction(p, MOV, S32, addr, 2);
+            shader_source(p, 2, TEMP, 0, XYZW);
+            shader_instruction(p + 4, MOV, S32, 1, 2);
+            shader_source(p + 4, 2, TEMP, 0, Z);
+            shader_instruction(p + 8, ADD, S32, prod, 1);
+            shader_source(p + 8, 0, TEMP, 0, X);
+            shader_source(p + 8, 2, UNIFORM, DW5_LANES, X);
+            p += 12;
+        } else {
+            shader_instruction(p, LSHIFT, S32, addr, 3);
+            shader_source(p, 0, TEMP, 0, XYZW);
+            immediate(p, 1);
+            shader_instruction(p + 4, ADD, S32, prod, 1);
+            shader_source(p + 4, 0, TEMP, addr, X);
+            shader_source(p + 4, 2, UNIFORM, DW5_LANES, X);
+            shader_instruction(p + 8, ADD, S32, prod, 4);
+            shader_source(p + 8, 0, TEMP, prod, X);
+            immediate(p + 8, 4);
+            p += 12;
+        }
+        if (s.top) {
+            shader_instruction(p, ADD, S32, addr, 2);
+            shader_source(p, 0, TEMP, addr, Y);
+            shader_source(p, 2, UNIFORM, STEP, W);
+            p += 4;
+        }
+        u32 xmask = s.stride == 1 ? 1 : 5;
+        shader_instruction(p, CLAMP, S32, addr, xmask);
+        p[1] |= 1u << 10;
+        shader_source(p, 0, TEMP, prod, XYZW);
+        shader_source(p, 1, UNIFORM, DW5_STRIDE, X);
+        shader_instruction(p + 4, ADD, S32, dreg, xmask);
+        shader_source(p + 4, 0, TEMP, prod, XYZW);
+        shader_source(p + 4, 2, TEMP, addr, XYZW);
+        p[7] |= 1u << 22;
+        p += 8;
+        if (need_swap_0 || need_swap_1) {
+            shader_instruction(p, MOV, S32, dreg, 8);
+            immediate(p, 4);
+            p += 4;
+        }
+        if (need_left) {
+            shader_instruction(p, ADD, S32, prod, 1);
+            shader_source(p, 0, UNIFORM, STEP, Z);
+            shader_source(p, 2, TEMP, dreg, X);
+            p[3] |= 1u << 22;
+            shader_instruction(p + 4, CLAMP, S32, prod, 1);
+            p[5] |= 1u << 10;
+            shader_source(p + 4, 0, TEMP, prod, X);
+            shader_source(p + 4, 1, UNIFORM, STEP, X);
+            shader_instruction(p + 8, LSHIFT, U32, shL, 1);
+            shader_source(p + 8, 0, TEMP, prod, X);
+            immediate(p + 8, 3);
+            shader_instruction(p + 12, ADD, S32, shL, 2);
+            shader_source(p + 12, 0, UNIFORM, STEP, X);
+            shader_source(p + 12, 2, TEMP, shL, X);
+            p[15] |= 1u << 22;
+            p += 16;
+        }
+        if (need_right_0 || need_right_1) {
+            u32 rmask = (need_right_0 ? 1u : 0u) | (need_right_1 ? 4u : 0u);
+            shader_instruction(p, CLAMP, S32, prod, rmask);
+            p[1] |= 1u << 10;
+            shader_source(p, 0, TEMP, dreg, XYZW);
+            shader_source(p, 1, UNIFORM, STEP, X);
+            shader_instruction(p + 4, AND, U32, prod, rmask);
+            shader_source(p + 4, 0, TEMP, prod, XYZW);
+            immediate(p + 4, 3);
+            shader_instruction(p + 8, LSHIFT, U32, shR, rmask);
+            shader_source(p + 8, 0, TEMP, prod, XYZW);
+            immediate(p + 8, 3);
+            shader_instruction(p + 12, ADD, S32, shR, rmask << 1);
+            shader_source(p + 12, 0, UNIFORM, STEP, X);
+            shader_source(p + 12, 2, TEMP, shR, 0xa0); /* xxzz */
+            p[15] |= 1u << 22;
+            p += 16;
+        }
+    }
+
+    for (u32 g = 0; g < 3; ++g) {
+        u32 row_e = 2 * g;
+        int e_pad = row_e < s.top || (s.oh - 1) * s.stride + row_e >= s.h + s.top;
+        u32 *e_skip = NULL;
+        if (e_pad) {
+            shader_instruction(p, MOV, U32, 2, 3);
+            shader_source(p, 2, UNIFORM, DW5_STRIDE, Z);
+            p += 4;
+            if (s.stride == 2) {
+                shader_instruction(p, MOV, U32, 3, 3);
+                shader_source(p, 2, UNIFORM, DW5_STRIDE, Z);
+                p += 4;
+            }
+            e_skip = p;
+            p = skip_edge(p, addr, Y, DW5_STRIDE);
+        }
+        /* Even row of the group (rows 0, 2, 4) into .xy. */
+        dw_load(p, 2, addr, XYWW, bytes);
+        p += 4;
+        if (s.stride == 2) {
+            dw_load(p, 3, addr, 0xf6, bytes);
+            p += 4;
+        }
+        if (e_skip) e_skip[3] |= ((p - code) / 4) << 7;
+        if (s.stride == 2) {
+            shader_instruction(p, MOV, S32, 1, 2);
+            shader_source(p, 2, TEMP, 0, Z);
+            p += 4;
         }
         /* Issue the 16-byte weight fetch early to overlap with input loads. */
         shader_instruction(p, MOV, S32, 1, 4);
@@ -953,31 +1352,53 @@ u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state, int r
         p += 8;
 
         if (g < 2) {
+            u32 row_o = row_e + 1;
+            int o_pad = row_o < s.top || (s.oh - 1) * s.stride + row_o >= s.h + s.top;
             shader_instruction(p, ADD, S32, addr, 2);
             shader_source(p, 0, TEMP, addr, Y);
             immediate(p, 1);
             p += 4;
+            u32 *o_skip = NULL;
+            if (o_pad) {
+                shader_instruction(p, MOV, U32, 2, 12);
+                shader_source(p, 2, UNIFORM, DW5_STRIDE, Z);
+                p += 4;
+                if (s.stride == 2) {
+                    shader_instruction(p, MOV, U32, 3, 12);
+                    shader_source(p, 2, UNIFORM, DW5_STRIDE, Z);
+                    p += 4;
+                }
+                o_skip = p;
+                p = skip_edge(p, addr, Y, DW5_STRIDE);
+            }
             /* Odd row of the group (rows 1, 3), packed into .zw. */
             if (s.stride == 1) {
-                dw5_load(p, 3, addr, XYWW, bytes);
-                shader_instruction(p + 4, ADD, S32, addr, 2);
-                shader_source(p + 4, 0, TEMP, addr, Y);
-                immediate(p + 4, 1);
-                shader_instruction(p + 8, MOV, U32, 2, 12);
-                shader_source(p + 8, 2, TEMP, 3, 0x44); /* xyxy */
-                p += 12;
+                dw_load(p, 3, addr, XYWW, bytes);
+                shader_instruction(p + 4, MOV, U32, 2, 12);
+                shader_source(p + 4, 2, TEMP, 3, 0x44); /* xyxy */
+                p += 8;
             } else {
-                dw5_load(p, 4, addr, XYWW, bytes);
-                dw5_load(p + 4, 1, addr, 0xf6, bytes);
-                shader_instruction(p + 8, ADD, S32, addr, 2);
-                shader_source(p + 8, 0, TEMP, addr, Y);
-                immediate(p + 8, 1);
-                shader_instruction(p + 12, MOV, U32, 2, 12);
-                shader_source(p + 12, 2, TEMP, 4, 0x44);
-                shader_instruction(p + 16, MOV, U32, 3, 12);
-                shader_source(p + 16, 2, TEMP, 1, 0x44);
-                p += 20;
+                dw_load(p, 4, addr, XYWW, bytes);
+                dw_load(p + 4, 1, addr, 0xf6, bytes);
+                shader_instruction(p + 8, MOV, U32, 2, 12);
+                shader_source(p + 8, 2, TEMP, 4, 0x44);
+                shader_instruction(p + 12, MOV, U32, 3, 12);
+                shader_source(p + 12, 2, TEMP, 1, 0x44);
+                p += 16;
             }
+            if (o_skip) o_skip[3] |= ((p - code) / 4) << 7;
+            shader_instruction(p, ADD, S32, addr, 2);
+            shader_source(p, 0, TEMP, addr, Y);
+            immediate(p, 1);
+            p += 4;
+        }
+
+        if (pad_x) {
+            p = dw5_align_span(p, code, 2, prod, dreg, X, shL, shR, X, Y,
+                               DW5_STRIDE, s.w, input_zero, need_left, need_right_0, need_swap_0);
+            if (s.stride == 2 && s.ow >= 3)
+                p = dw5_align_span(p, code, 3, prod, dreg, Z, 0, shR, Z, W,
+                                   DW5_STRIDE, s.w, input_zero, 0, need_right_1, need_swap_1);
         }
 
         u32 dst = g ? prod : acc;
@@ -992,7 +1413,7 @@ u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state, int r
     p = dot_store(p + 8, acc, 1, right_only);
 
     u32 instructions = (p - code) / 4;
-    if (instructions > DW5_PROGRAM_BYTES / 16) return 0;
+    if (instructions > program_bytes / 16) return 0;
     code[3] |= instructions << 7;
 
     p = dot_image(shader_prologue(state), INPUT, s.w, s.h, s.c);
@@ -1000,17 +1421,22 @@ u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state, int r
     p = dot_image(p, OUTPUT, s.ow, s.oh, s.c);
     int low = s.unsigned_output ? 0 : -128;
     p = shader_uniform(p, 4 * LIMIT, (u32[]){low, 255, output_zero - low, 0xc840});
-    p = shader_uniform(p, 4 * STEP, (u32[]){31, 1, 0, 0});
+    p = shader_uniform(p, 4 * STEP, (u32[]){31, 1, 0, (u32)-s.top});
     for (u32 i = 0; i < 4; ++i) {
         u32 m[16] = {0};
         dot_mapping(m, s.stride == 1 ? i : (i & 1u) * 2);
         for (u32 j = 0; j < 16; j += 4)
             p = shader_uniform(p, 4 * (MAP + 4 * i) + j, m + j);
     }
-    p = shader_uniform(p, 4 * DW5_STRIDE, (u32[]){s.w - 1, s.h, 0, 0});
-    p = shader_uniform(p, 4 * DW5_LANES, (u32[]){0, s.stride, 2 * s.stride, 3 * s.stride});
+    u32 pad_word = padded ? (uint8_t)input_zero * 0x01010101u : 0;
+    u32 narrow_mask = (pad_x && s.w < 8 && s.w != 4)
+                      ? (1u << (8 * (s.w < 4 ? s.w : s.w - 4))) - 1u : 0;
+    p = shader_uniform(p, 4 * DW5_STRIDE, (u32[]){pad_x ? c_max : s.w - 1, s.h, pad_word, narrow_mask});
+    p = shader_uniform(p, 4 * DW5_LANES,
+                       (u32[]){(u32)-s.left, (u32)(s.stride - s.left),
+                               (u32)(2 * s.stride - s.left), (u32)(3 * s.stride - s.left)});
     u32 y = shader_group(s.oh), z = shader_group(s.c);
-    shader_dispatch_group(shader_setup(p), instructions, acc + 1, 4, y, z,
+    shader_dispatch_group(shader_setup(p), instructions, next_reg, 4, y, z,
                           (s.ow + 15) / 16, s.oh / y, s.c / z);
     return instructions * 16;
 }

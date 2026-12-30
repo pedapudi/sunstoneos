@@ -23,16 +23,17 @@ output remains unusable by the next operation.
    Check types, shapes, layout, precision and execution device. A matching
    rule name alone cannot establish accelerator support. Report CPU work
    separately.
-2. **Make operations compose.** In parallel, resolve known sequences and
-   optional values before lowering, distinguish empty dimensions from
-   unknown ones, and carry the actual length of a bounded tensor alongside
-   its storage capacity. For example, an operation after `Compress` must
-   see only the selected values, even when the selection is empty.
-3. **Verify the emitted program.** In parallel with lowering, compare
-   instruction and descriptor coverage against [independent binary replay](https://github.com/pedapudi/sunstoneos/issues/41).
-   Check an affected graph through a downstream consumer against ONNX or
-   LiteRT semantics. Investigate disagreements before adopting SDK behavior.
-   Reuse existing results for unchanged paths.
+2. **Make operations compose.** Keep placement decisions in the shared
+   hardware encoder. The importer supplies shapes, precision and live
+   consumers. Try a fused plan first when the intermediate is private.
+   Build the separate stages only if needed. Keep observable output
+   lengths distinct from buffer capacity, including for empty results.
+3. **Verify the emitted program.** Extend the [binary interpreter](https://github.com/pedapudi/sunstoneos/issues/41)
+   for new instructions. Compositions of known instructions can reuse it.
+   Keep the numerical oracle independent of the emitter. Check the result
+   through a downstream consumer against ONNX or LiteRT. When a compiler
+   refactor reproduces the tested package byte for byte, reuse its device
+   results if the runtime and operating conditions are unchanged.
 4. **Optimize across operations.** Compare legal plans at the same
    precision on complete graphs. Time a single operator only when it
    resolves a specific bottleneck. Account for conversions, transfers, launches and peak live

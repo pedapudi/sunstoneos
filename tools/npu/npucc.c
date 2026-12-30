@@ -402,7 +402,7 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
     } else memcpy(patch + 14, patches + (binary ? 2 : 3), 84);
     u32 coeff_bytes = 0, prefix[26];
     if (c) {
-        coeff_bytes = npu_conv_lower(c, d, (uint8_t *)g.coeff, g.capacity, g.sram);
+        coeff_bytes = npu_conv_lower(c, d, (uint8_t *)g.coeff, g.capacity, g.sram, NULL);
         if (!coeff_bytes) return 0;
         g.coeff_range[1] = coeff_bytes;
     } else if (binary) {
@@ -726,7 +726,7 @@ size_t npu_conv_banks(struct npu_buffer out, const struct npu_conv *c, u32 xs, u
             if (part.channel_scale) part.channel_scale += first;
         }
         u32 sram, size = npu_conv_lower(&part, g.descriptor + 48*i,
-                                        (uint8_t *)g.coeff + bytes, g.capacity - bytes, &sram);
+                                        (uint8_t *)g.coeff + bytes, g.capacity - bytes, &sram, NULL);
         if (!size) return 0;
         if (*g.sram < sram) *g.sram = sram;
         g.coeff_range[2*i] = bytes;
@@ -1091,7 +1091,7 @@ size_t npu_reencode_dual(struct npu_buffer out, const struct npu_conv c[2],
         u32 k = v->kernel ? v->kernel : 3;
         if (v->groups <= 1 && (uint64_t)v->inputs * v->outputs * k * k > NPU_CONV_WEIGHTS) return 0;
         u32 sram, size = npu_conv_lower(v, g.descriptor + 48*i, (uint8_t *)g.coeff + bytes,
-                                        g.capacity - bytes, &sram);
+                                        g.capacity - bytes, &sram, NULL);
         if (!size) return 0;
         const char *x[] = {"input/output[0]","input/output[1]","uid_30000_out_0","uid_30001_out_0"};
         const char *y[] = {"uid_3_out_0","uid_2_out_0","uid_3_out_0ut_0","uid_2_out_0ut_0"};
@@ -2591,7 +2591,7 @@ size_t npu_concat_affine(struct npu_buffer out, unsigned rank, unsigned axis, un
                 c.height = h;
                 u32 sram;
                 if (!at) {
-                    size = npu_conv_lower(&c, d, (uint8_t *)g.coeff + bytes, g.capacity - bytes, &sram);
+                    size = npu_conv_lower(&c, d, (uint8_t *)g.coeff + bytes, g.capacity - bytes, &sram, NULL);
                     if (!size) return 0;
                     g.coeff_range[2*bank] = bytes;
                     g.coeff_range[2*bank+1] = size;
@@ -2905,11 +2905,11 @@ static int valid_dot_rows(const void *table, u32 outputs, u32 k, u32 pitch, int 
     return 1;
 }
 
-/* The 3x3 shader can insert one pad cell at either end. The 5x5
- * shader needs complete windows and accepts unused trailing pixels. */
+/* The 3x3 shader can insert one pad cell at either end; the 5x5 shader
+ * inserts up to two pad cells at each end and also accepts unused trailing pixels. */
 static int dw_axis(u32 n, u32 count, u32 stride, u32 pad, u32 k)
 {
-    u32 halo = k == 3;
+    u32 halo = k / 2;
     return n && n <= UINT16_MAX && count && count <= UINT16_MAX && pad <= halo &&
            (count-1)*stride + k <= n + pad + halo && count*stride + k > n + pad;
 }
@@ -2919,8 +2919,7 @@ size_t npu_dw_i8(struct npu_buffer out, struct npu_dw_i8 s, struct npu_affine x,
 {
     if (k != 3 && k != 5) return 0;
     u32 row_stride = k == 3 ? 4 : 8, pitch = dot_pitch(k * row_stride);
-    u32 program_bytes = k == 3 ? DW3_PROGRAM_BYTES : DW5_PROGRAM_BYTES;
-    if (!table || !s.c || s.c > UINT16_MAX || s.w < 4 || (s.stride != 1 && s.stride != 2) ||
+    if (!table || !s.c || s.c > UINT16_MAX || (k == 3 && s.w < 4) || (s.stride != 1 && s.stride != 2) ||
         !dw_axis(s.w, s.ow, s.stride, s.left, k) || !dw_axis(s.h, s.oh, s.stride, s.top, k) ||
         s.c > UINT32_MAX/s.w/s.h || !byte_affine(x, 1) || !byte_affine(y, !s.unsigned_output)) return 0;
     for (u32 i = 0; i < s.c; ++i) {
@@ -2932,13 +2931,14 @@ size_t npu_dw_i8(struct npu_buffer out, struct npu_dw_i8 s, struct npu_affine x,
     int right_only;
     if (!valid_dot_rows(table, s.c, k * row_stride, pitch, 1, 0, &right_only)) return 0;
     struct graph g = {0};
+    u32 program_bytes = k == 3 ? DW3_PROGRAM_BYTES : dw5_program_bytes(s);
     u32 *state = shader_graph(&g, out, k == 3 ? "Depthwise3" : "Depthwise5", 1,
                               k == 3 ? DOT_STATE_BYTES : DW5_STATE_BYTES, program_bytes,
                               k == 3 ? DOT_PATCH_PROGRAM : DW5_PATCH_PROGRAM,
                               &(struct nbg_span){table, (size_t)s.c * pitch}, 1, 0, 0, 0, 1);
     if (!state) return 0;
     u32 code = k == 3 ? shader_dw3(s, x.zero, y.zero, g.coeff, state, right_only)
-                      : shader_dw5(s, y.zero, g.coeff, state, right_only);
+                      : shader_dw5(s, x.zero, y.zero, g.coeff, state, right_only);
     if (!code || code > program_bytes) return 0;
     g.shader_range[1] = code;
     tensor(g.input, s.w, s.h, s.c, 3, 2, bits(x.scale), x.zero, "input/output[0]");
@@ -3102,10 +3102,9 @@ size_t npu_conv_requant(struct npu_buffer out, const struct npu_conv *c, u32 cha
             part.weights += (size_t)first * taps;
             part.bias += first;
         }
-        u32 *d = g.descriptor + 48*i, used;
-        u32 size = npu_conv_lower(&part, d, (uint8_t *)g.coeff + bytes, g.capacity - bytes, &used);
-        u32 addr = size ? npu_conv_resident(&part, d, size, &used) : 0;
-        if (!addr) return 0;
+        u32 *d = g.descriptor + 48*i, used, addr;
+        u32 size = npu_conv_lower(&part, d, (uint8_t *)g.coeff + bytes, g.capacity - bytes, &used, &addr);
+        if (!size) return 0;
         if (*g.sram < used) *g.sram = used;
         g.coeff_range[2*i] = bytes;
         g.coeff_range[2*i+1] = size;
@@ -3838,7 +3837,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                                  sign ? b->bias : w->single.bias, sign ? b->scales : NULL)) return 0;
             if (s.ring_bytes && (c.kernel != 1 || c.stride != 1 || c.max_pool || groups != 1))
                 return 0;
-            if (!s.encoded && (npu_conv_lower(&c, d, dst, g.capacity - off, &sram) != s.bytes ||
+            if (!s.encoded && (npu_conv_lower(&c, d, dst, g.capacity - off, &sram, NULL) != s.bytes ||
                                memcmp(dst, s.coeff, s.bytes) || memcmp(d, p, sizeof s.words))) return 0;
             if (s.height) {
                 /* The chain supplies real rows at internal seams. Only
@@ -3866,7 +3865,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             if (!s.encoded && (s.height || c.width != (p[1] >> 6 & 8191))) {
                 if (!npu_conv_layout(&c, d, s.bytes, &sram)) return 0;
                 if (groups == 1 && d[0] != p[0]) {
-                    s.bytes = npu_conv_lower(&c, d, dst, g.capacity - off, &sram);
+                    s.bytes = npu_conv_lower(&c, d, dst, g.capacity - off, &sram, NULL);
                     if (!s.bytes) return 0;
                 }
             }
@@ -3884,7 +3883,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             }
             if (s.encoded) {
                 if (s.bytes > g.capacity - pos ||
-                    npu_conv_lower(&c, d, banks + pos, s.bytes, &sram) != s.bytes ||
+                    npu_conv_lower(&c, d, banks + pos, s.bytes, &sram, NULL) != s.bytes ||
                     memcmp(banks + pos, packed, s.bytes)) return 0;
             }
             if (*g.sram < sram) *g.sram = sram;

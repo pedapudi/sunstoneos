@@ -11,7 +11,7 @@
 _Static_assert(sizeof(float) == 4 && FLT_RADIX == 2 && FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128,
                "NN multipliers use binary32");
 
-enum { CORES = 8, BLOCK = 64, CACHE = 512 * 1024, BASE = 96 * 1024 };
+enum { CORES = 8, BLOCK = 64, CACHE = 512 * 1024, BASE = 96 * 1024, MIN_CACHE = 2560 };
 
 static unsigned kernel(const struct npu_conv *c) { return c->kernel ? c->kernel : 3; }
 static unsigned stride(const struct npu_conv *c) { return c->stride ? c->stride : 1; }
@@ -359,7 +359,7 @@ unsigned npu_conv_block(const struct npu_conv *c)
     /* INT8 stores a multiplier alongside every bias. */
     unsigned each = (c->channel_scale ? 8 : 4) + (13*padded(taps(c)) + 7)/8;
     unsigned minimum = (fixed + each + 255) & ~255u;
-    if (minimum < 2560) minimum = 2560;
+    if (minimum < MIN_CACHE) minimum = MIN_CACHE;
     if (minimum >= CACHE - BASE) return 0;
     struct tile tile = tiling(c);
     tile.y = spacing(c); /* A final partial bank can use a different group size. */
@@ -388,9 +388,9 @@ unsigned npu_conv_resident_block(const struct npu_conv *c)
     unsigned area = (tile.x + k - 1) * (tile.y + k - 1);
     unsigned refill = 2 * ((area + 15) & ~15u) * c->inputs;
     if (refill < image) image = (refill + 255) & ~255u;
-    if (image + 2560 >= CACHE - BASE) return 0;
+    if (image + MIN_CACHE >= CACHE - BASE) return 0;
     unsigned each = plane + 4 + (13*padded(taps(c)) + 7)/8;
-    unsigned block = (CACHE - BASE - image - 2560) / each;
+    unsigned block = (CACHE - BASE - image - MIN_CACHE) / each;
     if (block > NPU_CONV_WEIGHTS / taps(c)) block = NPU_CONV_WEIGHTS / taps(c);
     return block > NPU_CONV_OUTPUTS ? NPU_CONV_OUTPUTS : block;
 }
@@ -497,18 +497,9 @@ static unsigned coefficients(const struct npu_conv *c, uint8_t *out, unsigned ca
     return bytes;
 }
 
-uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff,
-                        uint32_t capacity, uint32_t *sram)
+static int layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes,
+                  uint32_t *sram, uint32_t *resident)
 {
-    if (!d || !coeff || !sram || !valid_parameters(c)) return 0;
-    unsigned bytes = coefficients(c, coeff, capacity);
-    if (!bytes || !npu_conv_layout(c, d, bytes, sram)) return 0;
-    return bytes;
-}
-
-int npu_conv_layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, uint32_t *sram)
-{
-    if (!valid_parameters(c)) return 0;
     uint32_t scale = multiplier(c, 0);
     unsigned x = c->width, y = c->height, u = npu_conv_width(c), v = npu_conv_height(c);
     /* Depthwise mode requires a spatial filter. Put scalar gains at
@@ -546,19 +537,25 @@ int npu_conv_layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, ui
      * Stream regular filters larger than the staging window. Leave
      * the usual minimum staging space and the image cache intact. */
     if (c->groups <= 1 && !c->channel_scale && !c->max_pool && step == 1 &&
-        tile.x == u && tile.y == v && cache > 2560 && in <= CACHE - BASE - 2560) {
+        tile.x == u && tile.y == v && cache > MIN_CACHE && in <= CACHE - BASE - MIN_CACHE) {
         d[8] &= ~4u;
         cache = 0;
     }
-    if (cache < 2560) cache = 2560;
-    if (cache >= CACHE - BASE) return 0;
-    unsigned image = input_cache(c, &tile, k, CACHE - BASE - cache);
+    if (cache < MIN_CACHE) cache = MIN_CACHE;
+    /* Reserve the private result before sizing input refills. Changing
+     * the spatial tile leaves the encoded kernel grouping intact. */
+    unsigned output = resident ? plane * c->outputs : 0;
+    if (output > CACHE - BASE) return 0;
+    output = (output + 255) & ~255u;
+    if (cache >= CACHE - BASE - output) return 0;
+    unsigned image = input_cache(c, &tile, k, CACHE - BASE - cache - output);
     if (!image) return 0;
     d[4] |= tile.y << 25 | tile.x << 18;
     d[13] = BASE;
     d[11] = d[14] = BASE + image;
     d[12] = d[11] + cache;
-    *sram = d[12];
+    if (resident) *resident = d[12];
+    *sram = d[12] + output;
 
     d[15] = (scale & (3u << 28)) | (((scale >> 1) & 63) << 22) | ((unsigned)c->input_zero << 2);
     if (c->accumulator) d[15] |= 1u << 21;
@@ -589,28 +586,17 @@ int npu_conv_layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, ui
     return 1;
 }
 
-uint32_t npu_conv_resident(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, uint32_t *sram)
+int npu_conv_layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, uint32_t *sram)
 {
-    if (!valid_tensors(c) || !c->accumulator || !d || !sram || !bytes) return 0;
-    unsigned output = 2 * npu_conv_width(c) * npu_conv_height(c) * c->outputs;
-    if (output > CACHE - BASE) return 0;
-    output = (output + 255) & ~255u;
-    unsigned cache = d[12] - d[11];
-    if (cache >= CACHE - BASE - output || cache < 2560 ||
-        ((d[8] & 4) && bytes > cache - 3*BLOCK)) return 0;
+    return valid_parameters(c) && layout(c, d, bytes, sram, NULL);
+}
 
-    /* Refill the external input if the complete image would crowd out
-     * the result. Only the kernel grouping affects the encoded bank.
-     * As in npu_conv_layout, the input cache may shorten spatial tiles. */
-    unsigned x = d[4] >> 18 & 127, y = d[4] >> 25;
-    struct tile tile = {x, y, 0};
-    unsigned image = input_cache(c, &tile, d[0] >> 2 & 15, CACHE - BASE - cache - output);
-    if (!image) return 0;
-    d[4] = (d[4] & 0x3ffffu) | tile.x << 18 | tile.y << 25;
-    d[11] = d[14] = BASE + image;
-    d[12] = d[11] + cache;
-    *sram = d[12] + output;
-    return d[12];
+uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff,
+                        uint32_t capacity, uint32_t *sram, uint32_t *resident)
+{
+    if (!d || !coeff || !sram || !valid_parameters(c) || (resident && !c->accumulator)) return 0;
+    unsigned bytes = coefficients(c, coeff, capacity);
+    return bytes && layout(c, d, bytes, sram, resident) ? bytes : 0;
 }
 
 /* Multiply by the 24-bit significand and round once, nearest with ties to
