@@ -1333,6 +1333,38 @@ static int dot_bytes(struct run *r, uint32_t kernel)
     return 1;
 }
 
+/* The encoder checks that each record starts where the preceding one
+ * ends. A tile holds a whole number of output channels. */
+static uint32_t requant_planes(const struct nbg_tensor *y, const uint8_t *table, uint32_t windows,
+                               uint32_t channels, uint32_t depth, const uint8_t *input, uint8_t *output)
+{
+    uint32_t points = y->sizes[0] * y->sizes[1];
+    size_t plane = (size_t)points * 2;
+    uint32_t ch = 0, used = 0;
+    for (; ch < channels && used < depth; ++ch) {
+        int32_t row[4];
+        memcpy(row, table + (size_t)ch * 16, sizeof row);
+        struct q31_factor f = {row[0], row[1]};
+        uint32_t count = row[3] ? (uint16_t)row[3] : windows;
+        if (!count || count > depth - used) return 0;
+        const uint8_t *src = input + (size_t)used * plane;
+        uint8_t *dst = output + (size_t)ch * points;
+        used += count;
+        for (uint32_t i = 0; i < points; ++i) {
+            int32_t sum = 0;
+            for (uint32_t k = 0; k < count; ++k) {
+                int16_t v;
+                memcpy(&v, src + (size_t)k * plane + (size_t)i * 2, 2);
+                sum += v;
+            }
+            int64_t value = scale_i32((uint32_t)(sum + row[2]), f) + y->zero_point;
+            int low = y->format == 3 ? -128 : 0;
+            dst[i] = (uint8_t)(value < low ? low : value > low+255 ? low+255 : value);
+        }
+    }
+    return used == depth ? ch : 0;
+}
+
 static int requant_bytes(struct run *r, int sign)
 {
     struct nbg_span table;
@@ -1351,29 +1383,58 @@ static int requant_bytes(struct run *r, int sign)
     uint32_t windows = first ? 1 : r->x->sizes[2] / c;
     if (!matches(r, npu_requant_bytes(r->canonical, w, h, c, windows, sign, affine(r->y), table.data)))
         return 0;
-    uint32_t points = w * h;
-    size_t plane = (size_t)points * 2;
-    for (uint32_t ch = 0; ch < c; ++ch) {
-        int32_t row[4];
-        memcpy(row, table.data + (size_t)ch * 16, sizeof row);
-        struct q31_factor f = {row[0], row[1]};
-        uint32_t start = first ? (uint32_t)row[3] >> 16 : ch * windows;
-        uint32_t count = first ? (uint16_t)row[3] : windows;
-        const uint8_t *src = r->input + (size_t)start * plane;
-        uint8_t *dst = r->output + (size_t)ch * points;
-        for (uint32_t i = 0; i < points; ++i) {
-            int32_t sum = 0;
-            for (uint32_t k = 0; k < count; ++k) {
-                int16_t v;
-                memcpy(&v, src + (size_t)k * plane + (size_t)i * 2, 2);
-                sum += v;
-            }
-            int64_t y = scale_i32((uint32_t)(sum + row[2]), f) + r->y->zero_point;
-            int low = sign ? -128 : 0;
-            dst[i] = (uint8_t)(y < low ? low : y > low+255 ? low+255 : y);
-        }
+    return requant_planes(r->y, table.data, windows, c, r->x->sizes[2], r->input, r->output) == c;
+}
+
+static int conv_requant(const struct run *r)
+{
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    struct nbg_span desc, table;
+    uint32_t d[48], channels = y->sizes[2];
+    if (x->format != 2 || (y->format != 2 && y->format != 3) ||
+        x->quantization != 2 || y->quantization != 2 ||
+        x->dimensions != 4 || y->dimensions != 4 || x->sizes[3] != 1 || y->sizes[3] != 1 ||
+        !channels || !nbg_model_section(&r->model, NBG_NN, &desc) ||
+        !desc.bytes || desc.bytes % sizeof d) return 0;
+    unsigned tiles = desc.bytes / sizeof d;
+    if (tiles > channels || !nbg_model_table(&r->model, NBG_COEFF_TABLE, tiles, &table) ||
+        table.bytes != (uint64_t)channels * 16) return 0;
+
+    struct npu_conv c = conv_shape(x, y, 0);
+    c.input_scale = affine(x).scale;
+    c.output_scale = 1;
+    c.output_zero = 0;
+    c.accumulator = 1;
+    memcpy(d, desc.data, sizeof d);
+    npu_conv_geometry(&c, d);
+    c.outputs = 0;
+    for (unsigned i = 0; i < tiles; ++i) {
+        uint32_t depth;
+        memcpy(&depth, desc.data + i * sizeof d + 16, 4);
+        depth &= 16383;
+        if (!depth || depth > UINT32_MAX - c.outputs) return 0;
+        c.outputs += depth;
     }
-    return 1;
+    uint32_t packed;
+    memcpy(&packed, table.data + 12, 4);
+    uint32_t windows = packed ? 1 : c.outputs / channels;
+    if (!matches(r, npu_conv_requant(r->canonical, &c, channels, windows, y->format == 3,
+                                     affine(y), table.data, decode_bank, r))) return 0;
+
+    /* After reconstruction the same scratch can hold each INT16 tile. */
+    uint8_t *mid = (uint8_t *)r->work->canonical;
+    uint32_t first = 0, points = y->sizes[0] * y->sizes[1];
+    for (unsigned i = 0; i < tiles; ++i) {
+        memcpy(d, desc.data + i * sizeof d, sizeof d);
+        c.outputs = d[4] & 16383;
+        if ((uint64_t)points * c.outputs * 2 > sizeof r->work->canonical ||
+            !decode_bank(r, i, &c) || !npu_conv_run(&c, r->input, mid)) return 0;
+        uint32_t count = requant_planes(y, table.data + (size_t)first * 16, windows,
+                                        channels - first, c.outputs, mid, r->output + first * points);
+        if (!count) return 0;
+        first += count;
+    }
+    return first == channels;
 }
 
 /* Apply updates directly to a copy. This traverses the input once and
@@ -2124,8 +2185,11 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
     struct nbg_span network;
     if (h->version == NBG_MODEL_DIRECTORY_VERSION && h->output_count == 1 &&
         nbg_model_section(&r.model, NBG_NETWORK_INFO, &network) && network.bytes >= 16) {
-        r.canonical = standalone;
         struct nbg_span layer;
+        if (op.kind == 2 && h->input_count == 1 && h->layer_count == 1 &&
+            nbg_model_section(&r.model, NBG_LAYER, &layer) && layer.bytes >= sizeof "ConvRequant" &&
+            !memcmp(layer.data, "ConvRequant", sizeof "ConvRequant")) return conv_requant(&r);
+        r.canonical = standalone;
         if (op.kind == 1 && nbg_model_section(&r.model, NBG_LAYER, &layer) &&
             layer.bytes >= sizeof "TensorGather") {
             if (!memcmp(layer.data, "Cast", sizeof "Cast")) return cast(&r);

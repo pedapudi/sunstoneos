@@ -1089,6 +1089,27 @@ def _combine(compiler, stages, ports, uses):
                     continue
         result.append((cmd, data))
         names.append(args)
+    # Fold the sign flip first so the combined store uses the final affine.
+    # A shared accumulator still needs its own addressable output.
+    combined = {}
+    for i, stage in enumerate(result):
+        if not stage or stage[0][1] not in ('requant-i8', 'requant-u8') or not i:
+            continue
+        if (not result[i-1] or result[i-1][0][1] != 'conv-acc'
+                or names[i-1][-1] != names[i][0] or uses[names[i][0]] != 1):
+            continue
+        conv, weights = result[i-1]
+        requant, table = stage
+        cmd = ['compile', 'conv-' + requant[1], *conv[2:], *requant[4:]]
+        data = weights + table
+        key = tuple(cmd), data
+        if key not in combined:
+            combined[key] = try_encode(compiler, cmd, data)
+        if combined[key]:
+            result[i-1] = None
+            result[i] = (cmd, data)
+            names[i] = [names[i-1][0], names[i][-1]]
+            encoded[i] = combined[key]
     kept = [i for i, stage in enumerate(result) if stage is not None]
     return ([result[i] for i in kept], [names[i] for i in kept],
             {k: encoded[i] for k, i in enumerate(kept) if i in encoded})

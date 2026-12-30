@@ -163,6 +163,9 @@ size_t npu_encode_softmax(struct npu_buffer, unsigned rank, const uint32_t *size
 /* Only the fused multiplier survives coefficient encoding. The emulator
  * preserves the original external scales when checking the decoded graph. */
 size_t npu_encode_conv(struct npu_buffer, const struct npu_conv *, const uint32_t *shape);
+size_t npu_conv_requant(struct npu_buffer, const struct npu_conv *, uint32_t channels, uint32_t windows,
+                        int sign, struct npu_affine y, const void *table,
+                        int (*decode)(const void *, unsigned, struct npu_conv *), const void *);
 size_t npu_conv_banks(struct npu_buffer, const struct npu_conv *, uint32_t, uint32_t, const uint32_t *shape,
                       int (*decode)(const void *, unsigned, struct npu_conv *), const void *);
 size_t npu_reencode_conv(struct npu_buffer, const struct npu_conv *, uint32_t, uint32_t, const uint32_t *);

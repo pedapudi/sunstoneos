@@ -22,7 +22,8 @@ struct image {
 struct memory {
     uint8_t *region[9];
     unsigned size[9];
-    int sdk, i8, acc, resident;
+    int sdk, i8, resident;
+    unsigned acc_dst; /* INT16 accumulator destination, zero for byte images. */
 #ifdef NBG_MODEL_OFFLINE
     uint32_t steps;
     unsigned ports, offset[NPU_CONCAT_INPUTS + 1], input_rows;
@@ -307,7 +308,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
 #endif
     if (src.source == 2 || dst.source == 1 || (!op->index && src.source != 1) ||
         (last && dst.source != 2) ||
-        (mem->acc && (src.source != 1 || dst.source != 2)) ||
+        (mem->acc_dst && (src.source != 1 || dst.source != mem->acc_dst)) ||
         (mem->sdk && ((dst.source == 2) != last ||
                       (mem->sdk != NPU_SDK_SOFTMAX && op->index && src.source == 1)))) return 0;
 
@@ -325,7 +326,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     int i8 = mem->i8 && !transpose;
     int acc16 = !transpose && !max && !!(d[15] & (1u << 21));
     unsigned format = d[3] & 63;
-    if (acc16 != mem->acc || (d[1] & 63) != (i8 ? 0x2a : 0) ||
+    if (acc16 != !!mem->acc_dst || (d[1] & 63) != (i8 ? 0x2a : 0) ||
         (max ? (format && !(mem->sdk && format == 8)) : format != 8) ||
         (d[19] & NO_RING) != (y.ring ? 0 : NO_RING) ||
         (d[21] & NO_RING) != (x.ring ? 0 : NO_RING)) return 0;
@@ -376,7 +377,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     y.lanes = !transpose ? 1 + (d[25] & 63) : 1;
     if (acc16 && (x.lanes != 1 || y.lanes != 1)) return 0;
 #ifdef NBG_MODEL_OFFLINE
-    if (mem->steps && check) {
+    if (mem->steps && (check || mem->acc_dst == 8)) {
         /* Charge the stored window or the actual pre-pool convolution. */
         uint64_t pixels = (uint64_t)y.width * y.height * outputs;
         if (!pixels || pixels > mem->steps) return 0;
@@ -452,7 +453,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     unsigned out_cell = acc16 ? 2 : cell;
     if (!bind_image(&x, mem, &src, &src_end, cell) || !bind_image(&y, mem, &dst, &dst_end, out_cell))
         return 0;
-    if (acc16 && ((y.base % y.plane) || (d[19] >> 28) ||
+    if (acc16 && ((mem->acc_dst == 2 && y.base % y.plane) || (d[19] >> 28) ||
                   (((d[19] >> 26) & 1) != (x.plane % 64 == 0)) ||
                   (((d[19] >> 27) & 1) != (y.plane % 64 == 0)))) return 0;
 #ifdef NBG_MODEL_OFFLINE
@@ -543,7 +544,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
             tx.dimensions != 4 || tx.sizes[3] != 1 || tx.zero_point != (int)iz ||
             tx.sizes[0] != x.width || tx.sizes[1] != x.height || tx.sizes[2] != x.channels ||
             ty.dimensions != 4 || ty.sizes[3] != 1 ||
-            ty.sizes[0] != y.width || ty.sizes[1] != y.height || y.channels > ty.sizes[2]) return 0;
+            ty.sizes[0] != y.width || ty.sizes[1] != y.height || (mem->acc_dst == 2 && y.channels > ty.sizes[2])) return 0;
     }
     /* Convert signed codes to offset binary for the same multiply and
      * clamp. Word 22 already holds the offset output zero. INT8 stores
@@ -967,7 +968,7 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
     /* Relocation sources 1/2 are the ports, 3 is the external pool and 8
      * is VIP SRAM. Reconstruction has finished, so its buffer is free now. */
     uint8_t *base = (uint8_t *)graph.words;
-    struct memory mem = {.sdk=sdk,.i8=x.format == 3,.acc=acc,.size={[1]=x.logical_bytes,[2]=y.logical_bytes,
+    struct memory mem = {.sdk=sdk,.i8=x.format == 3,.acc_dst=acc ? 2 : 0,.size={[1]=x.logical_bytes,[2]=y.logical_bytes,
                                 [3]=h->pool_bytes,[8]=h->vip_sram_bytes}};
 #ifdef NBG_MODEL_OFFLINE
     mem.steps = steps;
@@ -1007,7 +1008,7 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
                 op.index != i-1) return 0;
             memcpy(d, desc.data + (i-1)*sizeof d, sizeof d);
             if (!sdk && op.kind == 2 && d[0] == 0x80100046) {
-                if (h->input_count != 1 || mem.acc) return 0;
+                if (h->input_count != 1 || mem.acc_dst) return 0;
                 if (steps && x.logical_bytes > steps) return 0;
                 if (d[18] & NO_RING) {
                     /* All three rings hold full contiguous planes. Check
@@ -1057,7 +1058,7 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
                 if (!classifier(model, &mem, i, d, tables, check)) return 0;
                 break;
             }
-            if (op.kind != 2 && (sdk || mem.acc || op.kind != 8)) return 0;
+            if (op.kind != 2 && (sdk || mem.acc_dst || op.kind != 8)) return 0;
             if (!operation(work, model, &mem, &op, d, check, cancel)) return 0;
         }
 #ifdef NBG_MODEL_OFFLINE
@@ -1078,6 +1079,25 @@ int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
 }
 
 #ifdef NBG_MODEL_OFFLINE
+int npu_host_accumulate(struct npu_workspace *work, const struct nbg_model *model,
+                        const struct nbg_operation *op, uint8_t *input, uint8_t *sram,
+                        uint32_t steps)
+{
+    struct nbg_span nn;
+    struct nbg_tensor x, y;
+    uint32_t d[48];
+    if (!steps || model->header.nn_bytes != sizeof d ||
+        !nbg_model_section(model, NBG_NN, &nn) || ((uint64_t)op->index + 1)*sizeof d > nn.bytes ||
+        !nbg_model_tensor(model, NBG_INPUT, 0, &x) || x.format != 2 || x.quantization != 2 ||
+        !nbg_model_tensor(model, NBG_OUTPUT, 0, &y) || (y.format != 2 && y.format != 3) ||
+        y.quantization != 2) return 0;
+    memcpy(d, nn.data + op->index*sizeof d, sizeof d);
+    /* Both images are disjoint and the whole input port is initialized. */
+    struct memory mem = {.acc_dst=8, .steps=steps, .region={[1]=input, [8]=sram},
+                         .size={[1]=x.logical_bytes, [8]=model->header.vip_sram_bytes}};
+    return operation(work, model, &mem, op, d, 0, NULL);
+}
+
 int npu_host_vision(struct npu_workspace *work, const struct nbg_model *model,
                     const uint8_t *input, uint8_t *output, struct npu_buffer graph, int sdk, uint32_t steps)
 {

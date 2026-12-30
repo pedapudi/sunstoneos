@@ -373,6 +373,28 @@ unsigned npu_conv_block(const struct npu_conv *c)
     return block;
 }
 
+/* Budget a full pair of input tiles, one coefficient bank and the
+ * contiguous halfword planes consumed by the following shader. */
+unsigned npu_conv_resident_block(const struct npu_conv *c)
+{
+    if (!valid_shape(c) || !c->accumulator || c->groups > 1) return 0;
+    unsigned k = kernel(c), plane = 2 * npu_conv_width(c) * npu_conv_height(c);
+    if (plane > CACHE - BASE) return 0;
+    struct tile tile = tiling(c);
+    unsigned image = input_cache(c, &tile, k, CACHE - BASE);
+    if (!image) return 0;
+    /* A smaller bank may choose a taller pointwise tile. Check actual
+     * cache geometry again after encoding each bank. */
+    unsigned area = (tile.x + k - 1) * (tile.y + k - 1);
+    unsigned refill = 2 * ((area + 15) & ~15u) * c->inputs;
+    if (refill < image) image = (refill + 255) & ~255u;
+    if (image + 2560 >= CACHE - BASE) return 0;
+    unsigned each = plane + 4 + (13*padded(taps(c)) + 7)/8;
+    unsigned block = (CACHE - BASE - image - 2560) / each;
+    if (block > NPU_CONV_WEIGHTS / taps(c)) block = NPU_CONV_WEIGHTS / taps(c);
+    return block > NPU_CONV_OUTPUTS ? NPU_CONV_OUTPUTS : block;
+}
+
 static struct kernel_stream kernel_stream(const struct npu_conv *c, unsigned core)
 {
     return (struct kernel_stream){core, taps(c), c->outputs, tiling(c).kernels,
@@ -565,6 +587,28 @@ int npu_conv_layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, ui
     d[30] = 0xff800000;
     d[35] = disabled | (1u << 26);
     return 1;
+}
+
+uint32_t npu_conv_resident(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, uint32_t *sram)
+{
+    if (!valid_tensors(c) || !c->accumulator || !d || !sram || !bytes) return 0;
+    unsigned output = 2 * npu_conv_width(c) * npu_conv_height(c) * c->outputs;
+    if (output > CACHE - BASE) return 0;
+    output = (output + 255) & ~255u;
+    unsigned cache = d[12] - d[11];
+    if (cache >= CACHE - BASE - output || cache < 2560 ||
+        ((d[8] & 4) && bytes > cache - 3*BLOCK)) return 0;
+
+    /* Refill the external input if the complete image would crowd out
+     * the result. Preserve the tile geometry of the encoded bank. */
+    unsigned x = d[4] >> 18 & 127, y = d[4] >> 25;
+    struct tile tile = {x, y, 0};
+    unsigned image = input_cache(c, &tile, d[0] >> 2 & 15, CACHE - BASE - cache - output);
+    if (!image || tile.x != x || tile.y != y) return 0;
+    d[11] = d[14] = BASE + image;
+    d[12] = d[11] + cache;
+    *sram = d[12] + output;
+    return d[12];
 }
 
 /* Multiply by the 24-bit significand and round once, nearest with ties to

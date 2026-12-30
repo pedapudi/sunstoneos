@@ -288,6 +288,8 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
     return 1;
 }
 
+struct window { uint32_t lo, hi; };
+
 /* Each scratch descriptor is private. A later operation's refusal therefore
  * cannot leave an earlier caller-owned descriptor partially assembled. */
 /* nn_slot: the index of the operation's descriptor in the descriptor section, UINT32_MAX for a shader operation. */
@@ -422,7 +424,7 @@ static int shader_packet_at(const unsigned char *state, uint32_t n, uint32_t reg
 static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                             const struct nbg_assembly_buffer *buffers, const struct nbg_assembly_layout *plan,
                             const struct nbg_operation *op, struct operation_image *image, uint32_t *count,
-                            unsigned char *command_out, size_t command_room)
+                            unsigned char *command_out, size_t command_room, struct window resident)
 {
     struct nbg_span state, program;
     if (!plan->program_bytes || op->state != number || op->first_patch != first || !op->patch_count ||
@@ -441,9 +443,14 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
     /* S1, S2a, S4: the packets. The uniform bank is the register range 0xd800 to 0xd8ff (S4), 256 words, one bit each. */
     uint8_t uniform_seen[(UNIFORM_END - UNIFORM_FIRST) / 8] = {0};
     uint32_t instructions = 0, last_pc = 0;
-    unsigned have_count = 0, have_last = 0, have_program = 0;
+    unsigned have_count = 0, have_last = 0, have_program = 0, finished = 0;
     for (uint32_t i = 0; i < n;) {
         const uint32_t h = word(state.data + 4 * i);
+        if (resident.hi && i + 6 == n) {
+            /* Finish reading this tile before the next filter reuses SRAM. */
+            static const uint32_t finish[] = {0x08010e03, 0x24, 0x08010e02, 0x701, 0x48000000, 0x701};
+            finished = !memcmp(state.data + 4 * i, finish, sizeof finish);
+        }
         if ((h >> 27) == 1) {
             /* S1: a load-state packet has 1 to 64 operands. The count field is ten bits wide (1023); 64 is the
              * specification's bound, which every compiled stream observed keeps. */
@@ -474,6 +481,7 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
             i += 2;
         } else return 0;
     }
+    if (resident.hi && (!finished || op->patch_count != 4)) return 0;
     /* S5: the instruction count and the program length. */
     if (!have_count || !have_last || !have_program || !instructions || last_pc != instructions - 1 ||
         (uint64_t)instructions * 16 != program.bytes) return 0;
@@ -597,10 +605,21 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
                 if (height >= 65536 || width >= 65536) { refused(NBG_REFUSED_DIMENSION, number); return 0; }
                 const uint64_t extent = (uint64_t)plane * depth;
                 if ((uint64_t)p.source_offset + extent > region) return 0;
+                if (resident.hi) {
+                    /* Three distinct descriptor addresses plus the program patch.
+                     * The first descriptor reads exactly the preceding signed tile. */
+                    if (reg == UNIFORM_FIRST) {
+                        uint32_t format = 0x444040f1u | (height > 1 || depth > 1 ? 0x1000u : 0);
+                        if (p.source != 8 || p.source_offset != resident.lo || extent != resident.hi - resident.lo ||
+                            stride != width * 2 || word(state.data + 4 * (packet.first + 3)) != format) return 0;
+                    } else if (reg == UNIFORM_FIRST + 8) {
+                        if (p.source != 5) return 0;
+                    } else if (reg != UNIFORM_FIRST + 16 || p.source != 2) return 0;
+                }
                 /* Each 64-bit result covers the entire port in adjacent pairs of raw words. */
                 if (wide_output && ((width & 1) || stride != width * 4 || extent != region)) return 0;
                 r.referenced_bytes = extent ? extent : 1;
-            } else if (word_image || packed_bytes) return 0; /* A scalar uniform proves no image extent. */
+            } else if (resident.hi || word_image || packed_bytes) return 0; /* A scalar uniform proves no image extent. */
             if (data_at < 0 && (p.source == 1 || p.source == 2)) data_at = (int)p.destination;
         }
         unsigned char cell[4] = {0};
@@ -1008,7 +1027,6 @@ static int matrix_product(const struct nbg_model *m, const unsigned char *descri
  * Only this profile needs the following proof. Keep three recent writes
  * and one dense pool producer through the admission walk. LOAD takes the
  * authenticated copy of that graph (nbg_assembly.h). */
-struct window { uint32_t lo, hi; };
 struct image_write {
     struct window ring, kernel, refill;
     uint32_t at, pixels, pitch, channels;
@@ -1024,7 +1042,7 @@ struct residual_group {
     struct projection_rows stripe;
     struct image_write recent[3], pool;
     uint32_t lanes, read, added, bank, inputs;
-    struct window saved_kernel, result;
+    struct window saved_kernel, result, resident;
     int invalid, fused, signed_ports;
 };
 
@@ -1484,18 +1502,18 @@ static int max_transfers(const unsigned char *bytes, const struct nbg_assembly_l
  * alignment, coefficients and SRAM caches via plane_span, image_bank and nbg_image_filter. */
 static int mixed_image(const struct nbg_model *m, const unsigned char *bytes,
                        struct nbg_relocation *nn, const uint32_t *slot,
-                       const uint32_t *source, const int32_t *index, int second)
+                       const uint32_t *source, const int32_t *index, int second,
+                       struct residual_group *group)
 {
     if (m->header.version != NBG_MODEL_DIRECTORY_VERSION || second ||
         slot[WEIGHTS] == UINT32_MAX || slot[INPUT] == UINT32_MAX || slot[OUTPUT] == UINT32_MAX ||
         slot[INPUT_END] != UINT32_MAX || slot[OUTPUT_END] != UINT32_MAX ||
-        source[slot[INPUT]] != 1 || source[slot[OUTPUT]] != 2)
+        source[slot[INPUT]] != 1)
         return 0;
-    struct nbg_tensor x, y;
+    struct nbg_tensor x;
     struct nbg_span bank;
     if (!nbg_model_tensor(m, NBG_INPUT, (uint32_t)index[slot[INPUT]], &x) ||
-        !nbg_model_tensor(m, NBG_OUTPUT, (uint32_t)index[slot[OUTPUT]], &y) ||
-        x.format != 2 || y.format != 5 || x.quantization != 2 || y.quantization != 2 ||
+        x.format != 2 || x.quantization != 2 ||
         nn[slot[WEIGHTS]].source_offset ||
         !nbg_model_table(m, NBG_COEFF_TABLE, (uint32_t)index[slot[WEIGHTS]], &bank))
         return 0;
@@ -1508,7 +1526,7 @@ static int mixed_image(const struct nbg_model *m, const unsigned char *bytes,
     if (!nbg_image_filter(d, 0) || (d[0] & 0xf8000003u) != 0xe0000002u || !(d[0] >> 20 & 127) ||
         (d[1] & 63) || (d[3] & 63) != 8 || (d[4] & 0xc000u) != 0x4000u ||
         (d[15] & 0x003ffc03u) != (1u << 21) || d[24] || d[25] ||
-        /* External planes only, without a ring, packed channels or cached weights. */
+        /* Linear planes only, without a ring, packed channels or cached weights. */
         (d[19] & 0x03ffffffu) != 0x03ffffffu || d[21] != 0x03ffffffu ||
         (d[22] & (1u << 16)) || d[27] != (0x15000u | (uint32_t)depthwise << 21) ||
         d[28] || d[31] ||
@@ -1531,8 +1549,20 @@ static int mixed_image(const struct nbg_model *m, const unsigned char *bytes,
     nn[slot[WEIGHTS]].referenced_bytes = bank.bytes;
     nn[slot[INPUT]].source_bytes = x.logical_bytes;
     nn[slot[INPUT]].referenced_bytes = in_span;
-    nn[slot[OUTPUT]].source_bytes = y.logical_bytes;
-    nn[slot[OUTPUT]].referenced_bytes = out_span;
+    struct nbg_relocation *out = &nn[slot[OUTPUT]];
+    if (source[slot[OUTPUT]] == 8) {
+        /* Contiguous halfwords above both caches, with no ring wrap. */
+        uint64_t end = out->source_offset + out_span;
+        if (out_row != 2 * (w_span / step) || out_plane != out_row * (h_span / step) ||
+            (out->source_offset & 255) || out->source_offset < d[12] || end > m->header.vip_sram_bytes) return 0;
+        if (group) group->resident = (struct window){out->source_offset, (uint32_t)end};
+    } else {
+        struct nbg_tensor y;
+        if (source[slot[OUTPUT]] != 2 || !nbg_model_tensor(m, NBG_OUTPUT, (uint32_t)index[slot[OUTPUT]], &y) ||
+            y.format != 5 || y.quantization != 2) return 0;
+        out->source_bytes = y.logical_bytes;
+    }
+    out->referenced_bytes = out_span;
     return 1;
 }
 
@@ -1616,8 +1646,13 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
     }
     image->band_bytes = 0;
     image->writes_output = op.kind == 1;
-    if (op.kind == 1)
-        return directory && shader_operation(m, number, first, buffers, plan, &op, image, count, command_out, command_room);
+    if (op.kind == 1) {
+        struct window resident = group ? group->resident : (struct window){0};
+        if (group) group->resident = (struct window){0};
+        return directory && shader_operation(m, number, first, buffers, plan, &op, image, count,
+                                             command_out, command_room, resident);
+    }
+    if (group && group->resident.hi) return 0;
     /* The descriptor of an engine operation is numbered among the engine operations: shader operations have none. The
      * caller counts the engine operations before this one (a count by scanning the operations before it made a graph of
      * n operations cost n squared steps: seconds for the 8,000 operations of a layer of 512 frames). */
@@ -1909,7 +1944,8 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
             if ((y.format == 5 && (byte_input || y.quantization == 2)) ||
                 (mode == 3 && (y.format == 2 || y.format == 3))) mixed = 1;
         }
-        if (mixed && !mixed_image(m, image->nn, nn, slot, source, tensor_index, second)) return 0;
+        if (mixed && !mixed_image(m, image->nn, nn, slot, source, tensor_index, second, group)) return 0;
+        if (group && group->resident.hi && (last || image->command_bytes != 32)) return 0;
     }
     int matrix = op.kind == 2 && !max_pool && (word(image->nn) & 0xe000003fu) == 0xa0000006u;
     int external_pair = slot[INPUT] != UINT32_MAX && slot[INPUT2] != UINT32_MAX &&

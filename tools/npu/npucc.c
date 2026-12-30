@@ -1451,6 +1451,20 @@ static struct packed_image packed_image(u32 count, unsigned rank, const u32 *siz
 
 /* Each coefficient row occupies whole 64-byte fetch blocks. The
  * following program begins at the next 256-byte boundary. */
+static int end_coefficients(struct graph *g, u32 bytes)
+{
+    u32 pos = (u32)(g->coeff - g->base) * 4;
+    u32 gap = (-(pos + bytes)) & 255;
+    if (gap > g->capacity - bytes) return 0;
+    section(g->base, g->tail, NBG_COEFF, pos, bytes, 1);
+    g->tail += ENTRY;
+    memset(g->coeff + bytes/4, 0, gap);
+    u32 padded = bytes + gap;
+    g->coeff += padded / 4;
+    g->capacity -= padded;
+    return 1;
+}
+
 static u32 *shader_graph(struct graph *g, struct npu_buffer out, const char *name, u32 id,
                          u32 state_bytes, u32 code_bytes, u32 patch_offset,
                          const struct nbg_span *table, u32 tables, u32 division,
@@ -1461,7 +1475,6 @@ static u32 *shader_graph(struct graph *g, struct npu_buffer out, const char *nam
                             tables,64 * division,steps,division,0};
     if (!code_bytes || !begin(g, out, "f_NCHW", layout)) return NULL;
     if (tables) {
-        u32 pos = (u32)(g->coeff - g->base) * 4;
         u32 bytes = 0;
         for (u32 i = 0; i < tables; ++i) {
             size_t length = table[i].bytes;
@@ -1475,14 +1488,7 @@ static u32 *shader_graph(struct graph *g, struct npu_buffer out, const char *nam
             memset(dst + length, 0, size - length);
             bytes += size;
         }
-        u32 gap = (-(pos + bytes)) & 255;
-        if (gap > g->capacity - bytes) return NULL;
-        section(g->base, g->tail, NBG_COEFF, pos, bytes, 1);
-        g->tail += ENTRY;
-        memset(g->coeff + bytes/4, 0, gap);
-        u32 padded = bytes + gap;
-        g->coeff += padded / 4;
-        g->capacity -= padded;
+        if (!end_coefficients(g, bytes)) return NULL;
     }
     u32 *state = states(g, (code_bytes + 255) & ~255u);
     if (!state) return NULL;
@@ -2967,13 +2973,13 @@ size_t npu_dot_bytes(struct npu_buffer out, u32 w, u32 h, u32 k, u32 outputs, u3
     return seal(&g);
 }
 
-size_t npu_requant_bytes(struct npu_buffer out, u32 w, u32 h, u32 c, u32 windows, int sign,
-                              struct npu_affine y, const void *table)
+static u32 requant_depth(u32 w, u32 h, u32 c, u32 windows, int sign, struct npu_affine y,
+                         const void *table, int *right_only, int *variable)
 {
     if (!w || !h || !c || !windows || w > UINT16_MAX || h > UINT16_MAX || c > UINT16_MAX ||
         (int64_t)windows * INT16_MIN < INT32_MIN || (int64_t)windows * INT16_MAX > INT32_MAX ||
         windows > UINT32_MAX / c || !table || (unsigned)sign > 1 || !byte_affine(y, sign)) return 0;
-    int right_only = 1;
+    *right_only = 1;
     u32 depth = 0;
     int packed = 0;
     for (u32 i = 0; i < c; ++i) {
@@ -2988,12 +2994,22 @@ size_t npu_requant_bytes(struct npu_buffer out, u32 w, u32 h, u32 c, u32 windows
         } else if (params[3]) return 0;
         depth += count;
         int left = params[1] > 0 ? params[1] : 0;
-        if (left) right_only = 0;
+        if (left) *right_only = 0;
         int64_t lo = params[2] + (int64_t)count * INT16_MIN;
         int64_t hi = params[2] + (int64_t)count * INT16_MAX;
         if (lo < (INT32_MIN >> left) || hi > (INT32_MAX >> left)) return 0;
     }
     if ((uint64_t)w * h > UINT32_MAX / 2 / depth) return 0;
+    *variable = packed;
+    return depth;
+}
+
+size_t npu_requant_bytes(struct npu_buffer out, u32 w, u32 h, u32 c, u32 windows, int sign,
+                              struct npu_affine y, const void *table)
+{
+    int right_only, packed;
+    u32 depth = requant_depth(w, h, c, windows, sign, y, table, &right_only, &packed);
+    if (!depth) return 0;
     struct graph g = {0};
     u32 *state = shader_graph(&g, out, sign ? "RequantI8" : "RequantU8", 1, REQUANT_STATE_BYTES, REQUANT_PROGRAM_BYTES,
                               REQUANT_PATCH_PROGRAM, &(struct nbg_span){table, (size_t)c * 16},
@@ -3007,6 +3023,123 @@ size_t npu_requant_bytes(struct npu_buffer out, u32 w, u32 h, u32 c, u32 windows
     return seal(&g);
 }
 
+
+/* A filter may occupy several INT16 planes. Cut only between complete
+ * filters so no partial sum has to survive a tile boundary. */
+static u32 requant_tile(const unsigned char *table, u32 first, u32 channels, u32 windows,
+                        u32 limit, u32 *depth)
+{
+    u32 end = first;
+    *depth = 0;
+    while (end < channels) {
+        u32 count = windows;
+        if (!windows) {
+            uint16_t n;
+            memcpy(&n, table + 16*end + 12, sizeof n);
+            count = n;
+        }
+        if (!count || count > limit - *depth) break;
+        *depth += count;
+        ++end;
+    }
+    return end;
+}
+
+size_t npu_conv_requant(struct npu_buffer out, const struct npu_conv *c, u32 channels, u32 windows,
+                        int sign, struct npu_affine y, const void *table,
+                        int (*decode)(const void *, unsigned, struct npu_conv *), const void *context)
+{
+    u32 limit = npu_conv_resident_block(c);
+    if (!limit || !table || !channels || channels > c->outputs || c->outputs > NPU_CONV_OUTPUTS ||
+        !windows || windows > c->outputs || (!decode && (!c->weights || !c->bias))) return 0;
+    u32 w = npu_conv_width(c), h = npu_conv_height(c), tiles = 0, start;
+    memcpy(&start, (const uint8_t *)table + 12, 4);
+    u32 stride = start ? 0 : windows;
+    if (start && windows != 1) return 0;
+    for (u32 ch = 0, count; ch < channels; ++tiles) {
+        u32 end = requant_tile(table, ch, channels, stride, limit, &count);
+        if (end == ch) return 0;
+        ch = end;
+    }
+    /* Each extra bank reloads the input. Spill if that would transfer
+     * at least as much as writing and reading the intermediate. */
+    if ((uint64_t)(tiles - 1) * c->width * c->height * c->inputs >=
+        (uint64_t)4 * w * h * c->outputs) return 0;
+    struct graph g = {0};
+    struct layout layout = {1,1,1,2,2*tiles,1+8*tiles,40+(32+REQUANT_STATE_BYTES)*tiles,
+                            tiles+1,0,tiles,0,0};
+    if (!begin(&g, out, "ConvRequant", layout) || channels*16 > g.capacity) return 0;
+    layer(&g, 0, "ConvRequant", 2, 2, 1);
+    tensor(g.input, c->width, c->height, c->inputs, 2, 2, bits(c->input_scale), c->input_zero, "input/output[0]");
+    tensor(g.output, w, h, channels, 2+sign, 2, bits(y.scale), y.zero, "uid_1_out_0");
+    memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
+
+    /* One row table and one shader program serve all channel tiles. */
+    u32 bytes = (channels*16 + 63) & ~63u;
+    if (bytes > g.capacity) return 0;
+    g.coeff_range[2*tiles + 1] = channels*16;
+    memcpy(g.coeff, table, channels*16);
+    memset(g.coeff + channels*4, 0, bytes - channels*16);
+    u32 k = c->kernel ? c->kernel : 3;
+    u32 ch = 0, first = 0, taps = c->inputs*k*k;
+    int right = 1;
+    for (u32 i = 0; i < tiles; ++i) {
+        u32 depth, end = requant_tile(table, ch, channels, stride, limit, &depth);
+        if (depth > c->outputs - first) return 0;
+        if (!stride && !decode) {
+            for (u32 j = ch; j < end; ++j)
+                g.coeff[4*j+3] -= first << 16;
+        }
+        int right_only, packed;
+        if (requant_depth(w, h, end-ch, windows, sign, y, g.coeff + 4*ch, &right_only, &packed) != depth ||
+            packed != !stride) return 0;
+        right &= right_only;
+        struct npu_conv part = *c;
+        part.outputs = depth;
+        if (decode) {
+            if (!decode(context, i, &part)) return 0;
+        } else {
+            part.weights += (size_t)first * taps;
+            part.bias += first;
+        }
+        u32 *d = g.descriptor + 48*i, used;
+        u32 size = npu_conv_lower(&part, d, (uint8_t *)g.coeff + bytes, g.capacity - bytes, &used);
+        u32 addr = size ? npu_conv_resident(&part, d, size, &used) : 0;
+        if (!addr) return 0;
+        if (*g.sram < used) *g.sram = used;
+        g.coeff_range[2*i] = bytes;
+        g.coeff_range[2*i+1] = size;
+        bytes += size;
+        operation(&g, 2*i, 0, 2, 1+8*i, 4, 0);
+        operation(&g, 2*i+1, 0, 1, 5+8*i, 4, 1);
+        g.operation[8*(2*i+1)+1] = g.operation[8*(2*i+2)+1] = i;
+        const u32 patches[][7] = {
+            {0,20,0,0,0,1},{1,24,1},{1,28,8,UINT32_MAX,addr},{1,20,5,i,0,1},
+            {0,REQUANT_PATCH_PROGRAM,0,UINT32_MAX},{0,28,8,UINT32_MAX,addr},
+            {0,76,5,tiles,16*ch},{0,124,2,0,ch*w*h}
+        };
+        memcpy(g.patch + 7*(1+8*i), patches, sizeof patches);
+        first += depth;
+        ch = end;
+    }
+    if (first != c->outputs || !end_coefficients(&g, bytes)) return 0;
+    u32 *state = states(&g, REQUANT_PROGRAM_BYTES);
+    if (!state) return 0;
+    ch = 0;
+    u32 rows = w*h > UINT16_MAX ? h : 1;
+    for (u32 i = 0; i < tiles; ++i) {
+        u32 off = 40 + i*(32+REQUANT_STATE_BYTES);
+        u32 *p = state + off/4;
+        const u32 execute[] = {0x08010e4c,0x0493e040,0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
+        memcpy(p, execute, sizeof execute);
+        memcpy(g.ranges + 2 + 4*i, (u32[]){off,32,off+32,REQUANT_STATE_BYTES}, 16);
+        u32 depth, end = requant_tile(table, ch, channels, stride, limit, &depth);
+        g.shader_range[2*i+1] = shader_requant_bytes(w*h/rows, rows, end-ch, depth, stride,
+                                                    sign, y.zero, g.coeff, p+8, right);
+        ch = end;
+    }
+    return seal(&g);
+}
 
 size_t npu_resize(struct npu_buffer out, u32 width, u32 height, u32 channels)
 {

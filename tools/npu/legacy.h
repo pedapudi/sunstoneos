@@ -13,6 +13,9 @@ enum { NPU_SDK_SOFTMAX = 1, NPU_SDK_LOGITS, NPU_SDK_PLANAR };
  * initialized addresses of a freshly compiled native graph. */
 int npu_host_vision(struct npu_workspace *, const struct nbg_model *, const uint8_t *, uint8_t *,
                     struct npu_buffer graph, int sdk, uint32_t steps);
+/* One packed INT16 tile in VIP SRAM, consumed by the next shader. */
+int npu_host_accumulate(struct npu_workspace *, const struct nbg_model *, const struct nbg_operation *,
+                        uint8_t *input, uint8_t *sram, uint32_t steps);
 #define npu_emulator_open nbg_model_inspect
 #define npu_extended_model(m) ((m)->header.version == NBG_MODEL_EXTENDED_VERSION)
 #else

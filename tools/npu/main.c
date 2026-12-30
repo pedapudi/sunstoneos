@@ -68,7 +68,8 @@ static size_t convolution(struct npu_buffer *out, char **a, int branches, int i8
 {
     struct npu_buffer b = {scratch.decoded.canonical, sizeof scratch.decoded.canonical};
     int chain = !strcmp(a[0], "subsample2");
-    int accumulator = !strcmp(a[0], "conv-acc");
+    int resident = !strncmp(a[0], "conv-requant-", 13);
+    int accumulator = resident || !strcmp(a[0], "conv-acc");
     int flat = !strcmp(a[0], i8 ? "classifier-i8" : "classifier");
     unsigned pool = 0;
     unsigned shape[4] = {number(a[1]), number(a[2]), number(a[3]), 1};
@@ -85,7 +86,7 @@ static size_t convolution(struct npu_buffer *out, char **a, int branches, int i8
         if (pad == UINT32_MAX && sscanf(arg, "%1u,%1u,%1u,%1u%c", &pads.top, &pads.left,
                                         &pads.bottom, &pads.right, &extra) != 4) return 0;
         step = number(a[stride + 3]);
-        if (a[stride + 4]) {
+        if (!resident && a[stride + 4]) {
             groups = number(a[stride + 4]);
             if (a[stride + 5]) {
                 if (!strcmp(a[stride + 5], "maxpool")) pool = 1;
@@ -111,6 +112,16 @@ static size_t convolution(struct npu_buffer *out, char **a, int branches, int i8
                                  accumulator};
         if (flat) c->width = c->height = 1;
         uint64_t count = (uint64_t)(inputs/groups) * outputs * k * k;
+        if (resident) {
+            unsigned channels = number(a[14]), windows = a[17] ? number(a[17]) : 1;
+            int sign = !strcmp(a[0], "conv-requant-i8");
+            if (!channels || channels > outputs || outputs > NPU_CONV_OUTPUTS ||
+                count > NPU_CONV_WEIGHTS || fread(bank->weights, 1, count, stdin) != count ||
+                fread(bank->bias, 4, outputs, stdin) != outputs) return 0;
+            void *table = scratch.decoded.conv[1].weights;
+            if (!exact(stdin, table, 16 * channels)) return 0;
+            return npu_conv_requant(b, c, channels, windows, sign, affine(a + 15, sign), table, NULL, NULL);
+        }
         if (count > NPU_CONV_WEIGHTS || outputs > NPU_CONV_OUTPUTS) {
             /* The graph has 32-bit byte offsets. Each tap needs at least
              * three bits plus a bias and optional scale per output. */
@@ -639,6 +650,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     if (n == 9 && !strcmp(a[0], "classifier-i8")) return convolution(out, a, 1, 1);
     if ((n == 11 || n == 14 || n == 15 || n == 16) &&
         (!strcmp(a[0], "conv") || (n != 16 && !strcmp(a[0], "conv-acc")))) return convolution(out, a, 1, 0);
+    if ((n == 17 || n == 18) && (!strcmp(a[0], "conv-requant-i8") || !strcmp(a[0], "conv-requant-u8")))
+        return convolution(out, a, 1, 0);
     if (n == 21 && (!strcmp(a[0], "dual-u8") || !strcmp(a[0], "subsample2"))) return convolution(out, a, 2, 0);
     if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(out, a, 2, 1);
     enum npu_op chain = !strcmp(a[0], "mul-add") ? NPU_MUL_ADD :
@@ -1429,13 +1442,19 @@ static int transfer_tile(const struct nbg_model *m, const struct nbg_operation *
     return 1;
 }
 
-static int replay(const struct nbg_model *m, const struct binary_arena *arena, uint32_t steps)
+static int replay(const struct nbg_model *m, const struct binary_arena *arena, uint32_t steps, int mixed)
 {
+    size_t written = 0;
     for (uint32_t i = 1; i < m->header.operation_count; ++i) {
         uint64_t remaining = steps;
         struct nbg_operation op;
         struct nbg_span code, state, shaders;
         if (!nbg_model_operation(m, i, &op)) return 0;
+        if (op.kind == 2) {
+            if (!npu_host_accumulate(&scratch, m, &op, arena->ports[0].data, arena->sram.data,
+                                     steps)) return 0;
+            continue;
+        }
         if (op.kind == 8) {
             if (!transfer_tile(m, &op, arena, &remaining)) return 0;
             continue;
@@ -1486,11 +1505,17 @@ static int replay(const struct nbg_model *m, const struct binary_arena *arena, u
             v.bytes -= p.source_offset;
             /* Pool images may be packed back to back. Require the second
              * descriptor packet and limit the view to plane stride × depth. */
-            if (p.source == 3 || p.source == 8) {
+            if (mixed || p.source == 3 || p.source == 8) {
                 if (w + 7 >= n || words[w+5] != words[w-1]+4) return 0;
                 uint64_t extent = (uint64_t)words[w+6] * words[w+7];
                 if (!extent || extent > v.bytes) return 0;
                 v.bytes = extent;
+            }
+            /* Admission matched the shader input to the preceding packed
+             * SRAM tile. It may reduce several planes per output channel. */
+            if (mixed && p.source == 2) {
+                if (p.source_offset != written) return 0;
+                written += v.bytes;
             }
             v.slot = reg / 4;
             if (write_slots & (UINT64_C(1) << v.slot)) {
@@ -1504,6 +1529,10 @@ static int replay(const struct nbg_model *m, const struct binary_arena *arena, u
             views[count++] = v;
         }
         if (bound_writes != write_slots) return 0;
+        if (mixed) {
+            /* Slots 0 and 2 read the accumulator and table, slot 4 writes bytes. */
+            if (count != 3 || write_slots != (1u << 4) || read_slots != (1u | (1u << 2))) return 0;
+        }
         /* Reject aliases between any written view and any other bound view. */
         for (unsigned a = 0; a < count; ++a) {
             if (!views[a].writable) continue;
@@ -1516,21 +1545,24 @@ static int replay(const struct nbg_model *m, const struct binary_arena *arena, u
         if (!sh_run((const uint32_t *)code.data, code.bytes / 16,
                     words, n, views, count, &remaining)) return 0;
     }
-    return 1;
+    return !mixed || written == arena->ports[1].bytes;
 }
 
 /* open_graph has checked the command packets, program length, patch
  * destinations and tensor indices. Bind the actual shader images and
  * bounded pooled scratch spans. No operator names or reconstructed
  * shader instructions are used. */
-static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output, uint32_t steps)
+static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output, uint32_t steps, int mixed)
 {
     struct binary_arena arena = {0};
+    if (mixed && (m->header.layer_count != 1 || m->header.input_count != 1 ||
+                  m->header.output_count != 1 || !(m->header.operation_count & 1))) return 0;
     /* Only allocate regions referenced by the graph. The loader has already
      * verified pool sizes, alignment and the VIP SRAM aperture. */
     for (uint32_t i = 1; i < m->header.operation_count; ++i) {
         struct nbg_operation op;
-        if (!nbg_model_operation(m, i, &op) || (op.kind != 1 && op.kind != 8)) return 0;
+        if (!nbg_model_operation(m, i, &op)) return 0;
+        if (mixed ? op.kind != ((i & 1) ? 2u : 1u) : (op.kind != 1 && op.kind != 8)) return 0;
         for (uint32_t j = 0; j < op.patch_count; ++j) {
             struct nbg_patch p;
             if (!nbg_model_patch(m, op.first_patch + j, &p)) return 0;
@@ -1550,13 +1582,14 @@ static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output
     const size_t bytes = arena.pool.bytes + arena.sram.bytes;
     if (bytes < arena.pool.bytes) return 0;
     uint8_t *data = (uint8_t *)&scratch;
-    if (bytes > sizeof scratch) {
+    /* The NN decoder uses scratch for unpacked filters during replay. */
+    if (mixed || bytes > sizeof scratch) {
         data = calloc(1, bytes);
         if (!data) return 0;
     } else memset(data, 0, bytes);
     arena.pool.data = data;
     arena.sram.data = data + arena.pool.bytes;
-    int ok = replay(m, &arena, steps);
+    int ok = replay(m, &arena, steps, mixed);
     if (data != (uint8_t *)&scratch) free(data);
     return ok;
 }
@@ -1602,12 +1635,14 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, uint32_t 
     if (output && steps) {
         memset(output, 0, out_bytes);
         int kind = nbg_model_operation(m, 1, &first) ? (int)first.kind : -1;
-        if (image && (kind == 2 || (kind == 8 && m->sections[NBG_COEFF_TABLE].bytes)))
+        if (image && kind == 2 && !sdk && m->sections[NBG_SH].bytes)
+            ok = run_binary(m, input, output, steps, 1);
+        else if (image && (kind == 2 || (kind == 8 && m->sections[NBG_COEFF_TABLE].bytes)))
             ok = run_vision(m, input, output, sdk, steps);
         else if (kind == 6 && m->sections[NBG_COEFF_TABLE].bytes)
             ok = lookup_binary(m, input, output, steps) || softmax_binary(m, input, output, steps);
         else if (kind == 6) ok = mean_binary(m, input, output, steps);
-        else ok = run_binary(m, input, output, steps);
+        else ok = run_binary(m, input, output, steps, 0);
     } else if (output && (sdk || (image && m->sections[NBG_MEMORY_POOL].bytes)))
         ok = run_vision(m, input, output, sdk, 0);
     else if (output) {
@@ -1768,6 +1803,7 @@ int main(int argc, char **argv)
               "npucc compile classifier-i8 W H IN OUT XS XZ YS YZ < weights-bias-scales\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS [maxpool|maxpool3]]] < weights-and-bias\n"
               "npucc compile conv-acc W H IN OUT XS XZ 1 WZ 1 0 [K PAD STRIDE [GROUPS]] < weights-and-bias\n"
+              "npucc compile conv-requant-i8|conv-requant-u8 W H IN DEPTH XS XZ 1 WZ 1 0 K PAD STRIDE C YS YZ [B] < weights-bias-rows\n"
               "  PAD is one value or TOP,LEFT,BOTTOM,RIGHT\n"
               "npucc compile conv-i8 W H IN OUT XS XZ YS YZ [K PAD STRIDE [GROUPS]] < weights-bias-scales\n"
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
