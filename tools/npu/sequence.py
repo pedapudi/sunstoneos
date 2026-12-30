@@ -400,6 +400,8 @@ def _image_pad(node, params, dtype):
     if (pads.shape != (8,) or pads[[0, 4]].any()
             or (fill is not None and (fill.dims or fill.data_type != dtype))):
         raise ValueError('expected channel or spatial padding and a scalar code')
+    if (pads[1] or pads[5]) and (any(pads[[2, 3, 6, 7]]) or min(pads) < 0):
+        raise ValueError('expected spatial or nonnegative channel padding')
     return [int(p) for p in pads], 0 if fill is None else numpy_helper.to_array(fill).item()
 
 
@@ -659,10 +661,8 @@ def _encoded(fragment, values, ranges):
         if not pads[1] and not pads[5]:
             cmd = 'windows'
             shape = (w, h, c, w+pads[3]+pads[7], h+pads[2]+pads[6], 1, 1, 1, 1, pads[3], pads[2])
-        elif not any(pads[2:4]+pads[6:]) and min(pads) >= 0:
-            cmd, shape = 'channels', (w, h, c, pads[1], pads[5])
         else:
-            raise ValueError('expected spatial or nonnegative channel padding')
+            cmd, shape = 'channels', (w, h, c, pads[1], pads[5])
         return ['compile', cmd+suffix, *map(str, shape), format(scale, '.9g'), str(zero), str(value)], None
     if node.op_type == 'Concat' and len(graph.node) == 1:
         from import_onnx import concat_args

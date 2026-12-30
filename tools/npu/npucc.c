@@ -1634,8 +1634,10 @@ size_t npu_cast(struct npu_buffer out, unsigned rank, const u32 *sizes, unsigned
     u32 n = elements(rank, sizes), x = nbg_format_bits(input)/8, y = nbg_format_bits(output)/8;
     if (!n || n > UINT32_MAX/x || n > UINT32_MAX/y) return 0;
     struct packed_image im = packed_image(n, rank, sizes);
-    if (expression_wide(input) && expression_wide(output)) im = (struct packed_image){n, 1, 0, 0};
-    if (expression_wide(output) && im.tail) return 0; /* A wide output descriptor must span the whole port. */
+    /* A wide output descriptor must span the whole port. Flatten an
+     * indivisible narrow-to-wide cast onto the split wide-grid launch. */
+    if (expression_wide(output) && (expression_wide(input) || im.tail))
+        im = (struct packed_image){n, 1, 0, 0};
     struct graph g = {0};
     u32 code[CAST_WORDS] = {0}, bytes = shader_cast_program(input, output, im.width, code);
     u32 *state = shader_graph(&g, out, "Cast", 1, CAST_STATE_BYTES, bytes,

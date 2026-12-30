@@ -211,13 +211,15 @@ def dispatch(nb):
 
 # A prime count requires padding while both descriptors span the entire port.
 x = np.arange(65537, dtype='<u8') * (2**32+1)
-for cmd, expected in [(('cast', 'u64', 'i64', len(x)), x),
-                      (('expression-u64', 1, 1, len(x), 'add', 0, 0), x+x)]:
+short = x.astype('<i2')
+for cmd, source, expected in [(('cast', 'u64', 'i64', len(x)), x, x),
+                              (('cast', 'i16', 'i64', len(x)), short, short.astype('<i8')),
+                              (('expression-u64', 1, 1, len(x), 'add', 0, 0), x, x+x)]:
     nb = run('compile', *cmd)
     width, height, depth = dispatch(nb)
     assert max(width, height) <= 65536 and depth == 1 and width*height >= len(x)
     graph.write_bytes(nb)
-    assert run('emulate', graph, data=x.tobytes()) == expected.tobytes()
+    assert run('emulate', graph, data=source.tobytes()) == expected.tobytes()
 
 # The unsigned low sum carries into a signed high word. The mask selects
 # both words even when its register becomes the destination.
@@ -2274,6 +2276,18 @@ else:
             out = emulate(d / 'codes', work / 'npucc', dict(x=x))
             assert out['q'] == bytes([255, 255, 0, 129, 254, 255])
             assert out['v'] == bytes([0, 0, 0, 0x42, 0x7b, 0x7b])
+
+        if defs.has('Pack') and defs.has('Unpack'):
+            # Two complete three-bit codes and two bits of the third
+            # occupy the first byte. The output extent fixes count.
+            x = np.array([7, 2, 5], 'u1')
+            nodes = [node('Pack', ['x'], ['q'], bits=3), node('Unpack', ['q', 'count'], ['y'], bits=3)]
+            args = [info('x', T.UINT8, [3]), info('count', T.INT64, [])]
+            outs = [info('q', T.UINT8, [2]), info('y', T.UINT8, [3])]
+            g = helper.make_graph(nodes, 'packed', args, outs)
+            compile_sequence(helper.make_model(g), None, work / 'npucc', d / 'packed', fuse=True)
+            out = emulate(d / 'packed', work / 'npucc', dict(x=x))
+            assert out == {'q': bytes([0x57, 1]), 'y': x.tobytes()}
 
         # Halfway values round before adding the odd zero point. Keep the
         # codes observable as they feed a second per-axis conversion.

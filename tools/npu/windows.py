@@ -168,6 +168,8 @@ def _pads(n, a, constants, src, dst):
     rank = len(src)
     axes = _parameter(n, 3, constants, a.get('axes', range(rank)))
     pads = _parameter(n, 1, constants, a.get('pads'))
+    if pads is None:
+        raise ValueError(f'{n.op_type} requires constant pad parameters')
     if any(not -rank <= i < rank for i in axes) or len(set(i % rank for i in axes)) != len(axes):
         raise ValueError('expected distinct padding axes')
     if n.op_type == 'CenterCropPad':
@@ -185,6 +187,8 @@ def _pads(n, a, constants, src, dst):
     begin, end = [0] * rank, [0] * rank
     for i, axis in enumerate(axes):
         begin[axis], end[axis] = pads[i], pads[i + len(axes)]
+    if tuple(s + b + e for s, b, e in zip(src, begin, end)) != dst:
+        raise ValueError('inconsistent Pad output shape')
     return begin + end
 
 
@@ -607,6 +611,11 @@ def _max_roi_pool(n, a, values, shape, view, emit, vector, lit, reduce):
     emit('Where', valid, x, lit(0), dst=y)
 
 
+# Gather uses word-sized elements. Smaller integers widen exactly to INT32.
+_PAD_DIRECT = (T.FLOAT, T.INT32, T.UINT32, T.INT64, T.UINT64)
+_PAD_NARROW = (T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL)
+
+
 def window(n, a, values, emit, vector, lit, reduce, constants):
     def shape(name):
         if name not in values:
@@ -654,11 +663,21 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
     conv = transposed or n.op_type == 'Conv'
     pad = n.op_type in ('Pad', 'CenterCropPad')
     maximum = n.op_type == 'MaxPool'
-    if pad and len(n.input) > 2 and n.input[2]:
-        fill = values[n.input[2]]
+    dtype = values[x].elem_type
+    if pad:
+        if dtype not in _PAD_DIRECT and dtype not in _PAD_NARROW:
+            raise ValueError(f'unsupported {n.op_type} data type')
+        if values[y].elem_type != dtype:
+            raise ValueError(f'{n.op_type} must preserve the input type')
+        if dtype != T.FLOAT and 'value' in a:
+            raise ValueError('legacy Pad value attribute requires FLOAT data')
+    fill_name = n.input[2] if pad and len(n.input) > 2 and n.input[2] else ''
+    if fill_name:
+        fill = values.get(fill_name)
         # ONNX function bodies can encode a scalar as a one-element vector.
-        if not fill.HasField('shape') or [d.dim_value for d in fill.shape.dim] not in ([], [1]):
-            raise ValueError('Pad fill must be a single value')
+        if (fill is None or fill.elem_type != dtype or not fill.HasField('shape')
+                or [d.dim_value for d in fill.shape.dim] not in ([], [1])):
+            raise ValueError('Pad fill must be a single value of the input type')
     indexed = maximum and any(n.output[1:])
     lp = n.op_type in ('LpPool', 'GlobalLpPool')
     if not pad and (len(src) < 3 or len(src) != len(dst) or src[0] != dst[0]):
@@ -709,7 +728,7 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
     bias = n.input[2] if conv and len(n.input) > 2 else None
     if bias and shape(bias) != (dst[1],):
         raise ValueError('Conv needs one bias per output channel')
-    integer = values[x].elem_type == T.INT32
+    integer = not pad and dtype == T.INT32
     if (not integer and not transposed and not pad and not lp and rank == 2 and x not in constants
             and max(*src, *dst, *kernel, *strides, *dilations, *pads) <= 65535
             and dst[0] * dst[1] <= 65535
@@ -742,6 +761,11 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
     unit = prod(kernel) == prod(strides) == 1 and not any(pads)
     if transposed:
         unit = unit and not any(extra) and src[2:] == dst[2:]
+    bridged = pad and not unit and dtype in _PAD_NARROW
+    work_type = T.INT32 if bridged else dtype
+    if bridged:
+        x = emit('Cast', x, to=work_type)
+    pad_fill = None
     for i, (k, stride, dilation) in enumerate(zip(kernel, strides, dilations)):
         size, count = src[base + i], dst[base + i]
         lo, hi = pads[i], pads[i + rank]
@@ -766,12 +790,15 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
             perm.append(perm.pop(axis))
             x = emit('Transpose', x, perm=perm)
         if valid is not None:
-            if integer:
-                # Centered codes use integer zero for out-of-bounds taps.
-                fill = vector([0], T.INT32)
-            else:
-                fill = n.input[2] if pad and len(n.input) > 2 and n.input[2] else lit(a.get('value', 0))
-            x = emit('Where', vector(valid, T.BOOL), x, fill)
+            if pad_fill is None:
+                if bridged and fill_name in constants:
+                    pad_fill = lit(int(numpy_helper.to_array(constants[fill_name]).item()), work_type)
+                elif bridged and fill_name:
+                    pad_fill = emit('Cast', fill_name, to=work_type)
+                else:
+                    # ConvInteger has already subtracted its zero point.
+                    pad_fill = fill_name or lit(a.get('value', 0), work_type)
+            x = emit('Where', vector(valid, T.BOOL), x, pad_fill)
         if not (conv or pad) and k > 1:
             # A Cartesian window factors into independent one-axis reductions.
             # Keep the original axes so the next pass consumes this output
@@ -790,7 +817,10 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
     if not conv:
         if lp and prod(kernel) == 1:
             x = emit('Abs', x)
-        view(x, dst, dst=y)
+        if bridged:
+            emit('Cast', x, to=dtype, dst=y)
+        else:
+            view(x, dst, dst=y)
         return
 
     # Separate output coordinates from taps while keeping rank at most five.

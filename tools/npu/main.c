@@ -977,34 +977,53 @@ static int inspect_stream(struct nbg_model *m)
     return 0;
 }
 
-/* Inspect a complete application pack without unpacking files. Count each
- * stored graph once and report aliases as registrations only. */
-static int inspect_pack(const uint8_t *data, size_t n)
+/* Inspect a complete application pack without loading the whole file.
+ * Count each stored graph once and report aliases as registrations only. */
+static int inspect_pack(FILE *f, long end, const uint8_t *head)
 {
     uint64_t count, operations = 0, payloads = 0, engines[9] = {0};
     uint64_t graph_bytes = 0, tensor_bytes = 0;
-    if (n >= 16) memcpy(&count, data + 8, sizeof count);
-    if (n < 16 || count > UINT32_MAX || os_npu_index_check(data, n, count, 0) != OS_NPU_INDEX_OK) {
-        fputs("Invalid graph pack index.\n", stderr);
-        return 0;
-    }
+    uint8_t *index = NULL, *buf = NULL;
+    if (end < 16) goto invalid;
+    memcpy(&count, head + 8, sizeof count);
+    if (!count || count > ((size_t)end - 16) / 16) goto invalid;
+    size_t index_bytes = 16 + 16 * count;
+    index = malloc(index_bytes);
+    if (!index) goto failed;
+    memcpy(index, head, 16);
+    /* The OS check reads only index entries and bounds each payload by end. */
+    if (fread(index + 16, 1, index_bytes - 16, f) != index_bytes - 16 ||
+        os_npu_index_check(index, end, count, 0) != OS_NPU_INDEX_OK) goto invalid;
     for (unsigned i = 0; i < count; ++i) {
         uint64_t offset, bytes;
-        os_npu_index_entry(data, i, &offset, &bytes);
+        os_npu_index_entry(index, i, &offset, &bytes);
+        if (bytes > graph_bytes) graph_bytes = bytes;
+    }
+    buf = malloc(graph_bytes);
+    if (!buf) goto failed;
+    for (unsigned i = 0; i < count; ++i) {
+        uint64_t offset, bytes;
+        os_npu_index_entry(index, i, &offset, &bytes);
         if (!bytes) continue;
         struct nbg_model m;
-        if (!open_graph(data + offset, bytes, &m, &tensor_bytes, 0, i)) return 0;
-        if (bytes > graph_bytes) graph_bytes = bytes;
+        if (fseek(f, (long)offset, SEEK_SET) || fread(buf, 1, bytes, f) != bytes) {
+            fprintf(stderr, "Cannot read graph %u.\n", i);
+            goto failed;
+        }
+        if (!open_graph(buf, bytes, &m, &tensor_bytes, 0, i)) goto failed;
         ++payloads;
         for (unsigned k = 0; k < m.header.operation_count; ++k) {
             struct nbg_operation op;
-            if (!nbg_model_operation(&m, k, &op)) return 0;
+            if (!nbg_model_operation(&m, k, &op)) goto failed;
             if (op.kind == 0xffff) continue; /* INIT */
-            if (op.kind >= 9) return 0;
+            if (op.kind >= 9) goto failed;
             ++engines[op.kind];
             ++operations;
         }
     }
+    if (fseek(f, 0, SEEK_END) || ftell(f) != end) goto invalid;
+    free(buf);
+    free(index);
     return printf("registrations=%" PRIu64 " payloads=%" PRIu64 " operations=%" PRIu64
                   " nn=%" PRIu64 " transpose=%" PRIu64 " stream=%" PRIu64
                   " activation=%" PRIu64 " shader=%" PRIu64
@@ -1012,6 +1031,12 @@ static int inspect_pack(const uint8_t *data, size_t n)
                   count,payloads,operations,engines[2],engines[8],engines[6],engines[7],engines[1],
                   graph_bytes,tensor_bytes) > 0 &&
            !fflush(stdout);
+invalid:
+    fputs("Invalid graph pack index.\n", stderr);
+failed:
+    free(buf);
+    free(index);
+    return 0;
 }
 
 static int inspect(const struct nbg_model *m, const struct nbg_assembly_layout *layout)
@@ -1153,17 +1178,23 @@ int main(int argc, char **argv)
         if (!f) { perror(path); return 1; }
         long end = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
         size_t total = end > 0 && (unsigned long)end <= UINT32_MAX ? (size_t)end : 0;
+        uint8_t head[16] = {0};
+        size_t peek = report && total >= 4 ? (total < sizeof head ? total : sizeof head) : 0;
+        if (peek && !fseek(f, 0, SEEK_SET) && fread(head, 1, peek, f) == peek &&
+            !memcmp(head, "NMDL", 4)) {
+            ok = inspect_pack(f, end, head);
+            fclose(f);
+            return !ok;
+        }
         size_t start = range ? number(argv[file + 1]) : 0;
         size_t n = range ? number(argv[file + 2]) : total;
         void *data = n && start < total && n <= total - start &&
                      (!range || n < UINT32_MAX) ? malloc(n) : NULL;
         if (data && !fseek(f, start, SEEK_SET) &&
             (range ? fread(data, 1, n, f) == n : exact(f, data, n))) {
-            if (report && n >= 4 && !memcmp(data, "NMDL", 4))
-                ok = inspect_pack(data, n);
-            else if (open_graph(data, n, &model, NULL, report, 0) ||
-                     (!report && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
-                      npu_extended_model(&model) && npu_published_model(&model))) {
+            if (open_graph(data, n, &model, NULL, report, 0) ||
+                (!report && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
+                 npu_extended_model(&model) && npu_published_model(&model))) {
                 if (extract) {
                     size_t bytes = npu_legacy_parameters(&scratch, &model);
                     ok = bytes && write_all(scratch.decoded.canonical, bytes);

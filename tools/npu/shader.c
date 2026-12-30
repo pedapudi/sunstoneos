@@ -402,7 +402,7 @@ static u32 *advance_word(u32 *p, u32 reg)
     return p + 4;
 }
 
-/* Only a flat, all-wide operation can exceed the coordinate range.
+/* A flat operation with a wide output can exceed the coordinate range.
  * Keep descriptors at the logical depth. Round the launch pitch to
  * whole groups so padding occurs only at the end of the last row. */
 static void wide_grid(u32 *width, u32 *rows)
@@ -454,6 +454,22 @@ u32 shader_cast_program(unsigned src, unsigned dst, u32 width, u32 code[CAST_WOR
     if (expression_wide(src)) {
         p = wide_io(p, INPUT, 1, 2, 0, 0);
         if (boolean) p = cast_op(p, OR, U32, 1, 1, 0, 2);
+    } else if (wide && width > 65536) {
+        /* Explicit address load for a split wide-output launch. */
+        u32 type = cast_type(src);
+        shader_instruction(p, 0x4c, I32, 3, 4);
+        shader_source(p, 0, TEMP, 3, 0);
+        scalar(p, 1, 4*INPUT+4);
+        scalar(p, 2, 4*INPUT);
+        if (type == F32) p = word_io(p+4, INPUT, 1, 0, 3, 0xa5);
+        else {
+            p += 4;
+            shader_instruction(p, 0x34, type, 1, 0);
+            shader_source(p, 0, UNIFORM, INPUT, XYZW);
+            shader_source(p, 1, TEMP, 3, 0xa5);
+            literal(p, 0);
+            p += 4;
+        }
     } else {
         transfer(p, 0, INPUT, 1, cast_type(src), 1, XYYY);
         p += 4;
@@ -536,12 +552,18 @@ u32 shader_cast_program(unsigned src, unsigned dst, u32 width, u32 code[CAST_WOR
     return (p - code) * 4;
 }
 
+/* An explicitly addressed plane represents one logical element. */
+static u32 *plane_state(u32 *p, u32 port, u32 cell, u32 depth)
+{
+    u32 image = cell == 1 ? 0x444041f0 : cell == 2 ? 0x44404071 : 0x44405032;
+    u32 control = cell == 1 ? 0x10da10b0 : cell == 2 ? 0x10dd10b0 : 0;
+    p = shader_uniform(p, port*4, (u32[]){0,cell,0x10000 | (cell == 8 ? 2 : 1),image});
+    return shader_uniform(p, port*4+4, (u32[]){cell,depth,control,0});
+}
+
 static u32 *image_state(u32 *p, unsigned port, unsigned format, u32 width, u32 rows)
 {
-    if (expression_wide(format)) {
-        p = shader_uniform(p, 8*port, (u32[]){0,8,0x10002,0x44405032});
-        return shader_uniform(p, 8*port+4, (u32[]){8,width*rows,0,0});
-    }
+    if (expression_wide(format)) return plane_state(p, 2*port, 8, width*rows);
     unsigned bytes = expression_cell(format);
     u32 pitch = bytes * width;
     const u32 d[] = {0, pitch, rows << 16 | width,
@@ -553,7 +575,10 @@ static u32 *image_state(u32 *p, unsigned port, unsigned format, u32 width, u32 r
 
 void shader_cast_state(unsigned src, unsigned dst, u32 width, u32 rows, u32 bytes, u32 *state)
 {
-    u32 *p = image_state(shader_prologue(state), 0, src, width, rows);
+    u32 *p = shader_prologue(state);
+    if (expression_wide(dst) && width > 65536)
+        p = plane_state(p, INPUT, expression_cell(src), width*rows);
+    else p = image_state(p, 0, src, width, rows);
     p = image_state(p, 1, dst, width, rows);
     u32 constants[24];
     memcpy(constants, cast_constants, sizeof constants);
@@ -2332,10 +2357,7 @@ u32 shader_slice(u32 cell, u32 inner, u32 length, u32 outer, unsigned axis,
     p = shader_prologue(state);
     for (u32 port = INPUT; port <= OUTPUT; port += 2) {
         u32 depth = inner*outer*(port == INPUT ? length : count);
-        u32 image = cell == 1 ? 0x444041f0 : cell == 2 ? 0x44404071 : 0x44405032;
-        u32 control = cell == 1 ? 0x10da10b0 : cell == 2 ? 0x10dd10b0 : 0;
-        p = shader_uniform(p, port*4, (u32[]){0,cell,0x10000 | (cell == 8 ? 2 : 1),image});
-        p = shader_uniform(p, port*4+4, (u32[]){cell,depth,control,0});
+        p = plane_state(p, port, cell, depth);
     }
     p = shader_uniform(p, 16, (u32[]){inner,first*stride,step*stride,length*stride});
     p = shader_uniform(p, 20, (u32[]){axis,first,step,count*stride});

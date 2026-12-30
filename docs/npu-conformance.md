@@ -65,7 +65,11 @@ its last reader. Peak resident memory fell from 204,448 to 82,464 KiB
 with identical hashes for all five outputs. Streaming each graph to
 the pack preserved all four compiled files byte for byte. It cut peak
 Python allocations during packing from 5.72 MB to 0.14 MB, with little
-effect on peak memory for the entire compile.
+effect on peak memory for the entire compile. Reading graph ranges directly
+avoided writing 4,663,964 bytes to temporary files. Reading the index once
+and reusing a buffer for the largest graph cut peak resident memory of
+`npucc inspect` from 6,836 to 2,100 KiB for the 298-graph pack. Its summary
+stayed identical.
 
 On 3-1 [run 1798608824567376555-7f1b7c7a](evidence/npu.jsonl) timed a
 single 1×1 FP32 projection from 32 to 64 channels over 4×150 pixels.
@@ -81,8 +85,8 @@ The December 30 results use ONNX 1.24.0's 1,575 original node cases with
 NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
-for floats. Refreshing the affected conversion, quantization and attention
-cases raised matches from 1,173 to 1,307. The compiler rejected 263 cases.
+for floats. Refreshing the affected conversion, quantization, attention and packing
+cases raised matches from 1,173 to 1,315. The compiler rejected 255 cases.
 All four compiled LogCumSumExp cases passed, including NaN prefixes. Four BF16
 attention cases and an inverse DFT exceeded tolerance. Rounding after
 each BF16 partial sum reproduced the attention references. We keep the
@@ -93,8 +97,7 @@ These counts do not measure parity with the SDK.
 All 143 Cast, CastLike, QuantizeLinear and DequantizeLinear cases matched.
 Separate checks covered 14,206 values near rounding and range boundaries,
 including binary64, FP8 and FP4. Compare NaNs by class. The pinned compiler
-rejected four unquantized input probes for INT2, INT4, FP4 and FP8. Its
-DOUBLE to FLOAT probe exposed a half-precision input in the binary.
+rejected four unquantized input probes for INT2, INT4, FP4 and FP8.
 
 Check the decoded tensor descriptors with
 [`npu-nbg-census.py`](../tools/npu-nbg-census.py) before comparing an
@@ -740,6 +743,15 @@ Across the retained samples, no sensor's mean changed by more than 0.16 °C
 between halves of the measurement window, below the 0.5 °C criterion.
 Peak temperature was 56.048 °C, with no throttling or stale readings.
 This measures sustained throughput. The repeated images add no accuracy coverage.
+
+The timed V1 binaries were rebuilt from the [same model](sources.md#image-classifier-references)
+on one host in fresh tmpfs directories. Native `--keep-rgb --single-round`
+took 0.742 s with a peak child RSS of 114,868 KiB. SDK import, input metadata
+and quantized export took 13.874 s and 4,321,588 KiB. Both outputs matched
+their respective board inputs byte for byte. Each measurement spans process
+startup through the deployable output, excluding container startup, simulator
+builds and execution. RSS is the largest individual child, not the sum of
+concurrent processes. Each toolchain ran once.
 
 ### Rounding and residuals
 

@@ -1176,6 +1176,11 @@ def _shape_parameters(graph, version):
             continue
         dst = outputs[0]
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if op == 'Unpack' and inputs[name] == TensorProto.INT64 and not dims:
+            axis = attrs.get('axis', -1)
+            if len(src) == len(dst) and -len(src) <= axis < len(src):
+                fixed[name] = np.asarray(dst[axis], dtype=np.int64)
+            continue
         if (op in ('CumSum', 'CumProd') and src and dst == src and dims in ((), (1,))
                 and inputs[name] in (TensorProto.INT32, TensorProto.INT64)):
             if len(src) == 1:
@@ -1398,6 +1403,13 @@ def expand_standard(model, scale_casts):
         protected = [n for n in model.graph.node if byte and n.output[0] in byte and n.op_type == op]
         for n in protected:
             n.domain = 'sunstone.byte'
+        # The schema inliner consults value_info but misses initializers
+        # when resolving the input types of context-dependent functions.
+        known = {v.name for v in (*model.graph.input, *model.graph.value_info, *model.graph.output)}
+        needed = {x for n in model.graph.node if n.op_type == op for x in n.input}
+        for t in model.graph.initializer:
+            if t.name in needed and t.name not in known:
+                model.graph.value_info.append(onnx.helper.make_tensor_value_info(t.name, t.data_type, t.dims))
         try:
             model = inliner.inline_selected_functions(model, [('', op)], inline_schema_functions=True)
         except (RuntimeError, TypeError) as exc:

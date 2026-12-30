@@ -1832,6 +1832,16 @@ def lower_math(model, scale_casts, byte):
         if n.output[0] in byte:
             result.append(n)
             continue
+        if op in ('Gather', 'GatherElements', 'GatherND') and n.input[0] in values:
+            dtype = values[n.input[0]].elem_type
+            if dtype in (T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL) and n.input[0] not in constants:
+                # A byte data port cannot be bound to the word-addressed
+                # Gather shader. Preserve every code through an integer lane.
+                n.input[0] = emit('Cast', n.input[0], to=T.INT32)
+                y, n.output[0] = n.output[0], fresh()
+                result.append(n)
+                emit('Cast', n.output[0], to=dtype, dst=y)
+                continue
         if op == 'IsInf' and len(n.attribute) == 2 and all(a.i == 0 for a in n.attribute):
             inf = emit('IsInf', n.input[0])
             emit('Xor', inf, inf, dst=n.output[0])
@@ -1914,8 +1924,18 @@ def lower_math(model, scale_casts, byte):
             continue
         if op in _NORMALIZE and a.get('stash_type', T.FLOAT) != T.FLOAT:
             raise ValueError(f'{op} requires FLOAT stash_type')
-        integer_extrema = op in ('Min', 'Max') and TYPES.get(t.elem_type) in _INTEGER
-        if ((t.elem_type != T.FLOAT and not integer_extrema) or not t.HasField('shape')
+        integer = op in ('Min', 'Max', 'Pad', 'CenterCropPad') and TYPES.get(t.elem_type) in _INTEGER
+        if (op == 'Pad' and t.elem_type in (T.INT8, T.UINT8) and len(t.shape.dim) == 4
+                and t.shape.dim[0].dim_value == 1 and x not in constants):
+            from sequence import _image_pad
+            try:
+                _image_pad(n, constants, t.elem_type)
+            except ValueError:
+                pass  # General integer padding handles non-image layouts.
+            else:
+                result.append(n)
+                continue
+        if ((t.elem_type != T.FLOAT and not integer) or not t.HasField('shape')
                 or a.get('stash_type', T.FLOAT) != T.FLOAT or (op == 'LogSoftmax' and version < 13)):
             result.append(n)
             continue
