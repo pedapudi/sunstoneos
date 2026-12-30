@@ -10,6 +10,38 @@ The board runs the [native loader and driver](status/npu.md) under FreeRTOS.
 The loader [decodes](nbg-model.md), [checks](nbg-checksum.md) and
 [assembles](nbg-assembly.md) each graph.
 
+## Plan for compiler parity
+
+[Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks the
+remaining work. Prioritize gaps that prevent several kinds of inference
+graphs from running. An operator can pass an isolated test while its
+output remains unusable by the next operation.
+
+1. **Identify missing behavior.** Compare SDK import conditions with the
+   instructions it emits and the graphs the native compiler rejects.
+   Check types, shapes, layout, precision and execution device. A matching
+   rule name alone cannot establish accelerator support. Report CPU work
+   separately.
+2. **Make operations compose.** In parallel, resolve known sequences and
+   optional values before lowering, distinguish empty dimensions from
+   unknown ones, and carry the actual length of a bounded tensor alongside
+   its storage capacity. For example, an operation after `Compress` must
+   see only the selected values, even when the selection is empty.
+3. **Verify the emitted program.** In parallel with lowering, compare
+   instruction and descriptor coverage against independent binary replay.
+   Check an affected graph through a downstream consumer against ONNX or
+   LiteRT semantics. Investigate disagreements before adopting SDK behavior.
+   Reuse existing results for unchanged paths.
+4. **Optimize across operations.** Compare legal plans at the same
+   precision. Account for conversions, transfers, launches and peak live
+   storage before tuning a kernel. The [rounding example](npu-conformance.md#integer-convolution)
+   shows why a faster command can change the result.
+
+Once the graph works, move to the next gap unless a correctness risk,
+resource regression, application requirement or shared bottleneck warrants
+deeper work. Confirm placement, numerical behavior and performance on
+the A733 before claiming parity. Host test counts alone cannot show these.
+
 ## Graph boundaries and memory
 
 The two host importers share a [typed lowering pass](../tools/npu/tensor_ops.py).
