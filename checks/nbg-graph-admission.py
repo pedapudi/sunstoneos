@@ -240,7 +240,7 @@ def main():
     # 4. Aliasing with the output: move the third operation's output ring of graph "deep" onto its second input.
     case('output overlaps the second input', 'deep',
          [(PATCH, g['deep'].patch_offset(3, 28) + 16, u32(104448)), (PATCH, g['deep'].patch_offset(3, 76) + 16, u32(110080))],
-         [('nbg_assembly.c', 'aliased(nn, slot, source, tensor_index, op.kind) ||', '0 ||')])
+         [('nbg_assembly.c', 'aliased(nn, slot, source, tensor_index, op.kind, image->nn) ||', '0 ||')])
     # 4b. A stream-processor operation that keeps its result in the engine's scratch carries an offset in its output
     # pointer word that no patch sets (the steps of a softmax over 92 positions in compiled attention layers hold 0x4220 to 0x1cee0). The low
     # device range below NBG_ASSEMBLY_LOW_RESERVED is never given to a buffer (placed()), so such a word cannot reach a mapped
