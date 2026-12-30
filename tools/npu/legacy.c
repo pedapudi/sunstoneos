@@ -613,7 +613,7 @@ size_t npu_legacy_parameters(struct npu_workspace *work, const struct nbg_model 
 struct vision_reader {
     const struct nbg_model *model;
     struct nbg_span desc;
-    unsigned step, bank, resident;
+    unsigned step, bank, resident, input_width;
 };
 
 static int vision_add(const struct vision_reader *r, unsigned step)
@@ -699,6 +699,7 @@ static int read_vision(void *context, struct npu_vision_step *s)
     }
     if (op.kind != 2 || !nbg_model_table(m, NBG_COEFF_TABLE, r->bank++, &coeff)) return 0;
     s->encoded = 1;
+    if (x.source == 1) s->input_width = r->input_width;
     s->halo = (x.source == 1 ? VISION_INPUT : 0) | (y.source == 2 ? VISION_OUTPUT : 0);
     if (vision_add(r, r->step)) s->halo |= VISION_PROJECTION;
     if (x.source == 1 && d[24] == 2) {
@@ -720,7 +721,7 @@ static int read_vision(void *context, struct npu_vision_step *s)
 static int canonical_vision(struct npu_workspace *w, struct npu_buffer graph, const struct nbg_model *m,
                             const struct nbg_tensor *x, const struct nbg_tensor *y)
 {
-    struct vision_reader r = {.model=m};
+    struct vision_reader r = {.model=m,.input_width=x->sizes[0]};
     unsigned steps = m->header.operation_count - 1;
     if (!nbg_model_section(m, NBG_NN, &r.desc) || r.desc.bytes != (uint64_t)steps * 192) return 0;
     unsigned kernels = m->sections[NBG_COEFF_TABLE].bytes / 8;

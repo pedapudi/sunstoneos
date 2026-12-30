@@ -697,6 +697,37 @@ def _select_branch(model, i):
     graph.node.extend(nodes)
 
 
+def _new_nodes(graph):
+    """Generate nodes and shared literals without shadowing existing names."""
+    from onnx import TensorProto as T, helper
+
+    names = {v.name for v in (*graph.input, *graph.output, *graph.value_info, *graph.initializer)}
+    names.update(y for n in graph.node for y in n.output)
+    nodes, params = [], {}
+
+    def fresh():
+        k = len(names)
+        while (name := f'_step{k}') in names:
+            k += 1
+        names.add(name)
+        return name
+
+    def literal(x, dtype=T.INT64):
+        key = (x, dtype)
+        if key not in params:
+            params[key] = fresh()
+            dims, data = ([len(x)], x) if isinstance(x, tuple) else ([], [x])
+            graph.initializer.append(helper.make_tensor(params[key], dtype, dims, data))
+        return params[key]
+
+    def emit(op, *args, **attrs):
+        y = fresh()
+        nodes.append(helper.make_node(op, args, [y], **attrs))
+        return y
+
+    return nodes, fresh, literal, emit
+
+
 def _unroll(model, i):
     """Bind a fixed recurrence by position, keeping captures in the enclosing scope."""
     from copy import deepcopy
@@ -791,28 +822,7 @@ def _unroll(model, i):
     if steps <= 0 and outputs:
         raise ValueError('empty scan outputs are unsupported')
 
-    names = set(values) | {y for n in graph.node for y in n.output}
-    nodes, params = [], {}
-
-    def fresh():
-        k = len(names)
-        while (name := f'_step{k}') in names:
-            k += 1
-        names.add(name)
-        return name
-
-    def literal(x, dtype=T.INT64):
-        key = (x, dtype)
-        if key not in params:
-            params[key] = fresh()
-            dims, data = ([len(x)], x) if isinstance(x, tuple) else ([], [x])
-            graph.initializer.append(helper.make_tensor(params[key], dtype, dims, data))
-        return params[key]
-
-    def emit(op, *args, **attrs):
-        y = fresh()
-        nodes.append(helper.make_node(op, args, [y], **attrs))
-        return y
+    nodes, fresh, literal, emit = _new_nodes(graph)
 
     def stack(xs, axis=0, dims=()):
         # Joining along the next axis leaves the same contiguous bytes.
@@ -887,6 +897,29 @@ def _unroll(model, i):
     graph.node.extend(nodes)
 
 
+def _lower_controls(graph, controls):
+    """Reduce shape-dependent choices to fixed device operations."""
+    nodes, _, literal, emit = _new_nodes(graph)
+    for n in graph.node:
+        if n.output[0] in controls and n.op_type == 'Resize':
+            n.input[2:] = ['', literal(controls[n.output[0]])]
+        elif n.output[0] in controls:
+            rank, lo, hi = controls[n.output[0]]
+            x, axis = n.input
+            axis = emit('Where', emit('Less', axis, literal(0)), emit('Add', axis, literal(rank)), axis)
+            # All dimensions in this interval are equal. Each adjacent
+            # swap preserves the shape and shifts the selected axis right.
+            for i in range(lo, hi):
+                order = list(range(rank))
+                order[i], order[i+1] = order[i+1], order[i]
+                swap = emit('Less', axis, literal(i + 1))
+                x = emit('Where', swap, emit('Transpose', x, perm=order), x)
+            n.input[:] = [x, literal((hi,))]
+        nodes.append(n)
+    del graph.node[:]
+    graph.node.extend(nodes)
+
+
 def _shape_parameters(graph):
     """Choose an equivalent parameter when the declared extents fix the operation."""
     from collections import Counter
@@ -896,9 +929,12 @@ def _shape_parameters(graph):
 
     # A subgraph can read an outer input without an edge on the parent node.
     if any(a.type in (AttributeProto.GRAPH, AttributeProto.GRAPHS) for n in graph.node for a in n.attribute):
-        return {}
+        return {}, {}
     uses = Counter(x for n in graph.node for x in n.input)
     uses.update(v.name for v in (*graph.output, *graph.initializer))
+    for a in graph.quantization_annotation:
+        uses[a.tensor_name] += 1
+        uses.update(p.value for p in a.quant_parameter_tensor_names)
     inputs = {v.name: v.type.tensor_type.elem_type for v in graph.input if uses[v.name] == 1}
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
 
@@ -912,10 +948,12 @@ def _shape_parameters(graph):
                 axes.append(i)
         return axes if j == len(dst) else None
 
-    fixed = {}
+    fixed, controls = {}, {}
     for n in graph.node:
         op = n.op_type
-        pos = 3 if op == 'Resize' else 1
+        pos = 1
+        if op == 'Resize':
+            pos = 3 if len(n.input) > 3 and n.input[3] else 2
         if len(n.input) <= pos or (name := n.input[pos]) not in inputs:
             continue
         try:
@@ -942,6 +980,16 @@ def _shape_parameters(graph):
                 if depth.item() == dst[axis]:
                     fixed[name] = depth.reshape(dims)
             continue
+        if op == 'Resize' and pos == 2:
+            # Aligned coordinates depend only on the integer output length.
+            # Antialiasing also depends on the original, unrounded scale.
+            axes = attrs.get('axes', range(len(dst)))
+            if (attrs.get('coordinate_transformation_mode') == b'align_corners'
+                    and not attrs.get('antialias') and attrs.get('keep_aspect_ratio_policy', b'stretch') == b'stretch'
+                    and inputs[name] == TensorProto.FLOAT and dims == (len(axes),)
+                    and all(-len(dst) <= i < len(dst) for i in axes)):
+                controls[n.output[0]] = tuple(dst[i] for i in axes)
+            continue
         if inputs[name] != TensorProto.INT64 or len(dims) != 1:
             continue
         if op in ('Reshape', 'Expand'):
@@ -966,16 +1014,36 @@ def _shape_parameters(graph):
             # Only the image shape is fixed. Different block shapes
             # with the same volume can produce the same output extents.
             data = dst[2:]
-        elif op in ('Resize', 'CenterCropPad') and attrs.get('keep_aspect_ratio_policy', b'stretch') == b'stretch':
-            # Sizes specify the exact result. A rounded extent cannot recover a scale.
+        elif op in ('Resize', 'CenterCropPad'):
             axes = attrs.get('axes', range(len(dst)))
-            if any(not -len(dst) <= i < len(dst) for i in axes):
+            if not axes or len(src) != len(dst) or any(not -len(dst) <= i < len(dst) for i in axes):
                 continue
             data = [dst[i] for i in axes]
+            policy = attrs.get('keep_aspect_ratio_policy', b'stretch')
+            if policy in (b'not_larger', b'not_smaller'):
+                # One integer request must attain the common scale. The
+                # rounded output on every axis bounds it to a half-open interval.
+                from fractions import Fraction
+                pairs = [(src[i], dst[i]) for i in axes]
+                lo = max(Fraction(2*b - 1, 2*a) for a, b in pairs)
+                hi = min(Fraction(2*b + 1, 2*a) for a, b in pairs)
+                ratios = {Fraction(b, a) for a, b in pairs}
+                possible = [r for r in ratios if lo <= r < hi]
+                if len(possible) != 1:
+                    continue
+                scale, = possible
+                # Round the other requests outwards to preserve the min or max.
+                outward = math.ceil if policy == b'not_larger' else math.floor
+                data = [outward(a * scale) for a, _ in pairs]
+                if any(d <= 0 or d >= 1 << 63 for d in data):
+                    continue
         elif op.startswith('Reduce') and attrs.get('keepdims', 1):
             if len(src) != len(dst) or any(a != b and b != 1 for a, b in zip(src, dst)):
                 continue
             data = [i for i, d in enumerate(src) if d != dst[i]]
+            # An extra reduction over a singleton changes no grouping.
+            if len(data) < dims[0]:
+                data.extend([i for i, d in enumerate(src) if d == 1][:dims[0] - len(data)])
         elif op in ('Squeeze', 'Unsqueeze') or op.startswith('Reduce'):
             if op == 'Unsqueeze':
                 src, dst = dst, src
@@ -983,9 +1051,13 @@ def _shape_parameters(graph):
             if data is None:
                 continue
             if op.startswith('Reduce'):
-                # Equal dimensions can hide distinct reductions. The retained
-                # subsequence is unique iff its left and right matches coincide.
-                if removed(src[::-1], dst[::-1]) != [len(src) - 1 - i for i in reversed(data)]:
+                # The two greedy matches bound each retained dimension.
+                # A single deletion can move only within a run of equal extents.
+                rev = removed(src[::-1], dst[::-1])
+                other = [len(src) - 1 - i for i in reversed(rev)]
+                if [i for i in data if src[i] != 1] != [i for i in other if src[i] != 1]:
+                    if dims == (1,) and len(data) == 1 and len(src) <= 6:
+                        controls[n.output[0]] = (len(src), other[0], data[0])
                     continue
             elif any(src[i] != 1 for i in data):
                 continue
@@ -993,7 +1065,7 @@ def _shape_parameters(graph):
             continue
         if len(data) == dims[0]:
             fixed[name] = np.asarray(data, dtype=np.int64)
-    return fixed
+    return fixed, controls
 
 
 def expand_standard(model, scale_casts):
@@ -1008,18 +1080,25 @@ def expand_standard(model, scale_casts):
     if not 7 <= version <= defs.onnx_opset_version():
         return model
     from tensor_ops import _PROMOTE, _QUANT, lower_math
-    # A length-zero index vector has exactly one possible value. Make it
-    # available to shape inference before inlining composite reductions.
-    fixed = _shape_parameters(model.graph)
+    # Resolve axis controls before expanding composite reductions. The
+    # intermediate reduction can lose the declared result shape.
+    fixed, controls = _shape_parameters(model.graph)
+    # A length-zero index vector has exactly one possible value.
     for v in model.graph.input:
         t = v.type.tensor_type
         if (t.elem_type in (onnx.TensorProto.INT32, onnx.TensorProto.INT64) and len(t.shape.dim) == 1
                 and t.shape.dim[0].HasField('dim_value') and t.shape.dim[0].dim_value == 0):
             import numpy as np
             fixed[v.name] = np.empty(0, dtype=onnx.helper.tensor_dtype_to_np_dtype(t.elem_type))
-    if fixed:
+    if fixed or controls:
         onnx.checker.check_model(model)
-        model = bind_inputs(model, fixed)
+        if fixed:
+            model = bind_inputs(model, fixed)
+        else:
+            from copy import deepcopy
+            model = deepcopy(model)
+        if controls:
+            _lower_controls(model.graph, controls)
     lower = _PROMOTE | _QUANT | {'Slice'}
     preserve = lower | {'Range'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain

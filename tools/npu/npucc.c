@@ -3385,8 +3385,15 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             /* Independent pixels can form 64-lane rows. Interleave two
              * 32-wide or four 16-wide rows for shorter planes. */
             u32 area = c.width * c.height;
-            if (!input && !output && !projection && !(held && s.dst_pitch) &&
-                c.kernel == 1 && c.stride == 1 && groups == 1 && !c.max_pool &&
+            /* A complete planar input can use the same view. Keep its
+             * public shape for the skip path and for external links. */
+            u32 input_width = c.width;
+            int point = c.kernel == 1 && c.stride == 1 && groups == 1 && !c.max_pool;
+            int compact = input && point && !output && !layout.rgb && !s.src && !s.height &&
+                          (!s.src_pitch || s.src_pitch == area) && area <= 64;
+            if (compact && s.encoded && c.height == 1) input_width = s.input_width;
+            if ((!input || (compact && !s.encoded)) && !output && !projection && !(held && s.dst_pitch) &&
+                point &&
                 (load || (uint64_t)area*c.inputs <= p[14] - p[13]) && (area <= 64 || !(area % 16))) {
                 u32 width = area <= 64 ? area : area % 32 ? 16 : area % 64 ? 32 : 64;
                 if (area / width < 8192) {
@@ -3398,7 +3405,14 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
              * and thus the interleaving of its coefficient stream. */
             if (!s.encoded && (s.height || c.width != (p[1] >> 6 & 8191))) {
                 if (!npu_conv_layout(&c, d, s.bytes, &sram)) return 0;
-                if (groups == 1 && d[0] != p[0]) {
+                if (compact && d[0] == p[0]) {
+                    /* Keep the original row order if the same number
+                     * of kernels already fits on each core. */
+                    c.width = input_width;
+                    c.height = area / input_width;
+                    memcpy(d, p, sizeof s.words);
+                    sram = p[12];
+                } else if (groups == 1 && d[0] != p[0]) {
                     s.bytes = npu_conv_lower(&c, d, dst, g.capacity - off, &sram);
                     if (!s.bytes) return 0;
                 }
@@ -3459,11 +3473,11 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                 u32 zero = sign ? (int8_t)c.input_zero : c.input_zero;
                 /* Independent branches may reread the whole input into
                  * the pool. A partial read still requires an SRAM edge. */
-                if (input_pitch % c.width || s.src % c.width || s.src > input_pitch - area ||
+                if (!input_width || input_pitch % input_width || s.src % input_width || s.src > input_pitch - area ||
                     (!i && s.src) || (i && output)) return 0;
-                if (!i) tensor(g.input, c.width, input_pitch / c.width, c.inputs, 2 + sign, 2,
+                if (!i) tensor(g.input, input_width, input_pitch / input_width, c.inputs, 2 + sign, 2,
                                layout.input_scale, zero, "input/output[0]");
-                else if (g.input[1] != c.width || g.input[2] != input_pitch / c.width ||
+                else if (g.input[1] != input_width || g.input[2] != input_pitch / input_width ||
                          g.input[3] != c.inputs || g.input[11] != zero) return 0;
                 if (layout.rgb) {
                     /* Plan bands in pixels. A single RGB group has a byte

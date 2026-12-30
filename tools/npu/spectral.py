@@ -2,7 +2,10 @@
 import math
 
 import numpy as np
-from onnx import TensorProto as T, helper, numpy_helper
+from onnx import TensorProto as T, checker, helper, numpy_helper
+
+# The runtime maps graph slots above 0x10000000 in the A733's 32-bit address space.
+_DEVICE_BYTES = 2**32 - 0x10000000
 
 
 def _scalar(n, i, constants, default=None):
@@ -19,8 +22,11 @@ def window(n, constants, version):
     a = {v.name: helper.get_attribute_value(v) for v in n.attribute}
     size = _scalar(n, 0, constants)
     periodic = a.get('periodic', 1)
-    if periodic not in (0, 1) or not 1 <= size <= 65535 or size + periodic == 1:
-        raise ValueError('expected a nonempty window with a nonzero period fitting a Gather axis')
+    dtype = helper.tensor_dtype_to_np_dtype(a.get('output_datatype', T.FLOAT))
+    if periodic not in (0, 1) or size < 1 or size + periodic == 1:
+        raise ValueError('expected a nonempty window with a nonzero period')
+    if size * dtype.itemsize > checker.MAXIMUM_PROTOBUF:
+        raise ValueError('window exceeds the ONNX inline tensor limit')
     angle = math.tau * np.arange(size) / (size - 1 + periodic)
     if n.op_type == 'BlackmanWindow':
         samples = .42 - .5 * np.cos(angle) + .08 * np.cos(2 * angle)
@@ -29,7 +35,6 @@ def window(n, constants, version):
         if n.op_type == 'HammingWindow':
             alpha, beta = (25/46, 21/46) if version < 29 else (a.get('alpha', .54), a.get('beta', .46))
         samples = alpha - beta * np.cos(angle)
-    dtype = helper.tensor_dtype_to_np_dtype(a.get('output_datatype', T.FLOAT))
     return numpy_helper.from_array(samples.astype(dtype), n.output[0])
 
 
@@ -51,17 +56,65 @@ def _radices(length):
     return sorted(factors, reverse=True)
 
 
-# Bound synthesized tables by the space for one full radix-four stage
-# at the maximum Gather length. A prime must never force unbounded N² storage.
-_TABLE_WORDS = 4 * 4 * 65535
+def _stages(length, src, bins, out):
+    # Each stage multiplies m matrices, one per low frequency. In each
+    # signal, length/(m*r) groups share a matrix. The product of the six
+    # extents counts the real multiply-adds. Only the last may drop bins.
+    stages = []
+    m = 1
+    for r in _radices(length):
+        last = m * r == length
+        width = (bins + m - 1) // m if last else r
+        dst = out if last else 2
+        stages.append((length // (m*r), m, r, width, src, dst))
+        m, src = m*r, dst
+    return stages
+
+
+def _plan(length, src, bins, out, batch):
+    # Reject impossible lengths before factoring a caller-supplied INT64.
+    if length < 1 or 4 * batch * length * src >= _DEVICE_BYTES:
+        raise ValueError('invalid Fourier length or signal size')
+
+    # Bluestein's circular convolution uses two FFTs and three complex
+    # products. Compare real multiply-add counts before allocating any
+    # tables. The power-of-two route bounds work and storage by O(N log N).
+    direct = _stages(length, src, bins, out)
+    size = 1 << (2 * length - 2).bit_length()
+    fft = _stages(size, 2, size, 2)
+    chirps = [(1, size, 1, 1, src, 2), (1, size, 1, 1, 2, 2), (1, bins, 1, 1, 2, out)]
+    products = [*fft, *fft, *chirps]
+    if sum(map(math.prod, direct)) <= sum(map(math.prod, products)):
+        size, fft, products = length, direct, direct
+
+    # ONNX serializes all inline weights. Count each product's input and
+    # output, plus one read and write for every inter-stage transpose.
+    # Final placement also needs room for page alignment and commands.
+    weights = 4 * sum(math.prod(shape) for _, *shape in products)
+    elements = sum(groups * m * (r*c + width*d * (3 if groups > 1 else 1))
+                   for groups, m, r, width, c, d in products)
+    if weights > checker.MAXIMUM_PROTOBUF or weights + 4 * batch * elements >= _DEVICE_BYTES:
+        raise ValueError('Fourier products exceed the ONNX model or NPU address space')
+    return size, fft
+
+
+def _matrix(real, imag, src, dst):
+    m, r, width = real.shape
+    w = np.empty((m, r, src, width, dst), np.float32)
+    w[:, :, 0, :, 0] = real
+    if dst == 2:
+        w[:, :, 0, :, 1] = imag
+    if src == 2:
+        w[:, :, 1, :, 0] = -imag
+        if dst == 2:
+            w[:, :, 1, :, 1] = real
+    return w.reshape(m, r*src, width*dst)
 
 
 def _weights(m, r, width, src, dst, inverse):
     # For each already computed frequency f, combine r subtransforms.
     # Input j contributes exp(±2πi j k / (m*r)) to frequency k = f + m*p.
     # Represent complex multiplication by a real matrix on interleaved pairs.
-    if m * r * width * src * dst > _TABLE_WORDS:
-        raise ValueError('DFT factor requires an oversized coefficient table')
     k = np.arange(m * width).reshape(width, m).T
     period = m * r
     phase = np.arange(r)[None, :, None] * k[:, None, :] % period
@@ -74,15 +127,7 @@ def _weights(m, r, width, src, dst, inverse):
     if inverse:
         real /= r
         imag /= r
-    w = np.empty((m, r, src, width, dst), np.float32)
-    w[:, :, 0, :, 0] = real
-    if dst == 2:
-        w[:, :, 0, :, 1] = imag
-    if src == 2:
-        w[:, :, 1, :, 0] = -imag
-        if dst == 2:
-            w[:, :, 1, :, 1] = real
-    return w.reshape(m, r*src, width*dst)
+    return _matrix(real, imag, src, dst)
 
 
 def fourier(n, a, values, constants, version, emit, vector, g, fresh):
@@ -125,40 +170,46 @@ def fourier(n, a, values, constants, version, emit, vector, g, fresh):
 
     size, src = dims[axis], dims[-1]
     batch = math.prod(dims) // (size * src)
-    # Tall gathers use 64-bit indices. Each complex FP32 element
-    # needs eight bytes in the device's 32-bit address space.
-    if (not 1 <= length <= 65535 or 2 * frames * length > _TABLE_WORDS
-            or 8 * batch * max(size, frames * length) >= 2**32):
-        raise ValueError('invalid Fourier length, frame index table or FP32 tensor size')
+    if 4 * batch * size * src >= _DEVICE_BYTES:
+        raise ValueError('invalid Fourier length or signal size')
     bins = length // 2 + 1 if half and not inverse else length
     out = 1 if real_out else 2
+    work, stages = _plan(length, src, bins, out, batch * frames)
+    if 8 * frames * work > checker.MAXIMUM_PROTOBUF:
+        raise ValueError('frame indices exceed the ONNX inline tensor limit')
     order = [j for j in range(rank - 1) if j != axis] + [axis, rank - 1]
     if axis != rank - 2:
         x = emit('Transpose', x, perm=order)
     x = view(x, batch, size, src)
 
+    def gather(data, index, rows, count=0):
+        axis = int(count != 0)
+        if (count or 1) * max(rows, len(index)) <= 65535:
+            return emit('Gather', data, table(index.astype(np.int32)), axis=axis)
+        # GatherND addresses tall planes. Expand its single index column
+        # on the device so even very large batches share the same table.
+        idx = index.astype(np.int64, copy=False)[:, None]
+        indices = table(idx[None] if count else idx)
+        if count > 1:
+            indices = emit('Expand', indices, vector([count, len(index), 1]))
+        return emit('GatherND', data, indices, batch_dims=axis)
+
     # One lookup frames the signal and reverses the time digits for
-    # decimation in time. Zero padding and conjugation act on this order.
-    factors = _radices(length)
-    time = np.arange(length).reshape(factors).T.ravel()
+    # decimation in time. Chirp convolution also needs a zero-padded tail.
+    rev = np.arange(work).reshape([s[2] for s in stages]).T.ravel()
+    time = rev % length if work != length else rev
     index = np.minimum(time, length - time) if real_out else time
     valid = index < size
     index = np.where(valid, index, 0)
     if frames > 1:
         index = (step * np.arange(frames)[:, None] + index).ravel()
     if size != index.size or not np.array_equal(index, np.arange(size)):
-        if batch * max(size, index.size) <= 65535:
-            x = emit('Gather', x, table(index.astype(np.int32)), axis=1)
-        else:
-            # GatherND also addresses tall planes, with a shared time index.
-            x = emit('Transpose', x, perm=[1, 0, 2])
-            x = emit('GatherND', x, table(index.astype(np.int64)[:, None]))
-            x = emit('Transpose', x, perm=[1, 0, 2])
+        x = gather(x, index, size, batch)
     batch *= frames
-    x = view(x, batch, length, src)
+    x = view(x, batch, work, src)
     if win:
-        w = emit('Gather', win, table(time.astype(np.int32)), axis=0)
-        x = emit('Mul', x, view(w, length, 1))
+        w = gather(win, time, length)
+        x = emit('Mul', x, view(w, work, 1))
     if real_out or not valid.all():
         scale = np.repeat(valid[:, None], src, axis=1).astype(np.float32)
         if real_out:
@@ -168,21 +219,39 @@ def fourier(n, a, values, constants, version, emit, vector, g, fresh):
             scale[time == 0, 1] = 0
         x = emit('Mul', x, table(scale))
 
-    m = 1
-    for r in factors:
-        last = m * r == length
-        width = (bins + m - 1) // m if last else r
-        dst = out if last else 2
-        rows = batch * length // (m*r)
-        weights = _weights(m, r, width, src, dst, inverse)
-        x = emit('MatMul', view(x, m, rows, r*src), table(weights))
-        # Put the new digit above the low m frequencies. Intermediate
-        # rows still carry the remaining time digits of each signal.
-        x = view(x, m, rows, width, dst)
-        x = emit('Transpose', x, perm=[1, 2, 0, 3] if last else [2, 0, 1, 3])
-        if last and width * m > bins:
-            x = emit('Slice', view(x, batch, -1, out), vector([0]), vector([bins]), vector([1]))
-        m, src = m*r, dst
+    def fft(signal, backward, keep):
+        for groups, m, r, width, c, d in stages:
+            rows = batch * groups
+            weights = _weights(m, r, width, c, d, backward)
+            signal = emit('MatMul', view(signal, m, rows, r*c), table(weights))
+            # Rotate the next time digit into the matrix columns.
+            signal = view(signal, m, rows, width, d)
+            signal = emit('Transpose', signal, perm=[1, 2, 0, 3] if groups == 1 else [2, 0, 1, 3])
+        signal = view(signal, batch, m * width, d)
+        if m * width > keep:
+            signal = emit('Slice', signal, vector([0]), vector([keep]), vector([1]))
+        return signal
+
+    def rotate(signal, z, c, d):
+        z = z[:, None, None]
+        weights = _matrix(z.real, z.imag, c, d)
+        signal = emit('Transpose', signal, perm=[1, 0, 2])
+        signal = emit('MatMul', signal, table(weights))
+        return emit('Transpose', signal, perm=[1, 0, 2])
+
+    if work == length:
+        x = fft(x, inverse, bins)
+    else:
+        # 2jk = j² + k² - (j-k)². The two outer factors are chirps,
+        # the third is a fixed convolution kernel at both signed offsets.
+        j = np.arange(length)
+        chirp = np.exp((1j if inverse else -1j) * math.pi * (j*j % (2*length)) / length)
+        kernel = np.zeros(work, np.complex128)
+        kernel[j] = kernel[-j] = chirp.conj()
+        x = rotate(x, np.where(rev < length, chirp[time], 0), src, 2)
+        x = rotate(fft(x, False, work), np.fft.fft(kernel), 2, 2)
+        x = fft(gather(x, rev, work, batch), True, bins)
+        x = rotate(x, chirp[:bins] / (length if inverse else 1), 2, out)
     if stft:
         emit('Reshape', x, vector([dims[0], frames, bins, out]), dst=y)
     else:

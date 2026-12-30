@@ -1010,10 +1010,31 @@ flagged = bytearray(start)
 flagged[len(pair) + 28 + 2*4 + 3] |= 1
 run('compile', 'vision', data=flagged + center(5, 5, 2, ring, 0), reject=True)
 
+from vision import Layer, Vision
+
+# Six rows of eight positions occupy two accumulator lines before
+# packing. With one line the 17 filters per core fit in a single pass.
+def pointwise_view(inputs, outputs):
+    matrix = bytes(int(i == j % inputs) for j in range(outputs) for i in range(inputs))
+    params = matrix + bytes(4 * outputs) + struct.pack('<f', 1.) * outputs
+    nb = run('compile', 'conv-i8', 8, 6, inputs, outputs, 1, 0, 1, 0, 1, 0, 1, data=params)
+    return Layer(sections_of(nb))
+
+
+program = Vision()
+program.chain([pointwise_view(2, 136), pointwise_view(136, 2)])
+model = program.compile(work / 'npucc', 0x3f800000, 0x3f800000, 4)
+fields = sections_of(model)
+assert struct.unpack_from('<3I', fields[1], 4) == (8, 6, 2)
+first, shape = struct.unpack_from('<2I', fields[7])
+assert first >> 20 & 127 == 17 and (shape >> 6 & 8191, shape >> 19) == (48, 1)
+graph.write_bytes(model)
+codes = bytes((11*i) % 256 for i in range(96))
+assert run('emulate', graph, data=codes) == codes
+
 # Two unequal residual bands. The primary input advances by one band
 # per channel, the skip and output by a full plane. Exercise both paths
 # with a small tensor independent of the device cache capacity.
-from vision import Layer, Vision
 identity = sections_of(run('compile', 'conv', 9, 7, 2, 2, 1, 0, 1, 0, 1, 0,
                            1, 0, 1, data=bytes([1, 0, 0, 1]) + bytes(8)))
 skip = sections_of(run('compile', 'add-u8', 9, 7, 2, 1, 0, 1, 0, 1, 0))
@@ -1493,8 +1514,11 @@ else:
         compile_sequence(reduction(1, [3, 1, 2]), None, work / 'npucc', path, fuse=True)
         assert emulate(path, work / 'npucc', dict(x=values))['y'] == values.sum(axis=1).tobytes()
         ambiguous = reduction(0, [3, 2])
-        with np.testing.assert_raises_regex(ValueError, 'static reduction axes'):
-            compile_sequence(ambiguous, None, work / 'npucc', d / 'unknown-axis', fuse=True)
+        path = d / 'live-axis'
+        compile_sequence(ambiguous, None, work / 'npucc', path, fuse=True)
+        for axis in (1, -1):
+            feeds = dict(x=values, axes=np.array([axis], '<i8'))
+            assert emulate(path, work / 'npucc', feeds)['y'] == values.sum(axis=axis).tobytes()
         fixed = bind_inputs(ambiguous, dict(axes=np.array([-1], '<i8')))
         path = d / 'bound-axis'
         compile_sequence(fixed, None, work / 'npucc', path, fuse=True)
@@ -1713,6 +1737,23 @@ else:
         actual = emulate(path, work / 'npucc', dict(x=x))
         for v, ref in zip(outputs, ReferenceEvaluator(model).run(None, dict(x=x)), strict=True):
             np.testing.assert_allclose(np.frombuffer(actual[v.name], '<f4'), ref.ravel(), rtol=1e-5, atol=2e-6)
+
+        # The same output can admit two different sampling grids. For
+        # 4 x 6 -> 3 x 5, both 3/4 and 5/6 round to the declared size.
+        x = np.arange(24, dtype='<f4').reshape(1, 1, 4, 6)
+        inputs = [info('x', 1, x.shape), info('sizes', 7, [2])]
+        op = node('Resize', ['x', '', '', 'sizes'], ['y'], axes=[2, 3], keep_aspect_ratio_policy='not_larger')
+        for width in (4, 5):
+            g = helper.make_graph([op], 'aspect', inputs, [info('y', 1, [1, 1, 3, width])])
+            model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 19)])
+            path = d / f'aspect-{width}'
+            if width == 5:
+                with np.testing.assert_raises_regex(ValueError, 'Resize needs constant vectors'):
+                    compile_sequence(model, None, work / 'npucc', path, fuse=True)
+            else:
+                compile_sequence(model, None, work / 'npucc', path, fuse=True)
+                ref, = ReferenceEvaluator(model).run(None, dict(x=x, sizes=np.array([7, 4], '<i8')))
+                assert emulate(path, work / 'npucc', dict(x=x))['y'] == ref.tobytes()
 
         # Share each live coordinate across channels, retaining the batch
         # index. Include half-pixel ties and repeated reflections.
