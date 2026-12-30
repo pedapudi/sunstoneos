@@ -156,6 +156,15 @@ graph.write_bytes(run('compile', 'expression-f32', 2, 1, len(x), 'div-rn', 1, 0)
 assert run('emulate', graph, data=y.tobytes()+x.tobytes()) == (x/y).tobytes()
 run('emulate', graph, data=bytes(y.nbytes)+x.tobytes(), reject=True)
 
+# Floor remainder follows the divisor except for exact zeros. A rounded
+# quotient loses both the low bits of large ratios and tiny remainders.
+x = np.array([-5.5, 5.5, -4., 4., 2**-148, np.finfo('f4').max], '<f4')
+y = np.array([2., -2., 2., -2., 3*2**-149, 3.], '<f4')
+for op, expected in (('mod', [0.5, -0.5, -0., 0., 2**-148, 0.]),
+                     ('fmod', [-1.5, 1.5, -0., 0., 2**-148, 0.])):
+    graph.write_bytes(run('compile', 'expression-f32', 2, 1, len(x), op, 0, 1))
+    assert run('emulate', graph, data=x.tobytes()+y.tobytes()) == np.array(expected, '<f4').tobytes()
+
 # At the predecessor of one, rounding LOG2 to nearest before
 # multiplying by ln(2) would make this result one ulp more negative.
 graph.write_bytes(run('compile', 'expression-f32', 1, 1, 1, 'log', 0))
@@ -1530,7 +1539,7 @@ else:
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
         assert emulate(path, work / 'npucc', dict(x=x)) == dict(p=x.prod().tobytes(), copy=x.tobytes())
 
-        # Pack a non-final axis, keeping the first of two equal minima.
+        # Reduce a non-final axis, keeping the first of two equal minima.
         x = np.array([[0, -1, -2], [-1, -1, -3], [-1, 0, -4]], '<f2')
         g = helper.make_graph([node('ArgMin', ['x'], ['y'], axis=-2, keepdims=0)],
                               'indices', [info('x', 10, x.shape)], [info('y', 7, [3])])

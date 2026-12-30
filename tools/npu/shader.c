@@ -2200,14 +2200,14 @@ u32 shader_slice(u32 cell, u32 inner, u32 length, u32 outer, unsigned axis,
     return instructions*16;
 }
 
-u32 shader_scan_inner(unsigned format, u32 count, const u32 *sizes, unsigned axis,
+u32 shader_scan(unsigned format, u32 count, const u32 *sizes, unsigned axis,
                       unsigned reverse, unsigned exclusive, u32 rows, u32 inner,
                       u32 *code, u32 *state)
 {
     enum { CELL = SP_BASE+1, INNER = SP_BASE+16, START, STEP, SPAN, PITCH = SP_BASE+23 };
     enum { SUM = 4, SAMPLE = 5 };
     u32 cell = expression_cell(format);
-    if (!count || count > UINT32_MAX / cell || (rows && (!inner || count % rows || rows % inner))) return 0;
+    if (!cell || !count || count > UINT32_MAX / cell || (rows && (!inner || count % rows || rows % inner))) return 0;
     if (!rows) {
         inner = 1;
         for (unsigned i = 0; i < axis; ++i) inner *= sizes[i];
@@ -2265,12 +2265,6 @@ u32 shader_scan_inner(unsigned format, u32 count, const u32 *sizes, unsigned axi
     u32 y = shader_group(grid[1]), z = shader_group(grid[2]);
     shader_dispatch_group(shader_setup(p), instructions, wide ? 6+PAIR : 6, 1, y, z, (grid[0]+3)/4, grid[1]/y, grid[2]/z);
     return instructions*16;
-}
-
-u32 shader_scan(unsigned format, u32 count, const u32 *sizes, unsigned axis,
-                unsigned reverse, unsigned exclusive, u32 rows, u32 *code, u32 *state)
-{
-    return shader_scan_inner(format, count, sizes, axis, reverse, exclusive, rows, 1, code, state);
 }
 
 /* Sort (key, index) pairs so that either direction retains the first tie.
@@ -2700,7 +2694,7 @@ static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols, int s
     return row_io(p, OUTPUT, 1);
 }
 
-u32 shader_reduce_bytes(enum npu_reduction op, u32 cols)
+static u32 row_bytes(enum npu_reduction op, u32 cols)
 {
     /* Round two differences, two exponentials and one sum. Half
      * additionally handles subnormal exponentials and sum overflow. */
@@ -2712,18 +2706,18 @@ u32 shader_reduce_bytes(enum npu_reduction op, u32 cols)
     return (5 + (cols > 1 ? 4 + fold : 0))*16;
 }
 
-u32 shader_reduce_inner_bytes(enum npu_reduction op, u32 rows, u32 cols, u32 inner)
+u32 shader_reduce_bytes(enum npu_reduction op, u32 rows, u32 cols, u32 inner)
 {
     int softmax = op >= ROW_SOFTMAX, index = !softmax && op >= REDUCE_ARGMAX;
     if (!rows || !cols || !inner || rows % inner || cols > (UINT32_MAX / 4) / rows ||
         (index && rows > UINT32_MAX / 8) || (inner > 1 && softmax)) return 0;
     u32 gx = inner > 1 ? inner : rows, gy = inner > 1 ? rows/inner : 1;
-    return shader_reduce_bytes(op, cols) + (inner > 1 ? 2*16 : 0) + shader_grid_bytes(gx, gy, 1);
+    return row_bytes(op, cols) + (inner > 1 ? 2*16 : 0) + shader_grid_bytes(gx, gy, 1);
 }
 
-int shader_reduce_inner(enum npu_reduction op, u32 rows, u32 cols, u32 inner, u32 *code, u32 *state)
+int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 inner, u32 *code, u32 *state)
 {
-    u32 bytes = shader_reduce_inner_bytes(op, rows, cols, inner);
+    u32 bytes = shader_reduce_bytes(op, rows, cols, inner);
     if (!bytes) return 0;
     int softmax = op >= ROW_SOFTMAX, index = !softmax && op >= REDUCE_ARGMAX, strided = inner > 1;
     memset(code, 0, (bytes + 255) & ~255u);
@@ -2765,11 +2759,6 @@ int shader_reduce_inner(enum npu_reduction op, u32 rows, u32 cols, u32 inner, u3
         shader_dispatch_group(shader_setup(p), count, temps, 1, y, z, (grid[0]+3)/4, grid[1]/y, grid[2]/z);
     } else shader_dispatch_group(shader_setup(p), count, temps, 1, 1, 1, (grid[0]+3)/4, grid[1], 1);
     return count*16 == bytes;
-}
-
-int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *state)
-{
-    return shader_reduce_inner(op, rows, cols, 1, code, state);
 }
 
 /* Binary32 names registers directly. In a binary16 program the first

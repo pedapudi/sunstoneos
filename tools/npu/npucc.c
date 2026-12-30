@@ -1829,7 +1829,7 @@ static size_t scan(struct npu_buffer out, unsigned format, unsigned rank, const 
         (format != EX_F32 && format != EX_I32 && format != EX_U32 && !expression_wide(format))) return 0;
     struct graph g = {0};
     u32 code[32*4] = {0}, setup[SCAN_STATE_WORDS];
-    u32 size = shader_scan_inner(format, count, sizes, axis, reverse, exclusive, rows, inner, code, setup);
+    u32 size = shader_scan(format, count, sizes, axis, reverse, exclusive, rows, inner, code, setup);
     if (!size) return 0;
     u32 *state = shader_graph(&g, out, rows ? "ReduceSum" : "CumSum", 1, sizeof setup, size,
                               sizeof setup - (74-5)*4, NULL, 0, 0, 0, 0, 1);
@@ -1899,9 +1899,9 @@ static size_t row_f32(struct npu_buffer out, enum npu_reduction op, unsigned ran
     u32 cols = count / rows, bytes = inner > 1 ? SHADER_REDUCE_INDEX_STATE_BYTES : SHADER_REDUCE_STATE_BYTES;
     if (op > ROW_SOFTMAX) bytes = SHADER_ROUND_STATE_BYTES;
     u32 *state = shader_graph(&g, out, npu_reductions[op], 1, bytes,
-                              shader_reduce_inner_bytes(op, rows, cols, inner),
+                              shader_reduce_bytes(op, rows, cols, inner),
                               bytes - (74-5)*4, NULL, 0, 0, 0, 0, 1);
-    if (!state || !shader_reduce_inner(op, rows, cols, inner, g.coeff, state)) return 0;
+    if (!state || !shader_reduce(op, rows, cols, inner, g.coeff, state)) return 0;
     tensor(g.input, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "input/output[0]");
     tensor(g.output, 1, 1, 0, index ? EX_I64 : EX_F32, 0, 0x3f800000, 0, "uid_1_out_0");
     extents(g.input, rank, sizes);

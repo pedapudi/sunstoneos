@@ -65,19 +65,21 @@ static int expression(void)
     return !sh_run(code, count, state, words, views, 3, count*16);
 }
 
-/* Signed branches skip padded rows and loop over the input addresses.
- * A naive sum loses the unit term at the binary32 rounding boundary. */
+/* Reduce the middle dimension of [2,3,3]. Each row ends with a padded
+ * thread. A naive sum loses small terms at the binary32 rounding boundary. */
 static int reduction(void)
 {
-    uint32_t code[32*4], state[SHADER_REDUCE_STATE_BYTES/4];
-    float x[] = {0x1p24f, 1, -0x1p24f}, y = 0;
+    uint32_t code[32*4], state[SHADER_REDUCE_INDEX_STATE_BYTES/4];
+    float x[] = {0x1p24f, 2, 3, 1, 0, 0, -0x1p24f, 0, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0};
+    float y[6] = {0};
     struct sh_view views[] = {
         {0, 0x80000000, (uint8_t *)x, sizeof x, 0},
-        {2, 0x90000000, (uint8_t *)&y, sizeof y, 1}
+        {2, 0x90000000, (uint8_t *)y, sizeof y, 1}
     };
-    unsigned count = shader_reduce_bytes(REDUCE_SUM, 3)/16;
-    return shader_reduce(REDUCE_SUM, 1, 3, code, state) &&
-           sh_run(code, count, state, sizeof state/4, views, 2, 4*count) && y == 1;
+    unsigned count = shader_reduce_bytes(REDUCE_SUM, 6, 3, 3)/16;
+    return shader_reduce(REDUCE_SUM, 6, 3, 3, code, state) &&
+           sh_run(code, count, state, sizeof state/4, views, 2, 8*3*count) &&
+           !memcmp(y, (float[]){1,2,3,4,5,6}, sizeof y);
 }
 
 int main(void)

@@ -496,7 +496,7 @@ REDUCTIONS = {'ReduceSum': 'sum', 'ReduceProd': 'prod', 'ReduceMean': 'mean', 'R
 
 
 def reduction(graph, fmt):
-    """Bring the reduced axes to the end in input order. Store once at the final rank."""
+    """Read one contiguous block of axes in place, packing only when necessary."""
     n = graph.node[0]
     if len(graph.input) != 1:
         raise ValueError('expected static reduction axes')
@@ -528,14 +528,22 @@ def reduction(graph, fmt):
         raise ValueError('reduction result has the wrong shape')
     if not reduced:
         return permute(dims, dst, range(rank), fmt)
-    order = sorted(range(rank), key=reduced.__contains__)
-    packed = tuple(dims[i] for i in order)
-    commands = [] if order == list(range(rank)) else permute(dims, packed, order, fmt)
+    commands, packed, inner = [], dims, 1
+    last = max(reduced)
+    if (fmt != 'f16' or index) and last - min(reduced) + 1 == len(reduced):
+        inner = math.prod(dims[last + 1:])
+    else:
+        order = sorted(range(rank), key=reduced.__contains__)
+        if order != list(range(rank)):
+            packed = tuple(dims[i] for i in order)
+            commands = permute(dims, packed, order, fmt)
     if index and fmt == 'f16':
         commands.append(['compile', 'cast', 'f16', 'f32', *map(str, packed)])
         fmt = 'f32'
     commands.append(['compile', 'reduce' if fmt == 'f16' else 'reduce-' + fmt, op, *map(str, packed or (1,)),
                      'to', *map(str, dst or (1,))])
+    if inner > 1:
+        commands[-1].append(f'inner={inner}')
     return commands
 
 
@@ -546,7 +554,7 @@ _COMPARE = {'Greater': 'gt', 'Less': 'lt', 'GreaterOrEqual': 'ge', 'LessOrEqual'
 _BINARY = {'Add', 'Sub', 'Mul', 'Div', 'Min', 'Max'} | _COMPARE.keys()
 _PREDICATES = _COMPARE.keys() | {'IsNaN', 'IsInf'}
 _FULL = _HALF | _BINARY | _PREDICATES | {'Ceil', 'Sign', 'Where', 'Sqrt', 'Reciprocal',
-                                         'Exp', 'Log', 'Erf', 'Sin', 'Cos', 'Tan'}
+                                         'Exp', 'Log', 'Erf', 'Sin', 'Cos', 'Tan', 'Mod'}
 _LOGIC = {'And', 'Or', 'Xor', 'Not', 'Equal', 'Where'}
 _BITS = {'BitwiseAnd', 'BitwiseOr', 'BitwiseXor', 'BitwiseNot', 'BitShift'}
 _INT_OPS = _BINARY | _BITS | {'Pow', 'Mod', 'Neg', 'Abs', 'Relu', 'Sign', 'Where'}
@@ -655,11 +663,14 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
             if len(n.attribute) != 1 or n.attribute[0].name != 'direction':
                 break
             code = {b'LEFT': 'shl', b'RIGHT': 'shr'}.get(n.attribute[0].s)
-        elif op == 'Mod' and n.attribute:
-            attr = n.attribute[0]
-            if len(n.attribute) != 1 or attr.name != 'fmod' or attr.i not in (0, 1):
+        elif op == 'Mod':
+            attr = n.attribute[0] if n.attribute else None
+            if attr and (len(n.attribute) != 1 or attr.name != 'fmod' or attr.i not in (0, 1)):
                 raise ValueError('Mod expects fmod=0 or 1')
-            if attr.i:
+            if fmt == 'f32' and not (attr and attr.i):
+                raise ValueError('floating ONNX Mod requires fmod=1')
+            if attr and attr.i and not any(t.key == 'sunstone.remainder' and t.value == 'floor'
+                                           for t in n.metadata_props):
                 code = 'fmod'
         elif n.attribute:
             break

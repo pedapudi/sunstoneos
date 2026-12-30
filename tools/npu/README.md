@@ -16,9 +16,10 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 ```
 
 The compiler and emulator need no container. For instruction-level checks,
-`make -C tools/npu check-sh` executes emitted integer shader instructions
-on the host. The [interpreter](sh_eval.h) checks image accesses and arithmetic
-for the covered byte kernels. It has no model of device timing or scheduling.
+`make -C tools/npu check-sh` executes emitted integer and FP32 shader instructions
+on the host. The [interpreter](sh_eval.h) checks branches, addresses and arithmetic
+for the covered kernels. Device approximations can differ in the low bits.
+It does not model timing or scheduling.
 
 The optional [ONNX importer](import_onnx.py)
 uses Python, NumPy and ONNX (tested with ONNX 1.24.0). For example, run
