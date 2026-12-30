@@ -657,6 +657,19 @@ static int integer_expression(const struct run *r, const struct operand *source,
             case EX_EQ: z = x == y; break;
             case EX_NE: z = x != y; break;
             case EX_WHERE: z = x ? y : value[n.c]; break;
+            case EX_MODSHIFT: {
+                /* The two normalized significands have 53 bits. Reduce
+                 * in chunks of 11 bits so the host never overflows. */
+                if (x >> 52 != 1 || y >> 52 != 1) return 0;
+                unsigned shift = value[n.c] & 4095;
+                z = x % y;
+                while (shift) {
+                    unsigned k = shift < 11 ? shift : 11;
+                    z = (z << k) % y;
+                    shift -= k;
+                }
+                break;
+            }
             case EX_AND: z = x & y; break;
             case EX_OR: z = x | y; break;
             case EX_XOR: z = x ^ y; break;

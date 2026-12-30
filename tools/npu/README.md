@@ -72,14 +72,14 @@ without a transfer. An all-empty plan has no device pack and needs no submit.
 On layouts above six dimensions the planner can merge contiguous axes that
 readers never distinguish. The port's `onnx_shape` preserves the original shape.
 Fusion keeps public and shared values alive.
-Binary64 add, subtract, multiply and divide use integer arithmetic on the
+Binary64 add, subtract, multiply, divide and remainder use integer arithmetic on the
 NPU, with round-to-nearest-even and gradual underflow. Arithmetic produces
 a quiet NaN on invalid operations. Exp, Expm1, Log and Log1p use these
 operations for range reduction and polynomial approximation. They require many
 more dispatches than FP32. Use `emulate(..., steps=N)` to check a sequence
 against its actual shader and transfer instructions.
-LiteRT supports scalar Fill with constant dimensions, batched gather
-and scatter-add with repeated indices.
+LiteRT supports scalar Fill with constant dimensions, batched gather,
+scatter-add with repeated indices and floating Gelu in both approximation modes.
 The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for
 the difference between host and device checks.
@@ -102,8 +102,9 @@ Use `--bind parameters.npz` to supply fixed values
 such as reduction axes or split lengths. The archive keys must be input
 names and each array must match its declared type and dimensions. For
 example, `numpy.savez("parameters.npz", axes=numpy.array([-1], dtype="int64"))`
-sets an input named `axes`. Only buffers listed in `plan.json` need data
-at inference. Private shape calculations need no buffer. A public constant
+sets an input named `axes`. Supply exactly the inputs listed in `plan.json`.
+The emulator rejects extra inputs, including specialized controls.
+Private shape calculations need no buffer. A public constant
 or a constant operand that needs a port uses a device copy from embedded
 data. The copy takes no runtime input. Changing a bound value requires
 recompilation. Leave changing data such as row indices unbound.

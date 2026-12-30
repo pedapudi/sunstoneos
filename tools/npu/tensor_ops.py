@@ -659,7 +659,7 @@ _FULL = _HALF | _BINARY | _PREDICATES | {'Ceil', 'Sign', 'Where', 'Sqrt', 'Recip
                                          'Exp', 'Log', 'Erf', 'Sin', 'Cos', 'Tan', 'Mod'}
 _LOGIC = {'And', 'Or', 'Xor', 'Not', 'Equal', 'Where'}
 _BITS = {'BitwiseAnd', 'BitwiseOr', 'BitwiseXor', 'BitwiseNot', 'BitShift'}
-_INT_OPS = _BINARY | _BITS | {'Pow', 'Mod', 'Neg', 'Abs', 'Relu', 'Sign', 'Where', 'Clz'}
+_INT_OPS = _BINARY | _BITS | {'Pow', 'Mod', 'Neg', 'Abs', 'Relu', 'Sign', 'Where', 'Clz', 'ModShift'}
 _TWO = _BINARY | (_BITS - {'BitwiseNot'}) | {'And', 'Or', 'Xor', 'Pow', 'Mod'}
 
 
@@ -777,7 +777,7 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
             break
         # Opset 7 introduced multidirectional broadcasting for binary ops.
         if (op not in allowed or not code or (version < 7 and op in _TWO)
-                or len(n.input) != (3 if op == 'Where' else 2 if op in _TWO else 1)
+                or len(n.input) != (3 if op in ('Where', 'ModShift') else 2 if op in _TWO else 1)
                 or shape(values[y]) != dims or output(y) != ('bool' if op in _PREDICATES else fmt)
                 or any(a not in values and a not in constants for a in n.input)
                 or any(read(a) != ('bool' if op == 'Where' and i == 0 else fmt)
@@ -996,11 +996,11 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
 
     def emit(op, *args, dst=None, **attrs):
         dst = dst or fresh()
-        if op == 'Clz':
-            # Borrow a shape-preserving UINT64 schema that survives alias
-            # removal and shape folding. Only private results are replaced.
-            private_ops[dst] = ('BitwiseNot', 'Clz')
-            op = 'BitwiseNot'
+        if op in ('Clz', 'ModShift'):
+            # Borrow UINT64 schemas with the same broadcast semantics.
+            schema = 'BitwiseNot' if op == 'Clz' else 'Max'
+            private_ops[dst] = (schema, op)
+            op = schema
         result.append(helper.make_node(op, args, [dst], **attrs))
         return dst
 
@@ -2286,6 +2286,8 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
                         or values[n.output[0]].elem_type != out_type):
                     raise ValueError(f'incompatible {op} operand or output types')
                 attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+                if op == 'Mod' and version < 28 and not attrs.get('fmod'):
+                    raise ValueError('floating Mod before opset 28 requires fmod=1')
                 numeric.double(op, n.input, attrs, emit, lit)
                 result[-1].output[0] = n.output[0]
                 continue

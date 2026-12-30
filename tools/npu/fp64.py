@@ -116,11 +116,32 @@ def arithmetic(op, x, y, emit, lit):
             sig = emit('BitwiseOr', sig, bit(emit('Greater', r, u(0))))
             zero = emit('Or', emit('Equal', ma, u(0)), emit('Equal', mb, u(inf)))
             infinite = emit('Or', emit('Equal', ma, u(inf)), emit('Equal', mb, u(0)))
+        elif op in ('Mod', 'Fmod'):
+            # Invalid when either operand is NaN, x is infinite, or y is zero.
+            nan = emit('Or', nan, emit('Or', emit('Equal', ma, u(inf)), emit('Equal', mb, u(0))))
+            # The largest finite exponent gap is 1023 - (-1074).
+            gap = emit('Sub', emit('Max', e, f), f)
+            rem = emit('ModShift', m, n, gap)
+            sig, exp = normalize(left(rem, 3), f)
+            mag = emit('Where', emit('Equal', rem, u(0)), u(0), pack(sig, exp))
+            trunc = emit('Where', emit('Less', ma, mb), a, emit('BitwiseOr', mask(a, sign), mag))
+            if op == 'Fmod':
+                bits = trunc
+            else:
+                trunc_zero = emit('Equal', mask(trunc, sign-1), u(0))
+                # Floor uses the divisor's sign. For a nonzero remainder
+                # of the opposite sign, add the divisor with one rounding.
+                adjust = emit('Equal', neg, u(sign))
+                t = emit('BitCast', trunc, to=T.DOUBLE)
+                shifted = emit('BitCast', arithmetic('Add', t, y, emit, lit), to=T.UINT64)
+                bits = emit('Where', trunc_zero, mask(b, sign),
+                            emit('Where', adjust, shifted, trunc))
         else:
             raise ValueError(f'unsupported DOUBLE arithmetic {op}')
-        nan = emit('Or', nan, emit('And', zero, infinite))
-        mag = emit('Where', zero, u(0), emit('Where', infinite, u(inf), pack(sig, exp)))
-        bits = emit('BitwiseOr', neg, mag)
+        if op in ('Mul', 'Div'):
+            nan = emit('Or', nan, emit('And', zero, infinite))
+            mag = emit('Where', zero, u(0), emit('Where', infinite, u(inf), pack(sig, exp)))
+            bits = emit('BitwiseOr', neg, mag)
     return emit('BitCast', emit('Where', nan, u(inf | (one >> 1)), bits), to=T.DOUBLE)
 
 

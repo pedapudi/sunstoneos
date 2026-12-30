@@ -230,7 +230,7 @@ def cast(x, src, dst, attrs, emit, lit):
 DOUBLE_ARITHMETIC = frozenset({'Add', 'Sub', 'Mul', 'Div'})
 DOUBLE_MATH = frozenset({'Log', 'Exp', 'Log1p', 'Expm1'})
 DOUBLE_OPS = DOUBLE_ARITHMETIC | DOUBLE_MATH | {
-    'Abs', 'Neg', 'IsNaN', 'IsInf', 'Where',
+    'Mod', 'Abs', 'Neg', 'IsNaN', 'IsInf', 'Where',
     'Equal', 'Less', 'LessOrEqual', 'Greater', 'GreaterOrEqual',
 }
 
@@ -259,6 +259,14 @@ def double(op, args, attrs, emit, lit):
         if pos or neg:
             return emit('Equal', b, u(inf if pos else sign | inf))
         return emit('Less', b, u(0))
+    if op == 'Mod':
+        if set(attrs) - {'fmod'}:
+            raise ValueError('unsupported Mod attribute')
+        fmod = attrs.get('fmod', 0)
+        if fmod not in (0, 1):
+            raise ValueError('expected binary Mod fmod flag')
+        from fp64 import arithmetic
+        return arithmetic('Fmod' if fmod else 'Mod', *args, emit, lit)
     if attrs:
         raise ValueError(f'unsupported {op} attribute')
     if op in DOUBLE_ARITHMETIC:

@@ -1882,6 +1882,11 @@ else:
         compile_sequence(model, None, work / 'npucc', path)
         assert emulate(path, work / 'npucc', {}) == {'y': b''}
         assert 'NPU_MODEL_SLOTS = 0' in model_header(path) and not (path / 'models.region').exists()
+        with np.testing.assert_raises_regex(ValueError, 'overridable'):
+            g = helper.make_graph([node('Pad', ['x', 'pads'], ['y'])], 'defaults',
+                                  [info('x', 1, [3]), info('pads', 7, [2])], [info('y', 1, [0])],
+                                  [helper.make_tensor('pads', 7, [2], [-1, -2])])
+            compile_sequence(helper.make_model(g), None, work / 'npucc', d / 'empty-defaults')
         model.graph.input[0].type.tensor_type.shape.dim[0].dim_value = 2
         with np.testing.assert_raises(InferenceError):
             compile_sequence(model, None, work / 'npucc', d / 'wrong-empty')
@@ -1894,6 +1899,8 @@ else:
         compile_sequence(helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)]), None, work / 'npucc', path)
         data = np.arange(5, dtype='<f4').tobytes()
         assert emulate(path, work / 'npucc', {'x': data}) == dict(a=data[:8], b=b'', c=data[8:])
+        with np.testing.assert_raises_regex(ValueError, 'outside the compiled plan'):
+            emulate(path, work / 'npucc', dict(x=data, sizes=np.array([1, 1, 3], '<i8')))
 
         a = np.arange(48, dtype='<f4').reshape(2, 3, 2, 1, 1, 2, 2)
         i = np.full((2, 1, 2, 1, 1, 2, 2), -1, '<i8')
@@ -1930,6 +1937,18 @@ else:
         compile_sequence(model, None, work / 'npucc', d / 'double-ops', fuse=True)
         assert emulate(d / 'double-ops', work / 'npucc', dict(a=a, b=b), steps=500000) == {
             k: v.tobytes() for k, v in expected.items()}
+
+        # A rounded quotient loses the low bits when the exponents are far apart.
+        a = np.array([-5., 6., -0., np.finfo('d').max, 3.], '<f8')
+        b = np.array([2., -3., 1., 3*5e-324, -np.inf], '<f8')
+        ops = [node('Mod', ['a', 'b'], ['r'], fmod=1), node('Mod', ['a', 'b'], ['s'])]
+        graph = helper.make_graph(ops, 'remainder', [info(k, 11, a.shape) for k in 'ab'],
+                                  [info(k, 11, a.shape) for k in 'rs'])
+        if defs.onnx_opset_version() >= 28:
+            model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 28)])
+            compile_sequence(model, None, work / 'npucc', d / 'mod64', fuse=True)
+            assert emulate(d / 'mod64', work / 'npucc', dict(a=a, b=b), steps=500000) == {
+                'r': np.fmod(a, b).tobytes(), 's': np.remainder(a, b).tobytes()}
 
         # A second register batch must resume after the previous tie.
         # Keep indices public while the gather uses them to read both words.

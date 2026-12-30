@@ -50,7 +50,8 @@ enum expression_op { EX_ADD, EX_SUB, EX_MUL, EX_MIN, EX_MAX, EX_FLOOR, EX_NEG, E
                      EX_CEIL, EX_SIGN, EX_GT, EX_LT, EX_GE, EX_LE, EX_EQ, EX_NE, EX_WHERE,
                      EX_DIV, EX_SQRT, EX_RSQRT, EX_RECIPROCAL, EX_EXP, EX_LOG, EX_ERF, EX_SIN, EX_COS, EX_TAN,
                      EX_AND, EX_OR, EX_XOR, EX_SHL, EX_SHR, EX_NOT, EX_MOD, EX_FMOD, EX_DIV_RN,
-                     EX_ISNAN, EX_ISINF, EX_ISPOSINF, EX_ISNEGINF, EX_POW, EX_FLOOR_MOD, EX_CLZ, EX_COUNT };
+                     EX_ISNAN, EX_ISINF, EX_ISPOSINF, EX_ISNEGINF, EX_POW, EX_FLOOR_MOD, EX_CLZ,
+                     EX_MODSHIFT, EX_COUNT };
 static inline int expression_classifies(unsigned op)
 {
     return op >= EX_ISNAN && op <= EX_ISNEGINF;
@@ -62,7 +63,11 @@ static inline int expression_remainder_op(unsigned op)
 static inline int expression_has_b(unsigned op)
 {
     return op <= EX_MAX || (op >= EX_GT && op <= EX_DIV) || (op >= EX_AND && op <= EX_SHR) ||
-           expression_remainder_op(op) || op == EX_DIV_RN || op == EX_POW;
+           expression_remainder_op(op) || op == EX_DIV_RN || op == EX_POW || op == EX_MODSHIFT;
+}
+static inline int expression_has_c(unsigned op)
+{
+    return op == EX_WHERE || op == EX_MODSHIFT;
 }
 static inline int expression_comparison(unsigned op)
 {

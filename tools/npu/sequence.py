@@ -1270,7 +1270,7 @@ def _expression_views(cmd, dims, sources):
 
 
 def _empty_outputs(model):
-    """Prove empty results from inputs, independently of the declared outputs."""
+    """Infer empty results from the specialized inputs and node semantics."""
     from copy import deepcopy
     from numeric import CODES
     from onnx import TensorProto, checker, helper, shape_inference
@@ -1304,10 +1304,8 @@ def _empty_outputs(model):
     from import_onnx import _shape_parameters, bind_inputs
     version = model.opset_import[0].version
     fixed, _ = _shape_parameters(g, version)
-    if fixed:
-        model = bind_inputs(model, fixed)
-        g = model.graph
-    proof = deepcopy(model)
+    specialized = bind_inputs(model, fixed) if fixed else model
+    proof = deepcopy(specialized)
     del proof.graph.value_info[:]
     for v in proof.graph.output:
         v.ClearField('type')
@@ -1331,7 +1329,7 @@ def _empty_outputs(model):
         empty[v.name] = dict(shape=dims, onnx_type=TensorProto.DataType.Name(t.elem_type))
     if not empty:
         return model, {}
-    result = deepcopy(model)
+    result = specialized if fixed else deepcopy(model)
     g = result.graph
     from import_onnx import _new_nodes
     nodes, _, literal, emit = _new_nodes(g)
@@ -1411,6 +1409,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     if directory.exists():
         raise ValueError('choose a new sequence directory')
     original = model.graph
+    if {t.name for t in original.initializer}.intersection(v.name for v in original.input):
+        raise ValueError('overridable initializers are unsupported')
     model = inline_functions(model)
     scale_casts = {}
     private_ops, counts = {}, {}
@@ -1450,8 +1450,6 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         raise ValueError('cannot override annotated image formats')
     constants = {t.name: t for t in graph.initializer}
     inputs = {v.name: [] for v in graph.input}
-    if constants.keys() & inputs.keys():
-        raise ValueError('overridable initializers are unsupported')
     if formats is None and calibration is None:
         from conv_onnx import lower_windows
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
@@ -1809,6 +1807,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
 def emulate(directory, compiler, inputs, *, steps=None):
     """Run the emitted pack with raw input bytes by ONNX name, returning named output bytes."""
     plan = json.loads((directory / 'plan.json').read_text())
+    if extra := inputs.keys() - plan['inputs'].keys():
+        raise ValueError(f'inputs outside the compiled plan: {sorted(extra)}')
     empty = dict.fromkeys(plan.get('empty_outputs', {}), b'')
     if empty and not plan['outputs']:
         return empty

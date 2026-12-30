@@ -640,7 +640,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
                                              "ceil","sign","gt","lt","ge","le","eq","ne","where",
                                              "div","sqrt","rsqrt","reciprocal","exp","log","erf","sin","cos","tan",
                                              "and","or","xor","shl","shr","not","mod","fmod","div-rn",
-                                             "isnan","isinf","isposinf","isneginf","pow","floor-mod","clz"};
+                                             "isnan","isinf","isposinf","isneginf","pow","floor-mod","clz","modshift"};
         _Static_assert(sizeof names / sizeof *names == EX_COUNT, "expression names");
         unsigned inputs = number(a[1]), rank = number(a[2]), count = 0;
         if (!inputs || inputs > 8 || !rank || rank > 6 || rank + 3 >= (unsigned)n) return 0;
@@ -680,10 +680,10 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             while (op < EX_COUNT && strcmp(a[i], names[op])) ++op;
             ++i;
             int has_b = expression_has_b(op);
-            if (op == EX_COUNT || n-i < 1 + has_b + (op == EX_WHERE) || count == 256) return 0;
+            if (op == EX_COUNT || n-i < 1 + has_b + expression_has_c(op) || count == 256) return 0;
             unsigned x = number(a[i++]);
             unsigned y = has_b ? number(a[i++]) : x;
-            unsigned z = op == EX_WHERE ? number(a[i++]) : x;
+            unsigned z = expression_has_c(op) ? number(a[i++]) : x;
             if (x > UINT8_MAX || y > UINT8_MAX || z > UINT8_MAX) return 0;
             nodes[count++] = (struct shader_node){op,x,y,z};
         }

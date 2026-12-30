@@ -620,7 +620,8 @@ def checked_model(graph):
     int4 = getattr(onnx.TensorProto, 'INT4', -1)
     narrow = (any(t.data_type == int4 for t in graph.initializer) or
               any(v.type.tensor_type.elem_type == int4 for v in (*graph.input, *graph.value_info, *graph.output)))
-    result = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 21 if narrow else 19)])
+    opset = 21 if narrow else 20 if any(n.op_type == 'Gelu' for n in graph.node) else 19
+    result = helper.make_model(graph, opset_imports=[helper.make_opsetid('', opset)])
     onnx.checker.check_model(result, full_check=True)
     return result
 
@@ -674,6 +675,7 @@ FLOAT_OPS = {
     OP.LOG_SOFTMAX: ('LogSoftmax', tf.LogSoftmaxOptions, 1),
     OP.LEAKY_RELU: ('LeakyRelu', tf.LeakyReluOptions, 1),
     OP.HARD_SWISH: ('HardSwish', tf.HardSwishOptions, 1), OP.ELU: ('Elu', None, 1),
+    OP.GELU: ('Gelu', tf.GeluOptions, 1),
     OP.MINIMUM: ('Min', tf.MaximumMinimumOptions, 2), OP.MAXIMUM: ('Max', tf.MaximumMinimumOptions, 2),
     **dict.fromkeys(RELU_LIMITS, ('Relu', None, 1)),
     OP.GREATER: ('Greater', tf.GreaterOptions, 2), OP.LESS: ('Less', tf.LessOptions, 2),
@@ -874,6 +876,13 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                 if not math.isfinite(alpha):
                     raise ValueError('expected finite LeakyRelu alpha')
                 attrs['alpha'] = alpha
+        elif kind == OP.GELU:
+            in_t = g.Tensors(args[0]).Type()
+            if (aliases or in_t not in (tf.TensorType.FLOAT32, tf.TensorType.FLOAT16)
+                    or g.Tensors(results[0]).Type() != in_t or shape(g.Tensors(results[0])) != before):
+                raise ValueError('expected unquantized FLOAT32 or FLOAT16 Gelu with matching shape and type')
+            if opts and opts.Approximate():
+                attrs['approximate'] = 'tanh'
         elif kind in IMAGE or transposed:
             strides = [opts.StrideH(), opts.StrideW()]
             pad = opts.Padding()

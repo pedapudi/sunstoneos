@@ -95,7 +95,7 @@ NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
 for floats. Refreshing the affected cases raised matches from 1,173 to
-1,458. The compiler rejected 111 cases. For variable outputs compare
+1,463. The compiler rejected 106 cases. For variable outputs compare
 the returned shape and values, allowing spare capacity in the device
 buffer. All 11 NonMaxSuppression cases matched through both emulators.
 All eleven LogCumSumExp cases passed, including NaN prefixes. Four BF16
@@ -132,6 +132,15 @@ a 2×3 DOUBLE-to-FLOAT Cast reported FP32 input in `nbg_meta.json`.
 The binary consumed 12 bytes of FP16. A UINT64 product used INT32 ports.
 Both graphs decoded, but only the Cast passed the loader. Decoding
 alone does not establish that a graph can run.
+
+Of 13 previously rejected ONNX node cases, the pinned compiler imported
+only `test_mod_mixed_sign_float64`. Its binary consumed 12 bytes per
+six-element operand instead of the source's 48. On [3-1](evidence/npu.jsonl)
+(`1798632961038462815-057253ed`), native floor and truncating remainders
+matched all 512 bytes from NumPy for 32 binary64 pairs, including signed
+zeros, infinities, subnormals and the maximum finite exponent gap. NaNs
+were canonicalized. The 94 graphs and 153 links took 853 µs in one run.
+That time has no same-precision SDK baseline.
 
 The native compiler built all twelve small source graphs that produced
 SDK binaries in this comparison. With one input set per graph, native

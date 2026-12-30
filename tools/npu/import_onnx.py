@@ -1204,7 +1204,7 @@ def _shape_parameters(graph, version):
         try:
             dims = shape(values[name])
             value = values[n.input[0]]
-            can_be_empty = op.startswith('Reduce') or op in ('Split', 'Reshape', 'ConstantOfShape')
+            can_be_empty = op.startswith('Reduce') or op in ('Split', 'Reshape', 'ConstantOfShape', 'Unpack')
             src = shape(value, allow_empty=can_be_empty)
             outputs = [shape(values[y], allow_empty=can_be_empty) for y in n.output]
         except (KeyError, ValueError):

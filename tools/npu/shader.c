@@ -1192,6 +1192,19 @@ static u32 *apply_sign(u32 *p, int wide, u32 dst, u32 sign)
     return if_negative(subtract_words(p, wide, DZ, dst), wide, dst, sign);
 }
 
+/* Subtract the divisor once if it fits. BIT retains the final borrow. */
+static u32 *reduce_once(u32 *p, int wide, u32 x)
+{
+    p = subtract_words(p, wide, x, D);
+    p = coordinate(p, CMP, BIT, x+wide, D+wide, -1);
+    p[-4] |= LT << 6;
+    literal(p-4, 1);
+    if (wide) p = word_if(p, EQ, BIT, x+1, DH, BORROW);
+    for (int i = 0; i <= wide; ++i)
+        p = word_if(p, EQ, x+i, BIT, DZ, TRIAL+i);
+    return p;
+}
+
 static u32 *integer_division(u32 *p, u32 start, unsigned format, unsigned op,
                              u32 dst, u32 a, u32 b)
 {
@@ -1230,18 +1243,7 @@ static u32 *integer_division(u32 *p, u32 start, unsigned format, unsigned op,
         literal(p-4, 31);
         p = coordinate(p, ADD, i, i, -1, BIT);
     }
-    p = subtract_words(p, wide, R, D);
-    p = coordinate(p, CMP, BIT, R+wide, D+wide, -1);
-    p[-4] |= LT << 6;
-    literal(p-4, 1);
-    if (wide) {
-        p = coordinate(p, MOV, BIT, RH, DH, BORROW);
-        p[-4] |= EQ << 6; /* Equal high words leave the low borrow decisive. */
-    }
-    for (int i = 0; i <= wide; ++i) {
-        p = coordinate(p, MOV, R+i, BIT, DZ, TRIAL+i);
-        p[-4] |= EQ << 6;
-    }
+    p = reduce_once(p, wide, R);
     if (op == EX_DIV) {
         p = coordinate(p, XOR, BIT, BIT, -1, -1);
         literal(p-4, 1);
@@ -1309,6 +1311,37 @@ static u32 *integer_power(u32 *p, u32 start, int wide, u32 dst, u32 a, u32 b)
     return coordinate(p, MOV, 4*dst, -1, -1, R);
 }
 
+/* Exact (m << d) % n for normalized 53-bit binary64 significands m, n
+ * and unsigned shift d (masked to 12 bits so the loop is bounded).
+ * Starts with MOV to t1.x (Q) so the decoder distinguishes it from
+ * integer_division (t0.w) and integer_power (t1.z). */
+static u32 *integer_modshift(u32 *code, u32 *p, u32 dst, u32 a, u32 b, u32 c)
+{
+    p = coordinate(p, MOV, Q, -1, -1, 4*a);
+    p = coordinate(p, MOV, D, -1, -1, 4*b);
+    p = word_imm(p, AND, COUNT, 4*c, 4095);
+    p = coordinate(p, MOV, QH, -1, -1, 4*(a+PAIR));
+    p = coordinate(p, MOV, DH, -1, -1, 4*(b+PAIR));
+    p = word_sub(p, COUNT, DZ, COUNT);
+    /* Both m and twice a reduced remainder are less than 2n. */
+    u32 *initial = p;
+    p = spatial_branch(p, EQ, DZ, DZ, 0);
+
+    u32 loop = (p-code)/4;
+    p = word_imm(p, ADD, COUNT, COUNT, 1);
+    p = word_imm(p, RSHIFT, BIT, Q, 31);
+    p = coordinate(p, ADD, QH, QH, -1, QH);
+    p = coordinate(p, ADD, QH, QH, -1, BIT);
+    p = coordinate(p, ADD, Q, Q, -1, Q);
+
+    initial[3] |= (p-code)/4 << 7;
+    p = reduce_once(p, 1, Q);
+    p = spatial_branch(p, NE, COUNT, DZ, loop);
+
+    p = coordinate(p, MOV, 4*(dst+PAIR), -1, -1, QH);
+    return coordinate(p, MOV, 4*dst, -1, -1, Q);
+}
+
 static int division(unsigned op)
 {
     return op == EX_DIV || op == EX_MOD || op == EX_FMOD;
@@ -1326,6 +1359,7 @@ static unsigned division_prefix(unsigned format)
 static unsigned integer_length(unsigned format, unsigned op)
 {
     if (op == EX_CLZ) return format == EX_U64 ? 12 : 0;
+    if (op == EX_MODSHIFT) return format == EX_U64 ? 23 : 0;
     if (op == EX_POW) return format == EX_I64 ? 25 : format == EX_I32 ? 10 : 0;
     if (division(op)) {
         unsigned sign = expression_signed(format), wide = expression_wide(format);
@@ -1664,14 +1698,14 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
         if (n.op >= EX_COUNT || (format == EX_F16 && n.op > EX_RELU) ||
             n.a >= inputs + i || n.b >= inputs + i || n.c >= inputs + i ||
             (!expression_has_b(n.op) && n.b != n.a) ||
-            (n.op != EX_WHERE && n.c != n.a)) return 0;
+            (!expression_has_c(n.op) && n.c != n.a)) return 0;
         /* A materialized mask is a zero/one input. An internal one
          * comes from SET or CMP, with the same representation. */
         if (format != EX_BOOL && n.op == EX_WHERE && n.a >= inputs &&
             !expression_comparison(nodes[n.a-inputs].op) && !expression_classifies(nodes[n.a-inputs].op)) return 0;
         if (expression_integer(format)) {
             if (!integer_code[n.op] && !expression_comparison(n.op) && !division(n.op) &&
-                n.op != EX_POW && n.op != EX_CLZ) return 0;
+                n.op != EX_POW && n.op != EX_CLZ && n.op != EX_MODSHIFT) return 0;
             if (format == EX_BOOL && !expression_comparison(n.op) && n.op != EX_WHERE &&
                 n.op != EX_AND && n.op != EX_OR && n.op != EX_XOR && n.op != EX_NOT) return 0;
             unsigned length = integer_length(format, n.op);
@@ -1746,6 +1780,8 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
                 p = integer_division(p, (p-code)/4, format, n.op, dst, reg[n.a], reg[n.b]) - 4;
             else if (n.op == EX_POW)
                 p = integer_power(p, (p-code)/4, wide, dst, reg[n.a], reg[n.b]) - 4;
+            else if (n.op == EX_MODSHIFT)
+                p = integer_modshift(code, p, dst, reg[n.a], reg[n.b], reg[n.c]) - 4;
             else if (wide) p = wide_alu(p, format, n.op, dst, reg[n.a], reg[n.b], reg[n.c], n.a >= inputs);
             else p = integer_alu(p, format, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
         }
@@ -3105,6 +3141,8 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
         case FLOOR: kind = EX_FLOOR; break;
         case MOV:
             if (integer && (p[0] >> 23 & 15) == 4) kind = EX_POW; /* R = 1 in t1.z */
+            else if (format == EX_U64 && (p[0] >> 16 & 15) == 1 && (p[0] >> 23 & 15) == 1)
+                kind = EX_MODSHIFT; /* Q = a in t1.x */
             else if (integer && (p[0] >> 23 & 15) == 8) {
                 /* Only the divider starts with a count in t0.w. Div
                  * appends a quotient bit. Signed Mod tests r != 0. */
@@ -3161,7 +3199,11 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
             /* The first instruction identifies the sources. DIV uses
              * slots 1 and 2. Most unary instructions use slot 2.
              * Relu, wide/floating Sign, Exp and the trig functions use slot 0. */
-            if (integer && (division(kind) || kind == EX_POW)) {
+            if (kind == EX_MODSHIFT) {
+                x = c;
+                b = value[program[16+12] >> 4];
+                c = value[program[32+5] >> 4];
+            } else if (integer && (division(kind) || kind == EX_POW)) {
                 x = value[program[16+12] >> 4];
                 c = value[program[32+12] >> 4];
             } else if (expression_remainder_op(kind)) c = value[program[16+5] >> 4];
@@ -3173,7 +3215,7 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
             int slot2 = kind <= EX_SUB || division(kind) || kind == EX_FLOOR_MOD || kind == EX_POW ||
                         kind == EX_DIV_RN || (kind >= EX_AND && kind <= EX_SHR);
             y = slot2 ? c : expression_has_b(kind) ? b : x;
-            z = kind == EX_WHERE ? c : x;
+            z = expression_has_c(kind) ? c : x;
         }
         nodes[count] = (struct shader_node){kind,x,y,z};
         bytes -= length;
