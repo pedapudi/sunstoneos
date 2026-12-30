@@ -29,6 +29,9 @@ an empty home directory and cache. The LiteRT importer used the
 standard Python dependencies. The emulator and board matched all
 204 reference bytes. The same build reproduced the ONNX detector's
 four files byte for byte. Neither build used a container or the SDK.
+The instruction emulator later replayed both the 293-graph Lightning and
+296-graph Thunder packs. Each matched all 204 reference bytes on that
+portrait, including execution through byte lookups and bilinear resize.
 The 2 MiB saving is measurable. These individual timings establish
 no speedup. One photograph checks arithmetic and wiring only.
 
@@ -59,6 +62,11 @@ against both references. Maximum errors against ONNX Runtime were
 0.003103 for logits (limit 1/256), 0.000602 for offsets (1/1024) and
 0.000015 for features (1/32768). All 200 decisions agreed. This single
 page checks execution and numerical agreement only.
+
+Instruction replay of the same 298 graphs also matched all 3,456,000
+feature values from graph emulation. Of the 400 head values, 399 differed.
+Maximum absolute differences from ONNX Runtime were 0.003046 for logits
+and 0.000659 for offsets, rounded up. All 200 decisions agreed.
 
 On the same page the host emulator released each intermediate after
 its last reader. Peak resident memory fell from 204,448 to 82,464 KiB

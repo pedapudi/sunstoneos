@@ -1,9 +1,10 @@
-/* Direct packet emulator for byte average-pool SP dispatches.
+/* Direct packet emulator for byte reduction and lookup SP dispatches.
  * Decodes load-state packets, SP program pairs, patches and descriptors
  * directly from the NBG binary without calling the compiler or checking names. */
 #include "nbg_model.h"
 #include "nbg_pointwise.h"
 #include "sp.h"
+#include "activation.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -341,6 +342,64 @@ static int execute_pair(const struct reduce_pass *r, const struct store_pass *s,
         out[s->out_off + (uint64_t)ch * s->out_plane_stride] = code;
     }
     return 1;
+}
+
+/* The byte activation stream reads an unsigned code into R5. The
+ * descriptor supplies R4=256 and R6=1/256. At these exact knots the
+ * interpolation table is an array of output codes, including signed IO. */
+int lookup_binary(const struct nbg_model *m, const void *input, void *output, uint32_t steps)
+{
+    struct nbg_tensor x, y;
+    struct nbg_span nn, table;
+    struct nbg_operation op;
+    if (m->header.input_count != 1 || m->header.output_count != 1 ||
+        m->header.pool_bytes || m->header.nn_bytes != 192 ||
+        !nbg_model_operation(m, 0, &op) || op.kind != 0xffff ||
+        !nbg_model_tensor(m, NBG_INPUT, 0, &x) || !nbg_model_tensor(m, NBG_OUTPUT, 0, &y) ||
+        (x.format != 2 && x.format != 3) || (y.format != 2 && y.format != 3) ||
+        !x.logical_bytes || y.logical_bytes != x.logical_bytes || steps < x.logical_bytes ||
+        !nbg_model_section(m, NBG_NN, &nn) ||
+        !nbg_model_table(m, NBG_COEFF_TABLE, 0, &table) || table.bytes != 4 * ACT_WORDS ||
+        load_u32(table.data + 4096) != 0x22000000u) return 0;
+    uint8_t codes[256];
+    for (unsigned i = 0; i < 256; ++i) {
+        float v = activation_unpack(load_u32(table.data + 4 * (768 + i)));
+        if (!(v >= 0 && v <= 255) || v != (uint8_t)v) return 0;
+        codes[i] = (uint8_t)v;
+    }
+    uint32_t at = 0;
+    for (uint32_t i = 1; i < m->header.operation_count; ++i) {
+        struct nbg_span state;
+        struct sp_state st;
+        if (!nbg_model_operation(m, i, &op) || op.kind != 6 || op.patch_count != 4 ||
+            ((uint64_t)op.index + 1) * 192 > nn.bytes ||
+            !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &state) ||
+            !decode_sp_state(state, 1, &st)) return 0;
+        /* One loop, nine delay/flush cycles, lookup, multiply-add and move. */
+        if (st.lo[0] != 0x10000 || st.lo[1] != 0x909 || st.lo[2] != 0x400 ||
+            st.lo[3] != 0x15621240 || st.hi[0] || st.hi[1] || st.hi[2] ||
+            st.hi[3] != 0x11015) return 0;
+        uint32_t d[48];
+        memcpy(d, nn.data + (size_t)op.index * sizeof d, sizeof d);
+        uint32_t w = d[1] >> 6 & 8191, h = d[1] >> 19, n = w * h;
+        if (!n || n > x.logical_bytes - at || d[0] != 0x80100046 || (d[1] & 63) ||
+            d[3] != d[1] || (d[4] & 0x3ffff) != 0x4001 ||
+            d[16] != ((n << 16) | w) || d[17] != w || d[23] != 0x0e000002 ||
+            d[27] != (0x80015000u | st.slot << 4) || d[29] != 0x3b800000) return 0;
+        const uint32_t dest[] = {st.desc_patch_off, 24, 28, 20};
+        const uint32_t source[] = {0, 1, 2, 5};
+        for (unsigned j = 0; j < 4; ++j) {
+            struct nbg_patch p;
+            int io = j == 1 || j == 2;
+            if (!nbg_model_patch(m, op.first_patch + j, &p) || p.index || p.kind != (j != 0) ||
+                p.destination != dest[j] || p.source != source[j] || p.transformed != !io ||
+                p.source_offset != (io ? at : 0) || p.high_mask || p.high_destination || p.destination_base)
+                return 0;
+        }
+        for (uint32_t end = at + n; at < end; ++at)
+            ((uint8_t *)output)[at] = codes[((const uint8_t *)input)[at]];
+    }
+    return at == x.logical_bytes;
 }
 
 int mean_binary(const struct nbg_model *m, const void *input, void *output, uint32_t steps)

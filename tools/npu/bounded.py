@@ -82,7 +82,7 @@ def lower(model, private_ops):
             if x_type not in TYPES:
                 continue
             rank, total = len(dims), math.prod(dims)
-            if total >= 2**31 or rank * total * 8 >= 2**32:
+            if rank * total * 8 >= 2**32:
                 continue
             if not _is_dynamic_output(outputs[y], 2, 1, {0: rank}, T.INT64):
                 continue
@@ -115,8 +115,9 @@ def lower(model, private_ops):
                 fixed = {i: d for i, d in enumerate(dims) if i != axis}
             capacity = min(axis_len, cdims[0])
             itemsize = helper.tensor_dtype_to_np_dtype(x_type).itemsize
-            if capacity >= 2**31 or outer * capacity * inner * itemsize >= 2**32:
-                continue
+            # Compaction stores a 32-bit index per candidate in one image.
+            if max(4, outer * inner * itemsize) * capacity >= 2**32:
+                raise ValueError('selection exceeds the 32-bit device address space')
             if not _is_dynamic_output(outputs[y], expected_rank, dyn_axis, fixed, x_type):
                 continue
             out_shape = [capacity] if axis is None else [*dims[:axis], capacity, *dims[axis + 1:]]
@@ -128,8 +129,6 @@ def lower(model, private_ops):
     result = deepcopy(model)
     result.ir_version = max(result.ir_version, 4)
     rg = result.graph
-    constants = ({t.name for t in rg.initializer}
-                 | {n.output[0] for n in rg.node if n.op_type == 'Constant' and n.output})
     from import_onnx import _new_nodes
     nodes, fresh, literal, emit = _new_nodes(rg)
     out_map = {v.name: v for v in rg.output}
@@ -147,7 +146,7 @@ def lower(model, private_ops):
         return emit('Slice', src, vector([start]), vector([end]), vector([axis]), dst=dst)
 
     def compact_indices(mask_1d, count_name):
-        """Return (selected_indices, idx_dtype) in stable ascending order with exact UINT32 scalar count."""
+        """Return ascending INT32 indices and emit their UINT32 count."""
         flag = emit('Cast', mask_1d, to=T.INT32)
         if version >= 13:
             count = emit('ReduceSum', flag, vector([0]), keepdims=0)
@@ -227,7 +226,7 @@ def lower(model, private_ops):
                     slice_axis(src, 0, 1, gather_axis, dst=y)
                 continue
             selected = compact_indices(mask_1d, count_name)
-            if x in constants and x_type in (T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL):
+            if x_type in (T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL):
                 gathered = emit('Gather', emit('Cast', src, to=T.INT32), selected, axis=gather_axis)
                 emit('Cast', gathered, to=x_type, dst=y)
             else:

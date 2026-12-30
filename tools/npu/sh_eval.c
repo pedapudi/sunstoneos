@@ -659,9 +659,12 @@ int sh_run(const u32 *code, size_t instructions, const u32 *state, size_t words,
             p += 8;
             continue;
         }
-        if ((p[0] & 0xfffffc00u) == 0x0804d800u && !seen_setup && d - p >= 6) {
+        if ((p[0] & 0xfffffc00u) == 0x0804d800u && d - p >= 6) {
             u32 index = p[0] - 0x0804d800u;
-            if (index % 4 || index / 4 >= UNIFORMS || p[5] != 0x18000000u || k.present[index / 4])
+            /* The loader replaces the final resize packet's pad with a NOP. */
+            int late = seen_setup && d - p == 6 && p[5] == 0xdeadbeef;
+            if (index % 4 || index / 4 >= UNIFORMS ||
+                (!late && p[5] != 0x18000000u) || k.present[index / 4])
                 return 0;
             k.present[index / 4] = 0xf;
             memcpy(k.uniform[index / 4], p + 1, sizeof(vec));

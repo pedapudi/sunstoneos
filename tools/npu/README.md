@@ -18,7 +18,7 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 The compiler and emulator need no container. For instruction-level checks,
 `npucc emulate-binary STEPS FILE [OFFSET BYTES]` reads native shaders,
 transfers and bindings directly from a graph or a region slice. It also
-decodes image descriptors, byte mean and average pooling, and checks the
+decodes image descriptors, byte lookups, mean and average pooling, and checks the
 five stream-processor programs for Softmax. Convolution and Softmax share
 arithmetic with the graph emulator. Supply the same input bytes as `emulate`
 and a positive budget per dispatch in instructions, cells or multiply-adds. It fails on an

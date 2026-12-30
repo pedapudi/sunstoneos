@@ -1167,6 +1167,7 @@ def _literal_ports(graph, constants, values):
     Keep the initializer for readers that embed the same value directly.
     """
     from onnx import TensorProto, helper
+    from import_onnx import CONCAT_INPUTS
 
     aliases = {}
 
@@ -1215,7 +1216,8 @@ def _literal_ports(graph, constants, values):
                 n.op_type = 'ScatterElements'
                 n.attribute.append(helper.make_attribute('axis', axis))
         # Gather accepts embedded indices. Byte lookups also embed their table.
-        if n.op_type in ('GatherND', 'GatherElements', 'ScatterND', 'ScatterElements'):
+        if (n.op_type in ('GatherND', 'GatherElements', 'ScatterND', 'ScatterElements') or
+                (n.op_type == 'Concat' and len(n.input) > CONCAT_INPUTS)):
             for i, x in enumerate(n.input):
                 if x in constants:
                     n.input[i] = alias(x)

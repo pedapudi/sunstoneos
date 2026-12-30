@@ -219,6 +219,8 @@ def _lower_one(graph, idx):
                              emit('Greater', inter, zero_f))
             union = emit('Sub', emit('Add', w_area, area), inter)
             iou = emit('Div', inter, emit('Where', pos_inter, union, one_f))
+            # A rounded-down ratio can cross the strict overlap threshold.
+            nodes[-1].metadata_props.add(key='sunstone.rounding', value='nearest')
             overlap = emit('And', pos_inter, emit('Greater', iou, iou_thresh))
             is_winner = emit('Equal', box_ids, emit('Reshape', best, literal((batches, classes, 1))))
             keep = emit('Not', emit('Or', is_winner, overlap))

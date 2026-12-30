@@ -352,6 +352,7 @@ assert run('emulate', graph, data=pixels.tobytes()) == pixels.repeat(2, axis=0)[
 # Half-pixel samples at -0.5 and 0.5 round away from zero.
 graph.write_bytes(run('compile', 'bilinear-i8', 2, 1, 1, 4, 2, 1, 0))
 assert run('emulate', graph, data=b'\xff\x01') == b'\xff\xff\x01\x01' * 2
+assert run('emulate-binary', 5000, graph, data=b'\xff\x01') == b'\xff\xff\x01\x01' * 2
 
 # Pooling rounds raw codes away at half ties. Check the SP boundary
 # and a larger plane with a partial final DP16 load.
@@ -1175,6 +1176,9 @@ from sequence import _combine, _lower, _ports
 # A long flat vector dispatches as planes. No folded dimension may leak
 # into the physical link, including unused size fields.
 lut = run('compile', 'lookup', 'i8', 1, 0, 'i8', 1, 0, 65536, data=bytes(range(256)))
+graph.write_bytes(lut)
+assert run('emulate-binary', 65536, graph, data=bytes(range(256))*256) == bytes(range(256))*256
+run('emulate-binary', 65535, graph, data=bytes(65536), reject=True)
 mul = run('compile', 'mul-i8-q31', 'shape', 65536, 1, 0, 1, 0, 1, 0)
 ports = _ports(work / 'npucc', [lut, mul], [['x', 't'], ['t', 'b', 'y']])
 assert ports['y']['rank'] == '1' and ports['y']['sizes'] == '65536,1,1,1,1,1'
