@@ -102,8 +102,27 @@ def slices(graph, constants, values):
     """Split has one read per result. Keep all axes until transfer planning."""
     if not any(n.op_type in ('Split', 'Slice') for n in graph.node):
         return
-    nodes = []
+    nodes, empty = [], {}
+    protected = {v.name for v in graph.output}
+    protected.update(a.tensor_name for a in graph.quantization_annotation)
+    protected.update(p.value for a in graph.quantization_annotation for p in a.quant_parameter_tensor_names)
     for n in graph.node:
+        if empty and any(x in empty for x in n.input):
+            # A private zero-width Split contributes no bytes to a join
+            # along its own axis. No other consumer may lose an input.
+            axis = next((a.i for a in n.attribute if a.name == 'axis'), None)
+            for x in n.input:
+                if x in empty:
+                    split, rank = empty[x]
+                    if (n.op_type != 'Concat' or axis is None or not -rank <= axis < rank
+                            or axis % rank != split):
+                        raise ValueError('unsupported empty split consumer')
+            n.input[:] = [x for x in n.input if x not in empty]
+            if not n.input:
+                raise ValueError('empty concatenation')
+            if len(n.input) == 1:
+                n.op_type = 'Identity'
+                del n.attribute[:]
         if n.op_type not in ('Split', 'Slice'):
             nodes.append(n)
             continue
@@ -124,11 +143,22 @@ def slices(graph, constants, values):
             if not -rank <= axis < rank:
                 raise ValueError('split axis outside input rank')
             axis %= rank
-            sizes = [shape(values[y])[axis] for y in n.output]
+            sizes = []
+            for y in n.output:
+                dims = values[y].type.tensor_type.shape.dim
+                if (len(dims) == rank and dims[axis].HasField('dim_value') and dims[axis].dim_value == 0
+                        and y not in protected and all(d.HasField('dim_value') for d in dims)
+                        and tuple(d.dim_value for d in dims) == src[:axis] + (0,) + src[axis+1:]):
+                    empty[y] = axis, rank
+                    sizes.append(0)
+                else:
+                    sizes.append(shape(values[y])[axis])
             if sum(sizes) != src[axis] or attrs.get('split', sizes) != sizes:
                 raise ValueError('split outputs must partition the input axis')
             start = [0] * rank
             for y, size in zip(n.output, sizes):
+                if not size:
+                    continue
                 if shape(values[y]) != src[:axis] + (size,) + src[axis+1:]:
                     raise ValueError('split changed a non-split axis')
                 nodes.append(helper.make_node('Slice', [x], [y], starts=start, steps=[1]*rank))
@@ -307,7 +337,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
         return [['compile', n.op_type.lower(), *map(str, a), 'x', *map(str, b), 'f16']], None
     if not graph.input or (n.op_type not in _VIEWS and n.op_type not in REDUCTIONS
                            and n.op_type not in ('Gather', 'GatherND', 'GatherElements', 'Slice', 'Expand',
-                                                 'Cast', 'BitCast', 'Concat', 'CumSum', 'TopKIndices',
+                                                 'Cast', 'BitCast', 'Concat', 'CumSum', 'CumProd', 'TopKIndices',
                                                  'ScatterND', 'ScatterElements')):
         return
     x, y = graph.input[0], graph.output[0]
@@ -388,18 +418,18 @@ def typed(graph, ranges, formats, conversions, operands, version):
         return transform(graph, ranges, fmt), None
     if len(graph.node) != 1:
         return
-    if n.op_type == 'CumSum' and fmt in ('f16', 'bf16', 'f32', 'i32', 'u32', 'i64', 'u64'):
+    if n.op_type in ('CumSum', 'CumProd') and fmt in ('f16', 'bf16', 'f32', 'i32', 'u32', 'i64', 'u64'):
         arg = next((t for t in graph.initializer if t.name == n.input[1]), None)
         if len(graph.input) != 1 or arg is None or arg.dims or arg.data_type not in (T.INT32, T.INT64):
-            raise ValueError('expected a constant scalar INT32 or INT64 CumSum axis')
+            raise ValueError('expected a constant scalar INT32 or INT64 scan axis')
         dims, axis = shape(x), numpy_helper.to_array(arg).item()
         attrs = {a.name: a.i for a in n.attribute}
         reverse, exclusive = attrs.get('reverse', 0), attrs.get('exclusive', 0)
         if (not -len(dims) <= axis < len(dims) or shape(y) != dims
                 or reverse not in (0, 1) or exclusive not in (0, 1)):
-            raise ValueError('invalid CumSum axis, shape or flags')
+            raise ValueError('invalid scan axis, shape or flags')
         acc = 'f32' if fmt in ('f16', 'bf16') else fmt
-        scan = ['compile', 'cumsum', acc, *map(str, (axis % len(dims), reverse, exclusive, *dims))]
+        scan = ['compile', n.op_type.lower(), acc, *map(str, (axis % len(dims), reverse, exclusive, *dims))]
         if acc != fmt:
             return [['compile', 'cast', fmt, 'f32', *map(str, dims)], scan,
                     ['compile', 'cast', 'f32', fmt, *map(str, dims)]], None
@@ -633,7 +663,7 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
         return
     allowed = _HALF if fmt == 'f16' else _FULL if fmt == 'f32' else _LOGIC if fmt == 'bool' else _INT_OPS
     if fmt in _WIDE:
-        allowed = allowed - {'Mul', 'BitShift', 'Abs', 'Relu', 'Sign', 'Neg'}
+        allowed = allowed - {'BitShift', 'Abs', 'Relu', 'Sign', 'Neg'}
     limit = 5 if fmt in _WIDE else 10
     if first.op_type not in allowed:
         return
@@ -783,7 +813,7 @@ _WINDOWS = {'MaxRoiPool', 'Conv', 'ConvTranspose', 'AveragePool', 'MaxPool', 'Lp
             'Pad', 'CenterCropPad', 'Col2Im', 'LRN'}
 _NORMALIZE = {'BatchNormalization', 'InstanceNormalization', 'MeanVarianceNormalization',
               'LayerNormalization', 'RMSNormalization', 'GroupNormalization', 'LpNormalization'}
-_INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile', 'Range', 'Compress', 'NonZero', 'EyeLike'}
+_INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile', 'Range', 'Compress', 'NonZero', 'EyeLike', 'Hardmax'}
 _TAPERS = {'HannWindow', 'HammingWindow', 'BlackmanWindow'}
 _COMPOSITES = _INDEXING | _TAPERS | _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
                           'Resize', 'Upsample', 'GridSample', 'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
@@ -1288,6 +1318,36 @@ def lower_math(model, scale_casts, byte):
 
         dims = shape(x)
         arg = n.input[1] if len(n.input) > 1 else ''
+        if op == 'Hardmax':
+            if version < 9:
+                raise ValueError('Hardmax requires opset 9 or later')
+            rank = len(dims)
+            if not rank or shape(y) != dims:
+                raise ValueError('Hardmax requires matching nonempty static shapes')
+            dtype = values[x].elem_type
+            if dtype != T.FLOAT or values[y].elem_type != dtype:
+                raise ValueError('Hardmax requires FP32, FP16 or BF16 tensors')
+            axis = a.get('axis', -1 if version >= 13 else 1)
+            if not (-rank if version >= 11 else 0) <= axis < rank:
+                raise ValueError('invalid Hardmax axis')
+            axis %= rank
+            flatten = version < 13 and axis + 1 < rank
+            work_dims = [math.prod(dims[:axis]), math.prod(dims[axis:])] if flatten else dims
+            work_axis = 1 if flatten else axis
+            size = work_dims[work_axis]
+            if size > 65535 or math.prod(work_dims) * 4 >= 2**32:
+                raise ValueError('Hardmax exceeds the coordinate or tensor address limit')
+            src = emit('Reshape', x, vector(work_dims)) if flatten else x
+            index = emit('Cast', emit('ArgMax', src, axis=work_axis, keepdims=1), to=T.INT32)
+            coords = vector(range(size), T.INT32)
+            if work_axis + 1 < len(work_dims):
+                coords = emit('Reshape', coords, vector([size] + [1] * (len(work_dims) - work_axis - 1)))
+            mask = emit('Equal', index, coords)
+            if flatten:
+                emit('Reshape', emit('Cast', mask, to=dtype), vector(dims), dst=y)
+            else:
+                emit('Cast', mask, to=dtype, dst=y)
+            return
         if op == 'Range':
             # Limit determines only the length. Start and delta still
             # determine every sample of the declared output.

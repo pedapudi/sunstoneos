@@ -149,8 +149,8 @@ enum { SCAN_STATE_WORDS = 6 + 6*6 + 8 + 74 };
 uint32_t shader_slice(uint32_t cell, uint32_t inner, uint32_t length, uint32_t outer, unsigned axis,
                       uint32_t first, uint32_t count, int32_t step, uint32_t *code, uint32_t *state);
 uint32_t shader_scan(unsigned format, uint32_t count, const uint32_t *sizes, unsigned axis,
-                           unsigned reverse, unsigned exclusive, uint32_t rows, uint32_t inner,
-                           uint32_t *code, uint32_t *state);
+                     unsigned reverse, unsigned exclusive, unsigned product, uint32_t rows,
+                     uint32_t inner, uint32_t *code, uint32_t *state);
 
 enum { CAST_STATE_BYTES = (6 + 6*10 + 8 + 74)*4 };
 /* Unpacking and rounding between half and bfloat16 takes more than 16 instructions. */

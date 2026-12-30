@@ -1245,12 +1245,12 @@ static u32 *integer_division(u32 *p, u32 start, unsigned format, unsigned op,
 
 /* Multiply modulo the lane width. Only low*low carries into the
  * high word. Consume both high operands before overwriting either. */
-static u32 *word_product(u32 *p, int wide, int dst, int a, int b)
+static u32 *word_product(u32 *p, int high, int dst, int a, int b)
 {
-    if (wide) {
+    if (high) {
         p = coordinate(p, SP_HIGH, BORROW, a, b, -1);
-        p = coordinate(p, SP_MAD, BORROW, a+1, b, BORROW);
-        p = coordinate(p, SP_MAD, dst+1, a, b+1, BORROW);
+        p = coordinate(p, SP_MAD, BORROW, a+high, b, BORROW);
+        p = coordinate(p, SP_MAD, dst+high, a, b+high, BORROW);
     }
     return coordinate(p, MULLO, dst, a, b, -1);
 }
@@ -1310,6 +1310,7 @@ static unsigned integer_length(unsigned format, unsigned op)
     }
     if (expression_wide(format)) {
         if (op == EX_ADD || op == EX_SUB || op == EX_MIN || op == EX_MAX || expression_comparison(op)) return 5;
+        if (op == EX_MUL) return 4;
         if (op == EX_WHERE) return 3;
         if (op == EX_AND || op == EX_OR || op == EX_XOR || op == EX_NOT) return 2;
         return 0;
@@ -1382,6 +1383,7 @@ static u32 *integer_alu(u32 *p, unsigned format, unsigned op, u32 dst, u32 a, u3
 static u32 *wide_alu(u32 *p, unsigned format, unsigned op, u32 dst, u32 a, u32 b, u32 c)
 {
     u32 ah = a+PAIR, bh = b+PAIR, high = dst+PAIR;
+    if (op == EX_MUL) return word_product(p, 4*PAIR, 4*dst, 4*a, 4*b) - 4;
     if (op == EX_ADD || op == EX_SUB) {
         p = integer_alu(p, EX_U32, op, 1, a, b, 0) + 4;
         p = integer_alu(p, EX_U32, op == EX_ADD ? EX_LT : EX_GT, 2, 1, a, 0) + 4;
@@ -2241,13 +2243,14 @@ u32 shader_slice(u32 cell, u32 inner, u32 length, u32 outer, unsigned axis,
 }
 
 u32 shader_scan(unsigned format, u32 count, const u32 *sizes, unsigned axis,
-                      unsigned reverse, unsigned exclusive, u32 rows, u32 inner,
-                      u32 *code, u32 *state)
+                unsigned reverse, unsigned exclusive, unsigned product, u32 rows, u32 inner,
+                u32 *code, u32 *state)
 {
     enum { CELL = SP_BASE+1, INNER = SP_BASE+16, START, STEP, SPAN, PITCH = SP_BASE+23 };
     enum { SUM = 4, SAMPLE = 5 };
     u32 cell = expression_cell(format);
-    if (!cell || !count || count > UINT32_MAX / cell || (rows && (!inner || count % rows || rows % inner))) return 0;
+    if (!cell || !count || count > UINT32_MAX / cell || product > 1 ||
+        (rows && (product || !inner || count % rows || rows % inner))) return 0;
     if (!rows) {
         inner = 1;
         for (unsigned i = 0; i < axis; ++i) inner *= sizes[i];
@@ -2273,13 +2276,17 @@ u32 shader_scan(unsigned format, u32 count, const u32 *sizes, unsigned axis,
         p = coordinate(p, ADD, 0, 0, -1, SP_BASE+4*INPUT);
     }
     p = coordinate(p, ADD, 3, 0, -1, SPAN);
-    p = coordinate(p, MOV, 4*SUM, -1, -1, 2);
+    if (product) {
+        p = word_imm(p, MOV, 4*SUM, -1, 1);
+        if (format == EX_F32) p = coordinate(p, I2F, 4*SUM, 4*SUM, -1, -1);
+    } else p = coordinate(p, MOV, 4*SUM, -1, -1, 2);
     if (wide) p = coordinate(p, MOV, 4*(SUM+PAIR), -1, -1, 2);
 
     u32 loop = (p-code)/4;
     p = scan_io(p, INPUT, SAMPLE, wide);
     if (exclusive) p = scan_io(p, OUTPUT, SUM, wide);
-    if (wide) p = wide_alu(p, format, EX_ADD, SUM, SUM, SAMPLE, 0) + 4;
+    if (wide) p = wide_alu(p, format, product ? EX_MUL : EX_ADD, SUM, SUM, SAMPLE, 0) + 4;
+    else if (product) p = cast_op(p, format == EX_F32 ? MUL : MULLO, format == EX_F32 ? F32 : U32, SUM, SUM, SAMPLE, 0);
     else p = cast_op(p, ADD, format == EX_F32 ? F32 : U32, SUM, SUM, 0, SAMPLE);
     if (!exclusive && !rows) p = scan_io(p, OUTPUT, SUM, wide);
     shader_instruction(p, ADD, I32, 0, rows ? 1 : 3);
@@ -2288,6 +2295,7 @@ u32 shader_scan(unsigned format, u32 count, const u32 *sizes, unsigned axis,
     p = spatial_branch(p+4, NE, 0, 3, loop);
     if (rows) p = scan_io(p, OUTPUT, SUM, wide);
     u32 instructions = (p-code)/4;
+    if (instructions > 32) return 0;
     shader_grid_end(code, start, instructions);
     start[3] |= instructions << 7;
 
@@ -2842,6 +2850,10 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
         unsigned op = (a[0] & 63) | ((a[2] >> 16 & 1) << 6);
         switch (op) {
         case MUL: kind = (a[3] & 7) == UNIFORM ? EX_EXP : EX_MUL; break;
+        case SP_HIGH:
+            if (!expression_wide(format)) return 0;
+            kind = EX_MUL;
+            break;
         case RCP: kind = EX_RECIPROCAL; break;
         case RSQ: kind = EX_RSQRT; break;
         case SQRT: kind = EX_SQRT; break;

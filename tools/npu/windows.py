@@ -563,32 +563,29 @@ def _max_roi_pool(n, a, values, shape, view, emit, vector, lit, reduce):
     rounded = emit('Where', emit('Less', emit('Sub', mag, base), lit(0.5)), base, emit('Add', base, lit(1)))
     signed = emit('Where', emit('Less', coords, lit(0)), emit('Neg', rounded), rounded)
     bounds = emit('Cast', signed, to=T.INT32)
-    x1, y1, x2, y2 = (emit('Gather', bounds, vector([i], T.INT32), axis=1) for i in range(4))
+    # Widen before subtracting endpoints or scaling by the bin number.
+    x1, y1, x2, y2 = (emit('Cast', emit('Gather', bounds, vector([i], T.INT32), axis=1), to=T.INT64)
+                      for i in range(4))
 
-    zero_i, one_i = vector([0], T.INT32), vector([1], T.INT32)
+    zero_i, one_i = vector([0], T.INT64), vector([1], T.INT64)
 
     def imax(u, v):
         return emit('Where', emit('Less', u, v), v, u)
-
-    def imin(u, v):
-        return emit('Where', emit('Less', u, v), u, v)
 
     def axis_bins(start, end, dim, pool):
         extent = imax(emit('Add', emit('Sub', end, start), one_i), one_i)
         if pool == 1:
             lo, hi = start, emit('Add', start, extent)
         else:
-            p = vector([pool], T.INT32)
-            lo = emit('Add', start, emit('Div', emit('Mul', extent, vector(range(pool), T.INT32)), p))
-            hi = emit('Add', start, emit('Div', emit('Add', emit('Mul', extent, vector(range(1, pool + 1), T.INT32)),
-                                                     vector([pool - 1], T.INT32)), p))
-        limit = vector([dim], T.INT32)
-        lo = imin(imax(lo, zero_i), limit)
-        hi = imin(imax(hi, zero_i), limit)
-        valid = emit('Less', lo, hi)
-        # Clamped lo >= 0, so lo <= c < hi is equivalent to lo < c + 1 and c < hi.
-        ge_lo = emit('Less', view(lo, [count, pool, 1]), vector(range(1, dim + 1), T.INT32))
-        lt_hi = emit('Less', vector(range(dim), T.INT32), view(hi, [count, pool, 1]))
+            p = vector([pool], T.INT64)
+            lo = emit('Add', start, emit('Div', emit('Mul', extent, vector(range(pool), T.INT64)), p))
+            hi = emit('Add', start, emit('Div', emit('Add', emit('Mul', extent, vector(range(1, pool + 1), T.INT64)),
+                                                     vector([pool - 1], T.INT64)), p))
+        limit = vector([dim], T.INT64)
+        # Bins have positive width. The grid already clips the mask to the image.
+        valid = emit('And', emit('Less', lo, limit), emit('Less', zero_i, hi))
+        ge_lo = emit('Less', view(lo, [count, pool, 1]), vector(range(1, dim + 1), T.INT64))
+        lt_hi = emit('Less', vector(range(dim), T.INT64), view(hi, [count, pool, 1]))
         return emit('And', ge_lo, lt_hi), valid
 
     w_mask, w_valid = axis_bins(x1, x2, width, pw)

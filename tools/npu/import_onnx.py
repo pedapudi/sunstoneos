@@ -840,6 +840,53 @@ def _check_unroll(slots):
         raise ValueError('unrolled recurrence exceeds the NPU address budget')
 
 
+def _infer_scan_shapes(model, i, body, inputs, states, attr, values):
+    """Infer one symbolic step with the same outer captures as the real Scan."""
+    from copy import deepcopy
+    from onnx import helper, shape_inference
+
+    def fixed(v):
+        t = v.type.tensor_type
+        return t.HasField('shape') and all(d.HasField('dim_value') for d in t.shape.dim)
+
+    if any(x not in values for x in inputs):
+        raise ValueError('Scan requires known input types')
+    outer = [values[x] for x in inputs]
+    target = [*outer, *body.input, *body.output]
+    if all(map(fixed, target)):
+        return
+    axes = attr.get('scan_input_axes', [0] * (len(inputs) - states))
+    if len(axes) != len(inputs) - states:
+        raise ValueError('invalid Scan input axes')
+    g = model.graph
+    probe = helper.make_graph(g.node[:i], 'step', g.input, [], initializer=g.initializer)
+    nodes, fresh, literal, emit = _new_nodes(probe)
+    bound = {}
+    for j, (x, v) in enumerate(zip(inputs, body.input, strict=True)):
+        bound[v.name] = x if j < states else emit('Gather', x, literal(0), axis=axes[j-states])
+    for t in body.initializer:
+        probe.initializer.append(t)
+        probe.initializer[-1].name = bound[t.name] = fresh()
+    for n in body.node:
+        part = deepcopy(n)
+        nodes.append(part)
+        part.input[:] = [bound.get(x, x) for x in n.input]
+        for j, y in enumerate(n.output):
+            if y:
+                part.output[j] = bound[y] = fresh()
+    names = [*inputs, *(bound.get(v.name, v.name) for v in (*body.input, *body.output))]
+    for v, name in zip(target, names, strict=True):
+        probe.output.append(v)
+        probe.output[-1].name = emit('Identity', name)
+    probe.node.extend(nodes)
+    inferred = helper.make_model(probe, ir_version=model.ir_version, opset_imports=model.opset_import)
+    typed = shape_inference.infer_shapes(inferred, check_type=True, strict_mode=True)
+    step = _fold_shapes(typed, _canonical_graph(typed.graph, keep_outputs=True))
+    for v, src in zip(target, step.output, strict=True):
+        if not fixed(v) and fixed(src):
+            v.type.CopyFrom(src.type)
+
+
 def _unroll(model, i):
     """Bind a fixed recurrence by position, keeping captures in the enclosing scope."""
     from copy import deepcopy
@@ -870,6 +917,8 @@ def _unroll(model, i):
 
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
     values.update({t.name: helper.make_tensor_value_info(t.name, t.data_type, t.dims) for t in graph.initializer})
+    if not loop and not batched:
+        _infer_scan_shapes(model, i, body, inputs, states, attr, values)
     batches = 1
     if batched:
         if node.input[0]:
@@ -1075,6 +1124,11 @@ def _shape_parameters(graph, version):
             continue
         dst = outputs[0]
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if (op in ('CumSum', 'CumProd') and len(src) == 1 and dst == src and not dims
+                and inputs[name] in (TensorProto.INT32, TensorProto.INT64)):
+            # Both legal axes of a vector address the same dimension.
+            fixed[name] = np.array(0, dtype=helper.tensor_dtype_to_np_dtype(inputs[name]))
+            continue
         if op in _TAPERS or op in ('DFT', 'STFT', 'Col2Im'):
             from spectral import transform_parameters
             from windows import block_shape

@@ -1819,19 +1819,20 @@ size_t npu_scatter(struct npu_buffer out, struct npu_scatter s)
 }
 
 static size_t scan(struct npu_buffer out, unsigned format, unsigned rank, const u32 *sizes,
-                   unsigned axis, unsigned reverse, unsigned exclusive,
+                   unsigned axis, unsigned reverse, unsigned exclusive, unsigned product,
                    unsigned out_rank, const u32 *result, u32 inner)
 {
     u32 count = elements(rank, sizes), rows = result ? elements(out_rank, result) : 0;
-    if (!count || count > UINT32_MAX/expression_cell(format) ||
-        (result && (!rows || count % rows || !inner || rows % inner)) ||
+    if (!count || count > UINT32_MAX/expression_cell(format) || product > 1 ||
+        (result && (product || !rows || count % rows || !inner || rows % inner)) ||
         axis >= rank || reverse > 1 || exclusive > 1 ||
         (format != EX_F32 && format != EX_I32 && format != EX_U32 && !expression_wide(format))) return 0;
     struct graph g = {0};
+    /* At most 8 grid + 6 setup + 2 init + 3 load + 5 accumulate + 3 store + 2 loop = 29 instructions. */
     u32 code[32*4] = {0}, setup[SCAN_STATE_WORDS];
-    u32 size = shader_scan(format, count, sizes, axis, reverse, exclusive, rows, inner, code, setup);
+    u32 size = shader_scan(format, count, sizes, axis, reverse, exclusive, product, rows, inner, code, setup);
     if (!size) return 0;
-    u32 *state = shader_graph(&g, out, rows ? "ReduceSum" : "CumSum", 1, sizeof setup, size,
+    u32 *state = shader_graph(&g, out, rows ? "ReduceSum" : product ? "CumProd" : "CumSum", 1, sizeof setup, size,
                               sizeof setup - (74-5)*4, NULL, 0, 0, 0, 0, 1);
     if (!state) return 0;
     memcpy(g.coeff, code, (size+255) & ~255u);
@@ -1843,17 +1844,17 @@ static size_t scan(struct npu_buffer out, unsigned format, unsigned rank, const 
     return seal(&g);
 }
 
-size_t npu_cumsum(struct npu_buffer out, unsigned format, unsigned rank, const u32 *sizes,
-                  unsigned axis, unsigned reverse, unsigned exclusive)
+size_t npu_scan(struct npu_buffer out, unsigned format, unsigned rank, const u32 *sizes,
+                unsigned axis, unsigned reverse, unsigned exclusive, unsigned product)
 {
-    return scan(out, format, rank, sizes, axis, reverse, exclusive, 0, NULL, 1);
+    return scan(out, format, rank, sizes, axis, reverse, exclusive, product, 0, NULL, 1);
 }
 
 size_t npu_reduce_sum_inner(struct npu_buffer out, unsigned format, unsigned rank, const u32 *sizes,
                             unsigned out_rank, const u32 *result, u32 inner)
 {
     if (!result || format == EX_F32) return 0;
-    return scan(out, format, rank, sizes, 0, 0, 0, out_rank, result, inner);
+    return scan(out, format, rank, sizes, 0, 0, 0, 0, out_rank, result, inner);
 }
 
 size_t npu_reduce_sum(struct npu_buffer out, unsigned format, unsigned rank, const u32 *sizes,

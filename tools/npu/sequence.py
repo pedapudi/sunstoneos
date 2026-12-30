@@ -1182,8 +1182,12 @@ def _literal_ports(graph, constants, values):
     for n in graph.node:
         if not n.input:
             continue
-        if n.op_type == 'MatMul' and n.input[1] in shared and n.input[0] not in constants:
-            n.input[1] = alias(n.input[1])
+        if n.op_type == 'MatMul':
+            # Shape folding can expose a constant left operand after normalization.
+            if n.input[0] in constants:
+                n.input[0] = alias(n.input[0])
+            elif n.input[1] in shared:
+                n.input[1] = alias(n.input[1])
         if n.op_type == 'ScatterND' and n.input[1] in constants:
             from onnx import numpy_helper
             data = n.input[0]

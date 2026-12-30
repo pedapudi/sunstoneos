@@ -161,6 +161,7 @@ run('emulate', graph, data=bytes(y.nbytes)+x.tobytes(), reject=True)
 x = np.array([-5.5, 5.5, -4., 4., 2**-148, np.finfo('f4').max], '<f4')
 y = np.array([2., -2., 2., -2., 3*2**-149, 3.], '<f4')
 for op, expected in (('mod', [0.5, -0.5, -0., 0., 2**-148, 0.]),
+                     ('floor-mod', [0.5, -0.5, 0., -0., 2**-148, 0.]),
                      ('fmod', [-1.5, 1.5, -0., 0., 2**-148, 0.])):
     graph.write_bytes(run('compile', 'expression-f32', 2, 1, len(x), op, 0, 1))
     assert run('emulate', graph, data=x.tobytes()+y.tobytes()) == np.array(expected, '<f4').tobytes()
@@ -225,6 +226,8 @@ y = np.array([1, -2**32+1, 1, 1, 0], '<i8')
 graph.write_bytes(run('compile', 'expression-i64', 2, 1, len(x), 'add', 0, 1,
                       'lt', 2, 0, 'where', 3, 0, 2))
 assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == np.maximum(x, x+y).tobytes()
+graph.write_bytes(run('compile', 'expression-i64', 2, 1, len(x), 'mul', 0, 1))
+assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == (x*y).tobytes()
 
 # Exercise both rounding rules across a word boundary and above 2^53.
 x = np.array([-2**63, 2**53+1, -11, 11, -12], '<i8')
@@ -1559,6 +1562,23 @@ else:
         expected, = ReferenceEvaluator(model).run(None, dict(x=x))
         assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.tobytes()
 
+        # A repeated input needs a copy. Its name must not collide with a later transpose.
+        x = np.arange(16, dtype='<f4').reshape(2, 2, 2, 2) - 5
+        tr, qt = [3, 2, 1, 0], [3, 1, 0, 2]
+        g = helper.make_graph([node('Abs', ['x'], ['a']), node('Neg', ['x'], ['b']),
+                               node('Transpose', ['x'], ['u'], perm=tr),
+                               node('Transpose', ['x'], ['v'], perm=tr),
+                               node('Concat', ['u', 'v'], ['s'], axis=0),
+                               node('Transpose', ['x'], ['q'], perm=qt)],
+                              'sharing', [info('x', 1, x.shape)],
+                              [info('a', 1, x.shape), info('b', 1, x.shape),
+                               info('s', 1, [4, 2, 2, 2]), info('q', 1, x.shape)])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 13)])
+        path = d / 'shared-read'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        out = emulate(path, work / 'npucc', dict(x=x))
+        assert out['s'] == x.transpose(tr).tobytes()*2 and out['q'] == x.transpose(qt).tobytes()
+
         # Contract a nonadjacent triple diagonal against a constant diagonal.
         x = np.arange(108, dtype='<f4').reshape(2, 3, 2, 3, 3)
         w = np.arange(48, dtype='<f4').reshape(3, 4, 4)
@@ -1699,20 +1719,22 @@ else:
         got = np.frombuffer(emulate(path, work / 'npucc', dict(x=x))['y'], '<f4').reshape(expected.shape)
         np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1e-6)
 
-        # Both reductions read the same packed rows. Only one job
-        # should read the original input and transpose it.
+        # A strided reduction reads the original tensor directly. Disjoint
+        # axes still need a permutation, shared by both reductions.
         x = np.arange(24, dtype='<f4').reshape(2, 3, 4)
-        nodes = [node('Reduce' + op, ['x', 'axes'], [op], keepdims=0) for op in ('Min', 'Max')]
-        outputs = [info(op, 1, [2, 4]) for op in ('Min', 'Max')]
-        g = helper.make_graph(nodes, 'shared', [info('x', 1, x.shape)], outputs,
-                              [helper.make_tensor('axes', 7, [1], [1])])
-        path = d / 'shared-rows'
-        compile_sequence(helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)]),
-                         None, work / 'npucc', path, fuse=True)
-        assert len(json.loads((path / 'plan.json').read_text())['inputs']['x']) == 1
-        assert emulate(path, work / 'npucc', dict(x=x)) == dict(Min=x.min(1).tobytes(), Max=x.max(1).tobytes())
+        for axes, reads in (((1,), 2), ((0, 2), 1)):
+            nodes = [node('Reduce' + op, ['x', 'axes'], [op], keepdims=0) for op in ('Min', 'Max')]
+            outputs = [info(op, 1, x.min(axes).shape) for op in ('Min', 'Max')]
+            g = helper.make_graph(nodes, 'shared', [info('x', 1, x.shape)], outputs,
+                                  [helper.make_tensor('axes', 7, [len(axes)], axes)])
+            path = d / f'shared-rows-{reads}'
+            compile_sequence(helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)]),
+                             None, work / 'npucc', path, fuse=True)
+            plan = json.loads((path / 'plan.json').read_text())
+            assert len(plan['inputs']['x']) == reads and len(plan['edges']) == (0 if reads == 2 else 2)
+            assert emulate(path, work / 'npucc', dict(x=x)) == dict(Min=x.min(axes).tobytes(), Max=x.max(axes).tobytes())
 
-        # Pack a nontrailing axis, preserving units beyond FP32 and wrapping at 32 bits.
+        # Sum a nontrailing axis, preserving units beyond FP32 and wrapping at 32 bits.
         x = np.array([[2**24, 2**31-1], [1, 1], [-2**24, 0]], '<i4')
         op = node('ReduceSum', ['x', 'axes'], ['y'], keepdims=0)
         g = helper.make_graph([op], 'intsum', [info('x', T.INT32, x.shape)], [info('y', T.INT32, [2])],
@@ -2589,8 +2611,12 @@ else:
         y = np.rint(128 * np.tanh(.5 - (x.astype(float) - 1) / 16)) + 103
         assert emulate(path, work / 'npucc', dict(x=x.tobytes()))['y'] == y.clip(0, 255).astype('u1').tobytes()
         model.graph.node[2].op_type = 'Hardmax'
-        with np.testing.assert_raises(ValueError):
-            compile_sequence(model, None, work / 'npucc', d / 'nonlocal')
+        path = d / 'nonlocal'
+        compile_sequence(model, None, work / 'npucc', path)
+        assert json.loads((path / 'npu.json').read_text())['graphs'] > 1
+        y = np.full(shape, 103, dtype='u1')
+        y[0, x.argmin()] += 128
+        assert emulate(path, work / 'npucc', dict(x=x.tobytes()))['y'] == y.tobytes()
 
         # The transpose and pool preserve codes. Both edges of this byte
         # region must carry the same nontrivial scale into the linked pack.

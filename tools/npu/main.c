@@ -339,14 +339,15 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         free(indices);
         return len;
     }
-    if (n >= 6 && n <= 11 && (!strcmp(a[0], "cumsum") || !strcmp(a[0], "topk"))) {
+    int cumprod = !strcmp(a[0], "cumprod");
+    if (n >= 6 && n <= 11 && (cumprod || !strcmp(a[0], "cumsum") || !strcmp(a[0], "topk"))) {
         uint32_t sizes[6];
         unsigned rank = n-5, axis = number(a[2]);
         if (axis >= rank) return 0;
         for (unsigned i = 0; i < rank; ++i) sizes[i] = number(a[n-1-i]);
         if (!strcmp(a[0], "topk"))
             return npu_topk(b, wire_format(a[1]), rank, sizes, rank-1-axis, number(a[3]), number(a[4]));
-        return npu_cumsum(b, wire_format(a[1]), rank, sizes, rank-1-axis, number(a[3]), number(a[4]));
+        return npu_scan(b, wire_format(a[1]), rank, sizes, rank-1-axis, number(a[3]), number(a[4]), cumprod);
     }
     if (n >= 5 && !strcmp(a[0], "expand")) {
         unsigned rank = number(a[2]);
@@ -1151,7 +1152,7 @@ int main(int argc, char **argv)
               "npucc compile reduce-f32 sum|mean|max|min|prod|argmax[-last]|argmin[-last] DIMS... to DIMS... [inner=N]\n"
               "npucc compile reduce-{i32,u32,i64,u64} sum DIMS... to DIMS... [inner=N]\n"
               "npucc compile topk TYPE AXIS K LARGEST DIMS...\n"
-              "npucc compile cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...\n"
+              "npucc compile cumsum|cumprod TYPE AXIS REVERSE EXCLUSIVE DIMS...\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
               "npucc compile softmax-f32 DIMS... [cols=N] [round=f16|bf16]\n"
               "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row] [u8 [q31]]\n"

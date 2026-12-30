@@ -1707,7 +1707,7 @@ static int topk(const struct run *r)
     return 1;
 }
 
-static int scan(const struct run *r, int reduce)
+static int scan(const struct run *r, int reduce, int product)
 {
     const struct nbg_tensor *x = r->x;
     struct nbg_span state;
@@ -1718,10 +1718,10 @@ static int scan(const struct run *r, int reduce)
     memcpy(params, state.data + (6 + 5*6 + 1)*4, sizeof params);
     unsigned axis = params[0], reverse = params[1], exclusive = params[2];
     uint32_t inner = axis ? axis : 1;
-    if (reduce && (axis == 1 || reverse || exclusive)) return 0;
+    if (reduce && (product || axis == 1 || reverse || exclusive)) return 0;
     size_t bytes = reduce ? npu_reduce_sum_inner(r->canonical, x->format, x->dimensions, x->sizes,
                                                  r->y->dimensions, r->y->sizes, inner) :
-                            npu_cumsum(r->canonical, x->format, x->dimensions, x->sizes, axis, reverse, exclusive);
+                            npu_scan(r->canonical, x->format, x->dimensions, x->sizes, axis, reverse, exclusive, product);
     if (!matches(r, bytes)) return 0;
     size_t cell = expression_cell(x->format), stride = cell;
     size_t length = reduce ? x->logical_bytes / r->y->logical_bytes : x->sizes[axis];
@@ -1729,24 +1729,25 @@ static int scan(const struct run *r, int reduce)
     else for (unsigned i = 0; i < axis; ++i) stride *= x->sizes[i];
     for (size_t row = 0; row < x->logical_bytes; row += length*stride) {
         for (size_t col = 0; col < stride; col += cell) {
-            uint64_t sum = 0;
-            float value = 0;
+            uint64_t acc = product ? 1 : 0;
+            float value = product ? 1.f : 0.f;
             for (size_t i = 0; i < length; ++i) {
                 size_t j = row + col + (reverse ? length-1-i : i)*stride;
                 if (x->format == EX_F32) {
                     float a, prior = value;
                     memcpy(&a, r->input+j, 4);
-                    value = arithmetic_operand(value + arithmetic_operand(a));
+                    value = arithmetic_operand(product ? value * arithmetic_operand(a)
+                                                       : value + arithmetic_operand(a));
                     if (!__builtin_isfinite(exclusive ? prior : value)) return 0;
                     memcpy(r->output+j, exclusive ? &prior : &value, 4);
                 } else {
-                    uint64_t a = 0, prior = sum;
+                    uint64_t a = 0, prior = acc;
                     memcpy(&a, r->input+j, cell);
-                    sum += a;
-                    if (!reduce) memcpy(r->output+j, exclusive ? &prior : &sum, cell);
+                    acc = product ? acc * a : acc + a;
+                    if (!reduce) memcpy(r->output+j, exclusive ? &prior : &acc, cell);
                 }
             }
-            if (reduce) memcpy(r->output + row/length + col, &sum, cell);
+            if (reduce) memcpy(r->output + row/length + col, &acc, cell);
         }
     }
     return 1;
@@ -2043,8 +2044,9 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
             if (!memcmp(layer.data, "SoftmaxQ31", sizeof "SoftmaxQ31")) return softmax_q31(&r);
             if (!memcmp(layer.data, "TopK", sizeof "TopK")) return topk(&r);
             if (!memcmp(layer.data, "Slice", sizeof "Slice")) return reverse_slice(&r);
-            if (!memcmp(layer.data, "CumSum", sizeof "CumSum")) return scan(&r, 0);
-            if (!memcmp(layer.data, "ReduceSum", sizeof "ReduceSum")) return scan(&r, 1);
+            if (!memcmp(layer.data, "CumSum", sizeof "CumSum")) return scan(&r, 0, 0);
+            if (!memcmp(layer.data, "CumProd", sizeof "CumProd")) return scan(&r, 0, 1);
+            if (!memcmp(layer.data, "ReduceSum", sizeof "ReduceSum")) return scan(&r, 1, 0);
             if (!memcmp(layer.data, "Expression", sizeof "Expression")) return expression(&r);
             if (!memcmp(layer.data, "Scatter", sizeof "Scatter")) return scatter(&r);
             if (!memcmp(layer.data, "GatherCells", sizeof "GatherCells")) return indexed(&r, 1);
