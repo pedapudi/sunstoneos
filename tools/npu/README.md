@@ -169,7 +169,7 @@ Plain UINT8 pixels that enter a typed graph through Cast keep LiteRT order.
 See [device measurements](../../docs/npu-conformance.md#interleaved-rgb).
 
 The LiteRT importer defaults to integer rescaling for INT8 and UINT8
-filters, Add, Mul and same-type Quantize. Use `--single-round` to allow
+filters, Add, Mul, byte Softmax and same-type Quantize. Use `--single-round` to allow
 faster kernels where the application tolerates changed output codes.
 Keep the `sunstone.rounding=q31` metadata when editing the graph.
 The filter shader holds signed 32-bit sums in
@@ -595,8 +595,9 @@ AveragePool takes `--formats qI,qO` and a window up to 15 per axis
 with at most 192 taps including padding to groups of nine. Both use
 stride one or two on both axes, no image padding, unit dilation and
 floor output sizes. GlobalMaxPool and GlobalAveragePool use the full
-image as the window under the same limits. Request only the pooled
-values. MaxPool indices are unavailable.
+image as the window under the same limits. This single-kernel mode
+returns pooled values. Use a typed sequence for indexed MaxPool,
+MaxUnpool or LpPool.
 
 With `--calibrate images.npy`, AveragePool and GlobalAveragePool use
 affine UINT8 images. Each window axis can span 1 to 7 pixels. Stride,

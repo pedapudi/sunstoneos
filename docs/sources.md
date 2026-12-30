@@ -95,6 +95,8 @@ and test vectors go to the board.
   The [TensorFlow 2.14 kernels](https://github.com/tensorflow/tensorflow/tree/v2.14.0/tensorflow/lite/kernels)
   (Apache-2.0) define the rounding of byte activations, fused clamps and
   fixed-point scaling used by the [LiteRT importer](../tools/npu/import_tflite.py).
+  The SHA-256 of `kernel_util.cc` is
+  `11d5ecef1d403463f4fa3a456df02a01083bb25d298b4b104f6eb3656febcfd9`.
 * The same tree supplied two [detectors](npu-conformance.md#object-detection),
   `models/ssdmobilenetv2/ssd_mobilenet_v2_coco_quant_postprocess.tflite`
   (`42fb3d70ffb7bb37dd518f730f7be784b831c2078f30c497d0019cc2e987fa26`)
@@ -110,11 +112,31 @@ detection and image layout checks follow. The digest covers each TFLite file.
 | --- | --- |
 | `ds_cnn_l_quantized.tflite` | `fc40799238db5112dbf53c7fa23f5d7c197de83b0ff9de7f40ce0d8073306756` |
 | `wav2letter_int8.tflite` | `81ed9280856ca6b2b3db3f822ec7375fd71f89b9c3c7903409d5e7857caf11a7` |
+| `ad_large_int8.tflite` | `f1cd8dabc12adb91b89d936bdac3eb3ebff6770bf9b9c449cb800d08fcb160a8` |
 | `yolox_nano_full_integer_quant.tflite` | `278e2e1840174c4d26ae102c2ffeeefa40182fcd32919618488cbe0c4457c8ce` |
 | `efficientdet_tflite_lite0_int8_v1.tflite` | `33a3b622c7cac0762f96089353cd61495f3e993968d133af7871bfc2d5396704` |
 | `ssd_mobilenet_v3_int8.tflite` | `673978b17406e6b204ea8a0f2dac814f8b31ec1e9ddf13caa17362359a616fd2` |
 | `movenet_single_pose_lightning_ptq.tflite` | `cd7cc22fa946e5d146a7b98d496853e1923e22828d3972d579973f27f91bb105` |
 | `movenet_single_pose_thunder_ptq.tflite` | `b72fed22707cd6fb94b5a248b9bddb9c062b9f445471b4fa263407cf6d222011` |
+
+The [pose comparison](npu-conformance.md#pose-estimation) used the public-domain
+[NASA portrait](https://flic.kr/p/r9qvLn) in scikit-image 0.26.0, `astronaut.png`
+(`88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5`).
+The [document comparison](npu-conformance.md#document-layout) used the local
+[PyMuPDF 2.3](https://pypi.org/project/PyMuPDF/2.3/) model
+`layout/resources/onnx/table_grid_model_v4.onnx`
+(`9c41b156c94cdba4a9b474b5d9aab74288f1460207645dac5a38368013d32fe4`).
+The package offers AGPL-3.0 or a commercial license. No separate weight
+license or training source was established. Keep the model local.
+
+These host-only tools have public source. Digests identify the installed
+package manifests (`RECORD`), including the per-file hashes.
+
+| Package | Use | SHA-256 |
+| --- | --- | --- |
+| [ONNX 1.24.0](https://github.com/onnx/onnx), Apache-2.0 | Schemas, shape inference and reference cases | `eb334a37b69d1e34f15915009e31e82f1b727425a522ff512665b1466ed89c4d` |
+| [ONNX Runtime 1.32.0](https://github.com/microsoft/onnxruntime), MIT | Independent CPU comparison | `d7ed1eb49d0c22e17dbdee99508736ed9fb7bef39b006acdf770de51cb0805d2` |
+| [Pillow 12.1.1](https://github.com/python-pillow/Pillow), MIT-CMU | Resize the portrait and generate a table | `4fde1a995842626f1a6b70f741799a33cd4c30b2aa105079ae9566dfed2798a9` |
 
 ## Subsystem source provenance
 

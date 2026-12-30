@@ -6,6 +6,74 @@ changes and four repeats). The five remaining inputs matched through
 both the published ShuffleNetV2 graph and a [rebuild from quantized
 filters](#rebuilt-shufflenetv2). The original floating-point model is unavailable.
 
+## Pose estimation
+
+On 3-1 a SunstoneOS application submitted each complete [MoveNet
+model](sources.md#image-classifier-references) as one linked job. Resize
+the NASA portrait to 192² for Lightning or 256² for Thunder using Pillow
+bilinear RGB. Compare the 17 triples of FP32 coordinates and confidence
+against TFLite Runtime 2.14.0 `BUILTIN_REF`. All 204 bytes matched in each
+[run](evidence/npu.jsonl). Times span submission through fence release.
+Each row is one observation. Pool sizes come from the runtime planner.
+
+| Model and change | Graphs | Pool | Time | Run |
+| --- | ---: | ---: | ---: | --- |
+| Lightning baseline | 360 | 116 MiB | 207.157 ms | `1798606003935390462-f4e7d241` |
+| Lightning direct depthwise reads | 312 | 46 MiB | 219.472 ms | `1798606274127533668-e637dc0f` |
+| Lightning shared reads and fixed links | 305 | 28 MiB | 183.323 ms | `1798607015035949538-c1203c9e` |
+| Thunder with direct broadcast reads | 296 | 52 MiB | 537.251 ms | `1798608200642422195-7191eb99` |
+
+The latest Lightning pack has 296 graphs and a 26 MiB pool. Its host
+output matches, but the 183.323 ms measurement belongs to the 305-graph
+pack. The same input on both models checks arithmetic and wiring only.
+
+## Document layout
+
+Bind the [table detector](sources.md#image-classifier-references) input
+`image` to [1,3,360,300] and compile with fusion. On a synthetic
+three-column, seven-row RGB table in [0,1], the host emulator and ONNX
+Runtime 1.32.0 agreed on the signs of all 200 separator logits. Absolute
+differences reached 0.002211 for logits, 0.000606 for offsets and
+0.000015 for features. In a separate replay of 132,000 final attention
+scores, rounding the FP32 product before addition reproduced native
+arithmetic. Fusing each multiply and add reproduced ONNX Runtime with
+graph optimizations off.
+
+Direct broadcast reads and shared layouts reduced the plan from 322 to
+287 graphs and 545 to 325 device operations. Together with fixed links
+the planned pool fell from 332 to 162 MiB. Vectorizing 1×1 projections
+left all five native output buffers unchanged. The full graph has host
+evidence only.
+
+On 3-1 [run 1798608824567376555-7f1b7c7a](evidence/npu.jsonl) timed a
+single 1×1 FP32 projection from 32 to 64 channels over 4×150 pixels.
+The scalar, vector, vector and scalar paths took 25,967, 3,937, 3,922
+and 25,939 µs respectively. Both outputs matched a matrix product plus
+bias on exactly representable inputs. The same run reversed rows 5, 3
+and 1 of a [2,6,5] tensor on UINT8, INT16, FP32 and INT64. All 450 bytes
+matched. Both thermal checks were clear.
+
+## Host comparison
+
+The December 29 check used ONNX 1.24.0's 1,575 original node cases with
+NumPy seed 0, excluding generated function expansions. Each case used
+typed sequence compilation with fusion. Check the output shapes and
+scalar flags, compare integers exactly and use each case's tolerance
+for floats. Matches rose from 1,072 to 1,107 with no previous matches
+lost. The compiler rejected 462 cases. Four BF16 attention cases,
+BF16 Celu and an inverse DFT exceeded tolerance. This corpus includes
+training, text and other tasks outside the device compiler.
+
+The host emulator also matched 2,682,921 raw output bytes across twelve
+[LiteRT models](sources.md#image-classifier-references), one input each.
+Draw full-range integers in original layout with a fresh NumPy
+`default_rng` per model. Use seed 29 for MobileNet V1, V2 and Inception,
+300 for DS-CNN and Wav2Letter, and 0 for MicroNet Large and VWW4. Use
+the photo vectors for MobileDet, SSD MobileNet V2 and V3, EfficientDet
+Lite0 and YOLOX. The application CPU decoded the MobileDet, SSD V2 and
+EfficientDet outputs on the host. All 10, 20 and 25 detections matched
+the LiteRT reference respectively. Dataset accuracy remains open.
+
 ## Direct image windows
 
 The first direct pooling run on 3-1 (`1798593959154469364-38f6c8da`)

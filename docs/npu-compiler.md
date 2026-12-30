@@ -41,6 +41,13 @@ maximum at the lowest finite value avoids subtracting two infinities.
 The sum is at least one whenever a finite maximum exists. Using one as
 the divisor for an entirely masked row leaves all probabilities zero.
 
+LiteRT byte Softmax has a different rounding contract. The compiler
+derives 256 fixed-point exponentials from the input scale. The shader
+uses the distance from the row maximum to look up each value, adds them
+in Q12.19 and divides with a fixed-point reciprocal. The signed sum
+can hold at most 4,095 maximum terms. Use the floating implementation
+only when the application permits a different rounding policy.
+
 The unit of compilation is an operation on typed tensors. The importer
 determines shapes and scale factors. The C encoder lowers a legal operation
 to device commands. A command can cover one row group or output bank.
@@ -71,6 +78,13 @@ split into smaller joins, in order, to fit the device's operand fields.
 For a rectangular or dilated filter the importer can gather the sampled
 positions into planes and apply a pointwise projection. This preserves
 the integer sum across channels and kernel positions before rounding.
+
+When a broadcast reads a row, column or scalar, the expression shader
+can select the source coordinate without allocating the expanded tensor.
+Operands must agree on the row boundary. Other patterns still use
+explicit copies. Reverse slices compute each source address from its
+start, signed step and output coordinate. The compiler proves that
+both endpoints lie inside the axis before emitting device addresses.
 
 The source operation also sets the rounding boundary. The fast path
 rounds a convolution once. For [TFLite integer rounding](npu-conformance.md#integer-convolution),
@@ -126,11 +140,18 @@ output plane count fit 16 bits. A filter can arrive at runtime or live
 in the graph with its bias. A runtime bias stays a broadcast. This
 avoids storing the expanded windows in DRAM.
 
+For a stride-one 1×1 projection with matching spatial extents, four
+adjacent pixels share a weight. Pairs of output filters in a group also
+share the four input values. Combining whole rows can fill a vector
+without crossing a channel boundary. A partial plane keeps the scalar
+loop. Both paths accumulate in input order and add bias last.
+
 For other ranks, larger shapes and Pad, the planner builds an index vector
 for each spatial axis. A convolution group becomes a matrix batch. Pooling reduces one
 spatial axis at a time. MaxPool repeats a valid sample over padding so
-that a negative maximum stays negative. Indices as a second output remain
-unsupported. Gather dimensions must fit the current 16-bit image fields.
+that a negative maximum stays negative. For indexed MaxPool the planner
+tracks the first winning sample through each reduction and translates its
+tap back to an input index in the requested storage order.
 Large windows can still require substantial intermediate storage.
 ConvTranspose inverts each tap's stride and dilation, masking locations
 that do not map to an input. [Resize and Upsample](../tools/npu/resample.py) use
