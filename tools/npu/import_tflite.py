@@ -986,7 +986,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
         for slot, result_name in zip(slots, result, strict=True):
             states[args[slot]] = result_name
 
-    def emit(i, op, code, aliases=None, *, accumulate=False):
+    def emit(i, op, code, aliases=None, *, accumulate=False, planar=False):
         kind = code.BuiltinCode()
         if kind in RECURRENT:
             return recurrent(i, op, code)
@@ -1627,7 +1627,12 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
                 nodes.append(helper.make_node('Cast', [inv_out], [ys[1]], to=onnx.TensorProto.INT32))
             return
         elif kind in REDUCE or kind == OP.EXPAND_DIMS:
-            xs[1] = store(y + '_axes', integers(args[1]))
+            axes = integers(args[1])
+            if planar:
+                if not opts.KeepDims() or np.any((axes < -4) | (axes >= 4)):
+                    raise ValueError('invalid planar reduction axes or output rank')
+                axes = np.array([0, 2, 3, 1], 'i8')[axes]
+            xs[1] = store(y + '_axes', axes)
             if kind in REDUCE:
                 attrs['keepdims'] = int(opts.KeepDims())
                 if accumulate:
@@ -2366,6 +2371,15 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         representation = 'cmp' if compare else 'i32' if accumulate else 'wide' if copy else 'real'
         if align:
             representation = f'align{i}'  # The input unit depends on both operands.
+        # Keep image reductions in planar order when the result retains
+        # all axes. Only the constant axis numbers need to change.
+        planar = (kind in (OP.MEAN, OP.SUM, OP.REDUCE_MAX, OP.REDUCE_MIN)
+                  and len(args) == 2 and len(results) == 1
+                  and args[0] in runtime and args[0] in q and results[0] in q
+                  and args[0] not in rows and results[0] not in rows
+                  and len(shape(q[results[0]])) == 4)
+        if planar:
+            representation += '_planes'
         aliases = {}
         for j in args:
             if j not in q or j in aliases:
@@ -2386,7 +2400,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                     else:
                         constants[name] = table[codes(j, q[j]).view('u1')]
                 elif j in runtime:
-                    src = row_view(j)
+                    src = runtime[j][1] if planar else row_view(j)
                     params = runtime[j][2]
                     if accumulate:
                         wide = name + '_raw' if zero else name
@@ -2415,7 +2429,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 raise ValueError('expected a distinct result')
             if j in q:
                 aliases[j] = f'typed{j}'
-        activation = emit(i, op, code, aliases, accumulate=accumulate)
+        activation = emit(i, op, code, aliases, accumulate=accumulate, planar=planar)
         for j in results:
             if j not in q:
                 continue
@@ -2423,7 +2437,9 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             t = runtime_value(j, dst, boundary=True)
             params = pair(dst, affine(t), t.Type())
             runtime[j] = t, dst, params
-            row = nhwc[j] = dst if j in rows else dst + '_nhwc'
+            row = dst
+            if not planar:
+                row = nhwc[j] = dst if j in rows else dst + '_nhwc'
             if accumulate:
                 scale, zero = affine(t)
                 x = q[args[0]]
@@ -2445,11 +2461,12 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                     values.append(helper.make_tensor_value_info(aliases[j], onnx.TensorProto.FLOAT, shape(t)))
                 dtype = helper.np_dtype_to_tensor_dtype(np.dtype(BYTES[t.Type()]))
                 nodes.append(helper.make_node('Cast', [aliases[j]], [row], to=dtype))
-                decoded[j, 'wide'] = aliases[j]
-                private_casts.add(j)
+                if not planar:
+                    decoded[j, 'wide'] = aliases[j]
+                    private_casts.add(j)
             else:
                 quantize(aliases[j], params, row)
-            if j not in rows:
+            if not planar and j not in rows:
                 nodes.append(helper.make_node('Transpose', [row], [dst], perm=[0, 3, 1, 2]))
 
     # Wide affine tensors retain LiteRT order and feed integer operations

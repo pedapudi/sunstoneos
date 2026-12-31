@@ -995,6 +995,7 @@ def _promote_unsigned(stages, ports, uses, public, protected=()):
     # Each operation below can change all of its byte ports together.
     # The indices name zero points in the compiler command.
     offsets = {'channels-i8': (8, 9), 'maxpool-i8': (9,), 'resize-i8': (8,),
+               'slice-i8': (8,),
                'transpose-i8': (3,), 'concat-i8': (3,)}
     stores = {'depthwise-i8', 'depthwise5-i8', 'dot-i8'}
     requant = {'requant-i8': 6, 'conv-requant-i8': 17}
@@ -1128,8 +1129,10 @@ def _combine(compiler, stages, ports, uses, public=(), protected=()):
                 prev = result[-1][0]
                 before, after = p + 2 + int(prev[p + 1]), p + 2 + int(cmd[p + 1])
                 stop = prev.index('blocks') if 'blocks' in prev else len(prev)
-                if prev[before:stop] == cmd[p + 2:after] and '1' in (prev[p], cmd[p]):
-                    if prev[p] == '1':
+                reshape_prev = prev[p] == '1' and 'blocks' not in prev
+                reshape_next = cmd[p] == '1' and 'blocks' not in cmd
+                if prev[before:stop] == cmd[p + 2:after] and (reshape_prev or reshape_next):
+                    if reshape_prev:
                         cmd = [*cmd[:p + 1], *prev[p + 1:before], *cmd[after:]]
                     else:
                         cmd = [*prev[:before], *cmd[after:], *prev[stop:]]
