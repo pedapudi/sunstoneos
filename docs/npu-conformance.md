@@ -1541,6 +1541,24 @@ Removing a redundant input conversion left 315 jobs. [Run
 in 337.026 and 338.264 ms. Writes fell from 4,203,100 to 4,169,432 while
 reads rose to 13,471,300. Fewer jobs alone did not improve latency.
 
+When the output zero point equals the lower clamp, negative accumulators
+can be clamped before Q31 scaling. Folding sign changes through private
+byte operations also removed 14 jobs. With both changes, [run
+1798675110960765210-b3ac8b83](evidence/npu.jsonl) matched all 1,805,364
+bytes and 25 detections in 309.350 and 310.726 ms. A tighter SRAM layout
+cut the convolution tile count from 166 to 161, but [run
+1798674974945326512-a63acf7d](evidence/npu.jsonl) took 310.774 and
+312.042 ms and raised the joined read count from 13,249,332 to 13,562,876.
+Keep the original bank sizing.
+
+Charging the dot shader for input preparation and padded weight reads
+changed one engine choice. [Run 1798675249235256209-120421af](evidence/npu.jsonl)
+matched both heads and 25 detections in 308.318 and 309.792 ms. The pack
+shrank by 4 KiB. One extra accumulator spill raised joined reads to
+13,365,116 and writes to 4,224,352. The roughly 1 ms difference from the
+301-job control is a single observation. The combined changes lowered
+latency by 8.5% relative to the 315-job baseline on this input.
+
 On five more [sample images](sources.md), native host emulation matched all
 9,026,820 LiteRT reference bytes and all 125 decoded results. The SDK
 simulator differed from LiteRT at 232,431 box and 91,903 class bytes.
