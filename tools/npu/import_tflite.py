@@ -926,7 +926,22 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
         constants[key] = array
         return key
 
+    def load_constant(j):
+        if j not in values and name(j) not in constants:
+            t = tensor(j)
+            buf = model.Buffers(t.Buffer())
+            if not buf.DataLength():
+                raise ValueError(f'missing producer for tensor {j}')
+            data = buf.DataAsNumpy()
+            if t.Type() == getattr(tf.TensorType, 'INT4', -1):
+                # LiteRT and ONNX store the first code in the low nibble.
+                packed = helper.make_tensor(name(j), onnx.TensorProto.INT4, shape(t), data.tobytes(), raw=True)
+                store(name(j), numpy_helper.to_array(packed))
+            else:
+                store(name(j), data.view(PLAIN[t.Type()]).reshape(shape(t)))
+
     def integers(j):
+        load_constant(j)
         if name(j) not in constants:
             raise ValueError(f'expected constant axes or dimensions at {j}')
         data = constants[name(j)]
@@ -1031,18 +1046,8 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
                 and args[-1] == -1):
             args.pop()
         for j in args:
-            if j not in aliases and j not in values and name(j) not in constants:
-                t = tensor(j)
-                buf = model.Buffers(t.Buffer())
-                if not buf.DataLength():
-                    raise ValueError(f'missing producer for tensor {j}')
-                data = buf.DataAsNumpy()
-                if t.Type() == getattr(tf.TensorType, 'INT4', -1):
-                    # LiteRT and ONNX store the first code in the low nibble.
-                    packed = helper.make_tensor(name(j), onnx.TensorProto.INT4, shape(t), data.tobytes(), raw=True)
-                    store(name(j), numpy_helper.to_array(packed))
-                else:
-                    store(name(j), data.view(PLAIN[t.Type()]).reshape(shape(t)))
+            if j not in aliases:
+                load_constant(j)
         if dyn_args:
             dims = list(live) if live else []
             live_ax = next((k for k, d in enumerate(dims) if isinstance(d, str)), None)
@@ -1629,8 +1634,8 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
         elif kind in REDUCE or kind == OP.EXPAND_DIMS:
             axes = integers(args[1])
             if planar:
-                if not opts.KeepDims() or np.any((axes < -4) | (axes >= 4)):
-                    raise ValueError('invalid planar reduction axes or output rank')
+                if np.any((axes < -4) | (axes >= 4)):
+                    raise ValueError('invalid planar reduction axes')
                 axes = np.array([0, 2, 3, 1], 'i8')[axes]
             xs[1] = store(y + '_axes', axes)
             if kind in REDUCE:
@@ -2117,7 +2122,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
             if hi is not None:
                 nodes.append(helper.make_node('Min', [lower, store(y + '_hi', np.array(hi, dtype))], [y]))
 
-    return define, emit
+    return define, emit, integers
 
 
 def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, int8_rounding=True):
@@ -2169,7 +2174,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     # Keep the original names at both homogeneous interfaces.
     states, cell_clips = {}, {}
     prefix = 't' if byte_ports else 'v'
-    define, emit = typed_ops(model, inputs, names, nodes, constants, plain, prefix, states, cell_clips)
+    define, emit, integers = typed_ops(model, inputs, names, nodes, constants, plain, prefix, states, cell_clips)
 
     def typed_name(j):
         return names.get(j, f'{prefix}{j}')
@@ -2371,13 +2376,18 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         representation = 'cmp' if compare else 'i32' if accumulate else 'wide' if copy else 'real'
         if align:
             representation = f'align{i}'  # The input unit depends on both operands.
-        # Keep image reductions in planar order when the result retains
-        # all axes. Only the constant axis numbers need to change.
-        planar = (kind in (OP.MEAN, OP.SUM, OP.REDUCE_MAX, OP.REDUCE_MIN)
-                  and len(args) == 2 and len(results) == 1
-                  and args[0] in runtime and args[0] in q and results[0] in q
-                  and args[0] not in rows and results[0] not in rows
-                  and len(shape(q[results[0]])) == 4)
+        # Removing axes preserves planar order when C or both spatial
+        # dimensions disappear. Otherwise retain the LiteRT row view.
+        planar = False
+        if (kind in (OP.MEAN, OP.SUM, OP.REDUCE_MAX, OP.REDUCE_MIN)
+                and len(args) == 2 and len(results) == 1
+                and args[0] in runtime and args[0] in q and results[0] in q
+                and args[0] not in rows):
+            if len(shape(q[results[0]])) == 4:
+                planar = results[0] not in rows
+            else:
+                reduced = set(integers(args[1]) % 4)
+                planar = 3 in reduced or {1, 2} <= reduced
         if planar:
             representation += '_planes'
         aliases = {}
