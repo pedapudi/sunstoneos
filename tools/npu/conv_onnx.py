@@ -230,13 +230,21 @@ def wide_conv(graph):
     if depth >= 16384 or 2 * depth * oh * ow >= 1 << 32:
         return None
     if signed and not depthwise:
-        # A dot thread shares each weight across four points and each
-        # input across one, two or four filters. Compare those reads to
-        # rebasing, reading the image, weights, and storing/reloading sums.
+        # Charge both paths for preparing their inputs. The dot shader
+        # shares a padded filter row across four points, and reuses the
+        # gathered window across up to four filters. Assume a spill until
+        # the encoder has established whether the accumulator fits SRAM.
         filters = math.gcd(out, 4)
         points = oh * ow
-        reads = taps * (points * (out // filters) + ((points + 3) // 4) * out)
-        if 3 * w * h * c + depth * (taps + 4 * points) >= reads:
+        image = w * h * c
+        rows = 1 if points <= 65535 else oh
+        tiles = rows * ((points // rows + 3) // 4)
+        dot = points * taps * (out // filters) + tiles * out * (((taps + 15) & ~15) + 16)
+        if kh != 1 or sy != 1 or any(pads):
+            dot += image + points * taps
+        if taps > 1 and points > 1:
+            dot += 2 * points * taps
+        if 3 * image + depth * (taps + 4 + 4 * points) + 16 * out >= dot:
             return None
     if windows > 1:
         # Prefer the exact dot shader when storing the intermediate costs
